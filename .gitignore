@@ -19,6 +19,12 @@
 !/docs/
 /docs/*
 !/docs/*.md
+!/installer/
+/installer/*
+!/installer/Install Community Patch.cmd
+!/installer/bootstrap_windows.ps1
+!/installer/community.patch
+!/installer/install_windows.py
 !/outputs/
 /outputs/*
 !/outputs/sm64-melee-lab/

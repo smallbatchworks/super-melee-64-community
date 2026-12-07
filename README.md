@@ -1,6 +1,6 @@
 # Super Melee 64 0.7.0-beta.1 - Community Stability & Fighter Update
 
-An unofficial Windows community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.1 version belongs to the community edition. See the [original project README](UPSTREAM-README.md) for the upstream project and its development documentation.
+An unofficial Windows community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.1 version belongs to the community edition. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
 
 This beta reshapes how you start and play an adventure. Choose a fighter in a redesigned Character Select screen, switch fighters and tune opponents from inside Peach’s Castle, and set the resolution and frame rate that suit your PC.
 
@@ -36,6 +36,10 @@ If you report a bug, include the fighter, course, mode and steps to reproduce it
 
 ## Source and credits
 
-Memelees and the upstream contributors created Super Melee 64. The community patch is based on upstream commit [3612460](https://github.com/memelees/super-melee-64/commit/36124608e4159c98c3ea2c0dfadc9917f74e50e2). The changes are in [community.patch](community.patch). The Windows setup uses [bootstrap_windows.ps1](bootstrap_windows.ps1) and [install_windows.py](install_windows.py). It uses [Inno Setup Unpacker](https://github.com/jrathlev/InnoUnpacker-Windows-GUI/releases/tag/ui_2_2_14) to extract the verified setup tools.
+Memelees and the upstream contributors created Super Melee 64. The community patch is based on upstream commit [3612460](https://github.com/memelees/super-melee-64/commit/36124608e4159c98c3ea2c0dfadc9917f74e50e2).
+
+- [Windows installer source](installer/) contains the setup launcher, helper scripts, and community patch. Setup uses [Inno Setup Unpacker](https://github.com/jrathlev/InnoUnpacker-Windows-GUI/releases/tag/ui_2_2_14) to extract the verified build tools.
+- [Game and build source](outputs/sm64-melee-lab/) follows the upstream project layout.
+- [Documentation](docs/) includes the [community release notes](docs/COMMUNITY-RELEASE-NOTES.md).
 
 The GPL-3.0-or-later applies to covered original integration work. Third-party code and game materials retain their own terms. See [LICENSE](LICENSE), [LICENSING.md](LICENSING.md) and the [upstream third-party notices](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/outputs/sm64-melee-lab/release/THIRD-PARTY.txt).

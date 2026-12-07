@@ -31,7 +31,7 @@ To open Display Settings, press **Windows + R**, paste the following line, and p
 ## Install the macOS preview
 
 1. On an Apple Silicon Mac with macOS 15 or later, download and extract the Mac source kit from the [macOS preview release](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.1-macos-preview.1).
-2. Open **Install Super Melee 64 Community**. Select your US Super Mario 64 ROM and USA Rev 2 Melee disc image, then choose **Build / Resume**. Setup guides you through any missing Apple or Homebrew prerequisites. Allow 20 GiB of free space. Setup builds both renderers locally and checks that each starts before installing the app.
+2. Open **Install Super Melee 64.app** from the extracted preview kit. Select your US Super Mario 64 ROM and USA Rev 2 Melee disc image, then choose **Build / Resume**. Setup guides you through any missing Apple or Homebrew prerequisites. Allow 20 GiB of free space. Setup builds both renderers locally and checks that each starts before installing the app.
 3. Open **Super Melee 64 Community** in Applications. Hold **Option** while opening it to choose Classic or Smooth mode, display resolution and fullscreen. Classic and Smooth keep separate saves.
 
 The preview builds the same community gameplay source, including Character Select, Castle Fighter Room and CPU configuration. The installer uses an ad hoc signature. If macOS prompts you, follow [Apple’s instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445).

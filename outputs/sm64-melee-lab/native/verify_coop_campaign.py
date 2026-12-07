@@ -5,6 +5,7 @@ import json, subprocess, tempfile
 
 HERE = Path(__file__).resolve().parent
 SOURCE = r'''
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,7 +13,12 @@ SOURCE = r'''
 #include <string.h>
 #include <math.h>
 #include "bridge_protocol.h"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "sm64_cpu_settings.inc"
+#pragma clang diagnostic pop
 enum {NT_NONE,NT_CLIENT,NT_SERVER};
+enum {COURSE_CAKE_END=25};
 struct NetworkPlayer {int connected;unsigned globalIndex;int currLevelNum,currAreaIndex,currActNum;};
 static struct NetworkPlayer gNetworkPlayers[16],*gNetworkPlayerLocal;
 static int gNetworkType=NT_CLIENT,gCurrLevelNum=9,gCurrAreaIndex=1,gCurrActStarNum=1,gCurrCourseNum=1;
@@ -61,6 +67,10 @@ static int SDL_setenv(const char* n,const char* v,int o){(void)o;if(!strcmp(n,"S
 static void smb_encounter_enter(int course){encounter_course=course;encounter_level=gCurrLevelNum;encounter_act=smb_npc_act();encounter_round_serial=0;encounter_wave=0;encounter_waves=2;encounter_count=1;encounter_defeated=0;}
 static void smb_encounter_wave(void){encounter_count=1;encounter_defeated=0;encounter_next_wave=0;}
 static int smb_host_spawn_enemy(unsigned c,unsigned k,unsigned l){(void)c;(void)k;(void)l;accepted++;return 0;}
+static int smb_host_cpu_settings(int count,int level){
+    if(count<0||count>3||level<1||level>9)return -1;
+    smb_cpu_settings_apply(count,level,0);return 0;
+}
 static void smb_coop_campaign_round_base(unsigned*,unsigned*);
 static void smb_coop_campaign_spawned(void);
 /* Placement itself is covered by the real NPC-function verifier. This stub

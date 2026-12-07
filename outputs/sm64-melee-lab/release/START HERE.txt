@@ -18,7 +18,7 @@ Your game files stay local and are never modified in place or uploaded.
 
 MAC — APPLE SILICON, macOS 15+
 This community preview targets Apple Silicon and macOS 15 or newer.
-1. Extract the Mac kit and open Install Super Melee 64 Community.
+1. Extract the Mac kit and open Install Super Melee 64.app.
 2. Drop BOTH game files into the window, or choose them. Select Build / Resume.
 3. Setup checks prerequisites, prepares missing Homebrew packages and a private
    Python environment, verifies the tools and continues the build automatically.

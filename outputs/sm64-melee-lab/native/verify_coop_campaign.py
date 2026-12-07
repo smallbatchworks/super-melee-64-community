@@ -240,6 +240,10 @@ static void test_round_requests(void) {
     assert(round_origin[0]==123&&round_origin[1]==456&&encounter_round_serial==1);
     smb_coop_campaign_update();assert(round_accepted==1&&!smb_coop_campaign_take_spawn(outgoing));
     puts("PASS: reserved round request validation, sender-index origin, rate bound, non-owner routing, scene filtering and single execution on promotion");
+    reset_round_fixture();
+    assert(smb_coop_campaign_request_cpu(4,3)==-1&&!coop_campaign_spawn_pending);
+    assert(!smb_coop_campaign_request_cpu(2,7)&&smb_coop_campaign_take_spawn(outgoing));
+    assert(outgoing[0]==UINT32_MAX-1&&outgoing[1]==2&&outgoing[2]==7);
 }
 int main(void) {
     gNetworkPlayers[0]=(struct NetworkPlayer){1,0,9,1,1};

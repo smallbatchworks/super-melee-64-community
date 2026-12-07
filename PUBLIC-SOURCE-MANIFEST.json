@@ -154,7 +154,7 @@
     "outputs/sm64-melee-lab/native/verify_bootstrap.py": "d8f852a9c6cf6c72d0828f5d887a1b5410544169b43c303ac76bfd347ffb5c83",
     "outputs/sm64-melee-lab/native/verify_controls.py": "d9d39a04edb951dc9eeb84a86f9cda24d197f7f21a4401c3793044dcdfa83107",
     "outputs/sm64-melee-lab/native/verify_coop.py": "298c3ef2f589ddd9e3db33b7065cdc2b30c358b2970472232fa36707a498811d",
-    "outputs/sm64-melee-lab/native/verify_coop_campaign.py": "c464891cbcc100b27c03cec3dbdccdd797a358aff9dafc594179eb3b4cd78123",
+    "outputs/sm64-melee-lab/native/verify_coop_campaign.py": "3fc301eb04ea02ea568281a45ed01715e60aa0ad781bf3e4dd7ec66e97fbfce9",
     "outputs/sm64-melee-lab/native/verify_coop_features.py": "e287fdb9cc4ce49c6e8223eac6c90e96d7494c49a63379be070110eb4849f114",
     "outputs/sm64-melee-lab/native/verify_environment.py": "a4edd728c86e571aa5d713e3a1fd6081eff4048e89ac7d385feffc9f976bb53c",
     "outputs/sm64-melee-lab/native/verify_interactions.py": "77ffef1878e0fde057a083561398d6bb8f9c7c69fe330e60599ef2be2383a6a0",

@@ -14,6 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 PREFIX = r'''
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -220,11 +221,13 @@ def main():
     ready = bridge[bridge.index("static int smb_round_controls_ready(void)"):bridge.index("unsigned smb_host_keyboard_buttons(void);")]
     key = bridge[bridge.index("void smb_host_key(int code,int down)"):bridge.index("void smb_host_controller_look(")]
     close = bridge[bridge.index("void smb_host_change_menu_closed(void)"):bridge.index("int smb_host_change_character(")]
+    cpu = (HERE / "sm64_cpu_settings.inc").read_text()
+    cpu_rules = cpu[cpu.index("static int smb_cpu_value("):cpu.index("static unsigned smb_cpu_encounter_count(")]
     input_source = INPUT_PREFIX + ready + key + close + INPUT_TEST
     with tempfile.TemporaryDirectory(prefix="sm64-round-test-") as folder:
         folder = Path(folder)
         test, binary = folder / "rounds.c", folder / "rounds"
-        test.write_text(PREFIX + wave + plan + placement + rounds + TEST)
+        test.write_text(PREFIX + cpu_rules + wave + plan + placement + rounds + TEST)
         subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(HERE), str(test), "-lm", "-o", str(binary)], check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
         input_file, input_binary = folder / "input.c", folder / "input"

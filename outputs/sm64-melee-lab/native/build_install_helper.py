@@ -63,7 +63,8 @@ def stage(app):
     documentation=HERE.parents[2]/'docs'
     if documentation.is_dir():shutil.copytree(documentation,resources/'SourceKit/docs')
     shutil.copy2(LAB/'branding/Super Melee 64.icns',resources/'Super Melee 64.icns')
-    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.installer',CFBundleExecutable='InstallSuperMelee64',CFBundleVersion=VERSION.replace('-beta.','b'),CFBundleShortVersionString=VERSION.split('-')[0],SMBInstallerVersion=VERSION,CFBundleName='Install Super Melee 64',CFBundlePackageType='APPL',CFBundleIconFile='Super Melee 64.icns',LSMinimumSystemVersion=MINIMUM_MACOS,NSHighResolutionCapable=True,CFBundleDocumentTypes=[dict(CFBundleTypeName='Game images',CFBundleTypeRole='Viewer',CFBundleTypeExtensions=['iso','gcm','z64'])])))
+    name='Install Super Melee 64 Community'
+    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.community.installer',CFBundleExecutable='InstallSuperMelee64',CFBundleVersion=VERSION.replace('-beta.','b'),CFBundleShortVersionString=VERSION.split('-')[0],SMBInstallerVersion=VERSION,CFBundleName=name,CFBundleDisplayName=name,CFBundlePackageType='APPL',CFBundleIconFile='Super Melee 64.icns',LSMinimumSystemVersion=MINIMUM_MACOS,NSHighResolutionCapable=True,CFBundleDocumentTypes=[dict(CFBundleTypeName='Game images',CFBundleTypeRole='Viewer',CFBundleTypeExtensions=['iso','gcm','z64'])])))
     # Finder/cloud-backed build folders can add metadata forbidden by codesign.
     # Remove only those two attributes from the newly staged bundle (Apple QA1940).
     for attribute in ('com.apple.FinderInfo','com.apple.ResourceFork'):

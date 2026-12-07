@@ -1,10 +1,10 @@
-SUPER MELEE 64 — 0.6.0-beta.7 / NATIVE14
+SUPER MELEE 64 COMMUNITY — 0.7.0-beta.1
 
 This source-only beta builds the game locally from your own game files. It
 includes the installer, original integration source and project artwork. No
 ROM, ISO, extracted character assets, game binary, saves or recordings are
 included. Read LICENSE, LICENSING.md and THIRD-PARTY.txt before distributing.
-Public source: https://github.com/memelees/super-melee-64
+Public source: https://github.com/smallbatchworks/super-melee-64-community
 
 YOUR GAME FILES
 SM64: original US big-endian .z64 ROM, 8 MiB.
@@ -17,21 +17,22 @@ verified official Akaneia/Melee3D patches. No private repository login is needed
 Your game files stay local and are never modified in place or uploaded.
 
 MAC — APPLE SILICON, macOS 15+
-The latest macOS is not required. macOS 26.4 is within the supported range.
-Intel Macs are not supported. Beta.8 fixes beta.7's accidental macOS 27
-installer minimum; both the executable and its app metadata now target 15.0.
-1. Extract the Mac kit and open Install Super Melee 64.app.
+This community preview targets Apple Silicon and macOS 15 or newer.
+1. Extract the Mac kit and open Install Super Melee 64 Community.
 2. Drop BOTH game files into the window, or choose them. Select Build / Resume.
 3. Setup checks prerequisites, prepares missing Homebrew packages and a private
    Python environment, verifies the tools and continues the build automatically.
    Prepare Build Tools also runs this preparation separately. If Apple tools or
    Homebrew are absent, finish the official setup instructions, then retry.
-4. Setup installs Super Melee 64.app into /Applications, or your personal
+4. Setup installs Super Melee 64 Community.app into /Applications, or your personal
    ~/Applications folder if shared Applications is not writable. The completion
    screen shows the installed path, with Open Game and Show in Finder buttons.
    Before installing, setup checks every bundled native-library dependency and
-   runs the packaged game through 180 gameplay frames with an isolated save.
+   runs Classic and Smooth through 180 gameplay frames each with isolated saves.
    A failed startup check preserves the existing app and reports the cause.
+
+Hold Option while opening the game to change Classic or Smooth mode, resolution,
+fullscreen and menu quit settings. Classic and Smooth have separate saves.
 
 Allow at least 12 GiB free; 20 GiB is recommended. The initial source build
 can take a while. Cancel stops the current operation and keeps verified
@@ -175,8 +176,8 @@ VALIDATION / REPORTING
 See the repository's verification/beta-acceptance.json for the exact current
 engine acceptance results. Stage-entry tests do not certify mission completion.
 No complete 120-star, sixteen-person or real Windows playthrough is claimed.
-Mac app saves: ~/Library/Application Support/Super Melee 64
-Mac startup log: ~/Library/Logs/Super Melee 64/latest.log
+Mac app saves: ~/Library/Application Support/Super Melee 64 Community
+Mac startup log: ~/Library/Logs/Super Melee 64 Community/latest.log
 Use the GitHub bug template with platform, fighter, stage and reproduction steps.
 Review any logs/screenshots for private details before posting them.
 

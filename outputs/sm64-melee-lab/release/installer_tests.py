@@ -40,8 +40,8 @@ class InstallerTests(unittest.TestCase):
             build_host.copy_build_source(source,target)
             subprocess.run([shutil.which('gmake') or shutil.which('make')],cwd=self.root,check=True,capture_output=True)
             self.assertEqual(built.read_text(),'new version\n')
-    def app_fixture(self,parent,value,identity='dev.supermelee64.launcher'):
-        app=parent/'Super Melee 64.app';contents=app/'Contents';contents.mkdir(parents=True)
+    def app_fixture(self,parent,value,identity=mac_app.APP_ID):
+        app=parent/mac_app.APP_BUNDLE;contents=app/'Contents';contents.mkdir(parents=True)
         (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identity)))
         (contents/'fixture').write_text(value)
         return app
@@ -59,10 +59,44 @@ class InstallerTests(unittest.TestCase):
     def test_mac_install_defaults_to_shared_or_personal_applications(self):
         shared=self.root/'Shared Applications';shared.mkdir();personal=self.root/'User Applications'
         with mock.patch.object(mac_app.os,'access',return_value=True):
-            self.assertEqual(mac_app.application_destination(shared,personal),shared/'Super Melee 64.app')
+            self.assertEqual(mac_app.application_destination(shared,personal),shared/mac_app.APP_BUNDLE)
         with mock.patch.object(mac_app.os,'access',return_value=False):
-            self.assertEqual(mac_app.application_destination(shared,personal),personal/'Super Melee 64.app')
+            self.assertEqual(mac_app.application_destination(shared,personal),personal/mac_app.APP_BUNDLE)
         self.assertFalse(personal.exists())
+    @unittest.skipUnless(sys.platform=='darwin','Native app routing requires macOS')
+    def test_mac_bundle_launches_smooth_and_classic_modes(self):
+        contents=self.root/mac_app.APP_BUNDLE/'Contents'
+        resources=contents/'Resources';resources.mkdir(parents=True)
+        (contents/'Frameworks').mkdir()
+        binaries=contents/'MacOS';binaries.mkdir()
+        (contents/'Info.plist').write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier=mac_app.APP_ID,CFBundleExecutable='SuperMelee64',CFBundlePackageType='APPL')))
+        source=self.root/'main.c'
+        source.write_text(r'''
+#include <stdio.h>
+#include <stdlib.h>
+void smb_app_bootstrap(int*,char***);
+int main(int argc,char** argv) {
+    smb_app_bootstrap(&argc,&argv);
+    printf("mode=Classic fps=%s offline=%s\n",getenv("SMB_PRESENT_FPS"),getenv("SMB_OFFLINE")?"1":"0");
+}
+''')
+        classic=binaries/'SuperMelee64'
+        subprocess.run(['xcrun','clang','-fobjc-arc','-mmacosx-version-min=15.0',
+                        str(source),str(mac_app.HERE/'sm64_app_bootstrap.m'),'-framework','Cocoa','-o',str(classic)],check=True)
+        smooth=binaries/'SuperMelee64Coop'
+        smooth.write_text('#!/bin/sh\nprintf "mode=Smooth fps=%s offline=%s\\n" "$SMB_PRESENT_FPS" "$SMB_OFFLINE"\n')
+        smooth.chmod(0o755)
+        settings={key:'${RESOURCES}' for key in ('SM64_MELEE_LIBRARY','SM64_MELEE_DISC','SM64_MELEE_RESOURCES','SMB_SM64_ROM','SMB_SELECTION_ART')}
+        settings['SMB_COOP_EXECUTABLE']=str(smooth)
+        (resources/'Game.plist').write_bytes(plistlib.dumps(dict(Environment=settings)))
+        for mode,flags,fps,offline in (('Smooth',[],60,1),('Classic',['--classic'],30,0)):
+            root=self.root/mode
+            env={**os.environ,'SMB_APP_SMOKE_ROOT':str(root)}
+            subprocess.run([str(classic),'--app-smoke',*flags],env=env,capture_output=True,check=True,timeout=30)
+            log=(root/'Logs/latest.log').read_text()
+            self.assertIn(f'mode={mode} fps={fps} offline={offline}',log)
+            self.assertIn('SMB APP READY',log)
     def test_setup_enables_install_mode_and_returns_the_installed_app(self):
         target=self.app_fixture(self.root/'Applications','installed')
         with mock.patch.object(setup,'application_destination',return_value=target),mock.patch.object(setup,'run') as run:
@@ -558,9 +592,9 @@ class MacHelperTests(unittest.TestCase):
             self.assertEqual(json.loads(result)['code'],'mac-sound-tools')
     def test_compiled_helper_requires_a_real_installed_app_before_reporting_success(self):
         with tempfile.TemporaryDirectory(prefix='supermelee-installed-') as folder:
-            root=Path(folder);app=root/'Applications/Super Melee 64.app';contents=app/'Contents'
+            root=Path(folder);app=root/'Applications'/mac_app.APP_BUNDLE;contents=app/'Contents'
             (contents/'MacOS').mkdir(parents=True)
-            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='Game',CFBundlePackageType='APPL')))
+            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=mac_app.APP_ID,CFBundleExecutable='Game',CFBundlePackageType='APPL')))
             executable=contents/'MacOS/Game';executable.write_text('#!/bin/sh\nexit 0\n');executable.chmod(0o755)
             report=root/'native-app-build.json'
             report.write_text(json.dumps(dict(app=str(app),installed=True,signature_verified=True,startup_verified=True)))

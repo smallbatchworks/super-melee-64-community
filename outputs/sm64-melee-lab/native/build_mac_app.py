@@ -3,6 +3,9 @@
 from pathlib import Path
 import argparse,hashlib,json,os,plistlib,re,shutil,subprocess,tempfile,time
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[2];RUNTIME=ROOT/'work/melee-embedded'
+APP_NAME='Super Melee 64 Community'
+APP_BUNDLE=APP_NAME+'.app'
+APP_ID='dev.supermelee64.community.launcher'
 
 def run(*args):subprocess.run([str(x) for x in args],check=True,capture_output=True)
 def clone(source,dest):
@@ -97,16 +100,19 @@ class MacAppStartupError(RuntimeError):
             recovery='Open Setup Log for the startup error below. Retry Build / Resume with the latest installer. Verified build outputs and your saves are kept.',detail=detail[-6000:])
         super().__init__(self.diagnostic['message']+'\n'+detail[-6000:])
 
-def verify_app_startup(app):
+def verify_app_startup(app, classic=False):
     """Exercise the actual packaged loader and rendered gameplay before install."""
     work=ROOT/'work';work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='app-startup-',dir=work) as folder:
         environment={key:value for key,value in os.environ.items() if not key.startswith(('SM64_','SMB_','MELEE_','MELEE3D_','DYLD_'))}
         environment['SMB_APP_SMOKE_ROOT']=folder
         log=Path(folder)/'Logs/latest.log'
-        print('Checking packaged game startup with an isolated save...',flush=True)
+        mode='Classic' if classic else 'Smooth'
+        print(f'Checking packaged {mode} startup with an isolated save...',flush=True)
+        arguments=[str(app/'Contents/MacOS/SuperMelee64'),'--app-smoke']
+        if classic:arguments.append('--classic')
         try:
-            result=subprocess.run([str(app/'Contents/MacOS/SuperMelee64'),'--app-smoke'],env=environment,
+            result=subprocess.run(arguments,env=environment,
                 text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90)
         except subprocess.TimeoutExpired as error:
             raise MacAppStartupError('Startup timed out.\n'+(log.read_text(errors='replace') if log.exists() else str(error))) from error
@@ -132,7 +138,7 @@ def application_destination(shared=None,personal=None):
     shared=Path('/Applications') if shared is None else Path(shared)
     personal=Path.home()/'Applications' if personal is None else Path(personal)
     folder=shared if shared.is_dir() and os.access(shared,os.W_OK) else personal
-    return folder/'Super Melee 64.app'
+    return folder/APP_BUNDLE
 
 class MacAppInstallError(RuntimeError):
     def __init__(self,message):
@@ -150,7 +156,7 @@ def publish_app(source,target):
     if target.exists() or target.is_symlink():
         try:identity=plistlib.loads((target/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
         except (OSError,ValueError):identity=None
-        if identity!='dev.supermelee64.launcher':
+        if identity!=APP_ID:
             raise MacAppInstallError('An unrecognized app already exists at '+str(target)+'. Move or rename it before retrying; setup has left it unchanged.')
     try:
         target.parent.mkdir(parents=True,exist_ok=True)
@@ -176,12 +182,13 @@ def publish_app(source,target):
 def build(install=False,applications=None):
     from build_branding import build as branding
     from build_selection_art import build as selection
+    from package_release import VERSION
     branding();art=selection(course_enemies=True)
     settings=json.loads((ROOT/'work/install.json').read_text()) if (ROOT/'work/install.json').is_file() else {}
     disc=Path(settings.get('disc',Path.home()/'Downloads/Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).iso'))
     if not disc.is_file():raise FileNotFoundError('The installed Melee disc is missing: '+str(disc))
     parent=ROOT/'work/app-bundle-build';parent.mkdir(exist_ok=True)
-    stage=parent/('build-'+str(time.time_ns()))/'Super Melee 64.app';contents=stage/'Contents'
+    stage=parent/('build-'+str(time.time_ns()))/APP_BUNDLE;contents=stage/'Contents'
     resources=contents/'Resources';resources.mkdir(parents=True);frameworks=contents/'Frameworks';frameworks.mkdir()
     exe=contents/'MacOS/SuperMelee64';exe.parent.mkdir()
     host_source=ROOT/'work/sm64ex-source/build/us_melee_bridge/sm64.us.f3dex2e'
@@ -189,6 +196,8 @@ def build(install=False,applications=None):
     shutil.copy2(RUNTIME/'libmelee_embedded.dylib',frameworks/'libmelee_embedded.dylib')
     origins={exe:host_source,frameworks/'libmelee_embedded.dylib':RUNTIME/'libmelee_embedded.dylib'}
     for source,dest in [(RUNTIME/'resources',resources/'donor'),(RUNTIME/'assets',resources/'game/files'),(disc,resources/'game/Melee.iso'),(ROOT/'work/castle-native-cache',resources/'collision'),(art,resources/'selection.bin')]:clone(source,dest)
+    shutil.copy2(art.with_name('castle-menu.bin'),resources/'castle-menu.bin')
+    clone(ROOT/'work/sm64coopdx-melee/lang',resources/'lang')
     for name in ('Super Melee 64.icns','Super Melee 64 Icon.png','logo.rgba'):shutil.copy2(HERE.parent/'branding'/name,resources/name)
     env=dict(SM64_MELEE_LIBRARY='${FRAMEWORKS}/libmelee_embedded.dylib',SM64_MELEE_DISC='${RESOURCES}/game/Melee.iso',
         SM64_MELEE_RESOURCES='${RESOURCES}/donor',SM64_MELEE_PROFILE='${SUPPORT}/Native',
@@ -200,8 +209,7 @@ def build(install=False,applications=None):
         MELEE3D_NATIVE_CAMERA='combat',MELEE3D_NATIVE_CAMERA_TURN='snap',MELEE3D_NATIVE_DELFINO='${RESOURCES}/collision',MELEE3D_NATIVE_DELFINO_LAYOUT='plaza',
         MELEE3D_NATIVE_ITEMS='off',MELEE3D_NATIVE_PARTY='battle',MELEE3D_NATIVE_ROUND_SECONDS='0',MELEE3D_NATIVE_STOCK_MINUTES='0',MELEE3D_NATIVE_RESULTS='off',
         MELEE_BACKEND='metal',MELEE_VSYNC='0',MELEE_SEED='1',MELEE_CACHE_DIR='${SUPPORT}/Cache',MELEE_WINDOW_TITLE='Super Melee 64',MELEE_LOG_FILE='${LOGS}/native-game.log')
-    (resources/'Game.plist').write_bytes(plistlib.dumps(dict(Environment=env,PrivateGameData=True)))
-    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='SuperMelee64',CFBundleName='Super Melee 64',CFBundleDisplayName='Super Melee 64',CFBundlePackageType='APPL',CFBundleVersion='0.6.0',CFBundleShortVersionString='0.6.0',CFBundleIconFile='Super Melee 64.icns',NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',NSHumanReadableCopyright='Super Melee 64 — locally built from your game files.')))
+    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=APP_ID,CFBundleExecutable='SuperMelee64',CFBundleName=APP_NAME,CFBundleDisplayName=APP_NAME,CFBundlePackageType='APPL',CFBundleVersion=VERSION.replace('-beta.','b'),CFBundleShortVersionString=VERSION.split('-')[0],CFBundleIconFile='Super Melee 64.icns',NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',NSHumanReadableCopyright='Super Melee 64 — locally built from your game files.')))
     coop_source=ROOT/'work/sm64coopdx-melee/build/us_pc/sm64coopdx'
     if not coop_source.is_file():raise FileNotFoundError('Build the multiplayer host with native/build_coop.py first')
     coop=contents/'MacOS/SuperMelee64Coop';shutil.copy2(coop_source,coop)
@@ -215,8 +223,8 @@ def build(install=False,applications=None):
     libraries=bundle_libraries(exe,frameworks,(coop,),origins)
     run('codesign','--force','--sign','-',stage)
     run('codesign','--verify','--deep','--strict',stage)
-    startup=verify_app_startup(stage)
-    target=((Path(applications).expanduser()/'Super Melee 64.app') if applications is not None else application_destination()) if install else ROOT/'Super Melee 64.app'
+    startup=dict(smooth=verify_app_startup(stage),classic=verify_app_startup(stage,classic=True))
+    target=((Path(applications).expanduser()/APP_BUNDLE) if applications is not None else application_destination()) if install else ROOT/APP_BUNDLE
     if install:
         publish_app(stage,target)
         shutil.rmtree(stage.parent)
@@ -226,7 +234,7 @@ def build(install=False,applications=None):
             target.rename(backup)
         target.parent.mkdir(parents=True,exist_ok=True);stage.rename(target)
     if install:
-        shortcut=ROOT/'Super Melee 64.app'
+        shortcut=ROOT/APP_BUNDLE
         if shortcut.exists() or shortcut.is_symlink():shortcut.rename(ROOT/'work'/('previous-super-melee-launcher-'+str(time.time_ns())))
         shortcut.symlink_to(target,target_is_directory=True)
     # Retain old development-host links while making a bare click open this app.
@@ -237,7 +245,7 @@ def build(install=False,applications=None):
         shutil.copy2(ROOT/'work/sm64ex-source/build/us_melee_bridge/sm64.us.f3dex2e',development/'Contents/MacOS/sm64')
         shutil.copy2(HERE.parent/'branding/Super Melee 64.icns',development/'Contents/Resources/Super Melee 64.icns')
         run('codesign','--force','--sign','-',development)
-    support=Path.home()/'Library/Application Support/Super Melee 64'
+    support=Path.home()/'Library/Application Support'/APP_NAME
     # A local build should not create or migrate the player's live profile.
     # Finder startup creates it; an explicit installation retains migration.
     if install:support.mkdir(parents=True,exist_ok=True);migrate_saves(support)

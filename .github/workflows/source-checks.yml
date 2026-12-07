@@ -64,7 +64,7 @@ jobs:
         run: python3 outputs/sm64-melee-lab/native/verify_network_safety.py --source "$RUNNER_TEMP/coop-stock"
 
   mac-installer-source:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -81,6 +81,20 @@ jobs:
         run: brew install make
       - name: Test installer backend and compiled Mac helper without game files
         run: python outputs/sm64-melee-lab/release/installer_tests.py
+      - name: Build the Mac source kit
+        run: |
+          python -m pip install Pillow==12.0.0
+          python outputs/sm64-melee-lab/native/package_release.py --platform mac
+          ditto -x -k outputs/sm64-melee-lab/release/dist/SuperMelee64-0.7.0-beta.1-mac-source-kit.zip "$RUNNER_TEMP/mac-preview"
+          codesign --verify --deep --strict "$RUNNER_TEMP/mac-preview/SuperMelee64-0.7.0-beta.1-mac-source-kit/Install Super Melee 64.app"
+      - name: Keep the verified Mac source kit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-preview
+          path: |
+            outputs/sm64-melee-lab/release/dist/*-mac-source-kit.zip
+            outputs/sm64-melee-lab/release/dist/SHA256SUMS.txt
+          if-no-files-found: error
 
   windows-installer-source:
     runs-on: windows-latest
@@ -131,7 +145,7 @@ jobs:
           call "$installation\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           cd /d "$env:RUNNER_TEMP"
-          cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "$source" /Fe:"$launcher" shell32.lib ole32.lib uuid.lib user32.lib /link /SUBSYSTEM:WINDOWS
+          cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "$source" /Fe:"$launcher" shell32.lib ole32.lib uuid.lib user32.lib gdi32.lib /link /SUBSYSTEM:WINDOWS
           exit /b %ERRORLEVEL%
           "@ | Set-Content -Path $batch -Encoding ascii
           & cmd.exe /c $batch

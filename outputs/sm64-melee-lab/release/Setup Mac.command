@@ -4,7 +4,7 @@ cd "${0:A:h}"
 if (( $# == 0 )) && [[ -d 'Install Super Melee 64.app' ]]; then
   exec /usr/bin/open 'Install Super Melee 64.app'
 fi
-for python in .venv/bin/python "$HOME/.super-melee64/.venv/bin/python" python3 python3.14 python3.13 python3.12; do
+for python in .venv/bin/python "$HOME/.super-melee64-community/.venv/bin/python" python3 python3.14 python3.13 python3.12; do
   if command -v "$python" >/dev/null 2>&1 && "$python" -c 'import sys; import PIL; sys.exit(0 if sys.version_info >= (3,12) else 1)' >/dev/null 2>&1; then
     exec "$python" Setup.py "$@"
   fi

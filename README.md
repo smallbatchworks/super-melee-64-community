@@ -1,6 +1,6 @@
 # Super Melee 64 0.7.0-beta.1 - Community Stability & Fighter Update
 
-An unofficial Windows community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.1 version belongs to the community edition. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
+An unofficial community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.1 community edition supports Windows x64 and has a macOS preview for Apple Silicon. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
 
 This beta reshapes how you start and play an adventure. Choose a fighter in a redesigned Character Select screen, switch fighters and tune opponents from inside Peach’s Castle, and set the resolution and frame rate that suit your PC.
 
@@ -28,9 +28,17 @@ To open Display Settings, press **Windows + R**, paste the following line, and p
 "%LOCALAPPDATA%\SuperMelee64Community\Workspace\Super Melee 64.exe" --settings
 ```
 
+## Install the macOS preview
+
+1. On an Apple Silicon Mac with macOS 15 or later, download and extract the Mac source kit from the [macOS preview release](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.1-macos-preview.1).
+2. Open **Install Super Melee 64 Community**. Select your US Super Mario 64 ROM and USA Rev 2 Melee disc image, then choose **Build / Resume**. Setup guides you through any missing Apple or Homebrew prerequisites. Allow 20 GiB of free space. Setup builds both renderers locally and checks that each starts before installing the app.
+3. Open **Super Melee 64 Community** in Applications. Hold **Option** while opening it to choose Classic or Smooth mode, display resolution and fullscreen. Classic and Smooth keep separate saves.
+
+The preview builds the same community gameplay source, including Character Select, Castle Fighter Room and CPU configuration. The installer uses an ad hoc signature. If macOS prompts you, follow [Apple’s instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445).
+
 ## Testing and feedback
 
-Windows playtesting covered selected scenarios in Classic and Smooth, including castle stairs, overhead hanging, projectiles and an Eyerok victory. A complete campaign, every multiplayer setup and every lateral crush case remain unverified. This preview targets Windows x64.
+Windows playtesting covered selected scenarios in Classic and Smooth, including castle stairs, overhead hanging, projectiles and an Eyerok victory. The Mac preview has automated installer and launcher coverage on Apple Silicon. Controller behavior, graphics performance and gameplay on a Mac still need hands-on testing.
 
 If you report a bug, include the fighter, course, mode and steps to reproduce it. Share only relevant log excerpts after removing personal paths.
 

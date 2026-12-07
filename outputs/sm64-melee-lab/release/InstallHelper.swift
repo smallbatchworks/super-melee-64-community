@@ -58,7 +58,7 @@ func installedGame(_ receipt: URL) -> URL? {
           let result=try? JSONDecoder().decode(Receipt.self,from:data),
           result.installed,result.signature_verified,result.startup_verified,result.app.hasPrefix("/") else {return nil}
     let url=URL(fileURLWithPath:result.app)
-    guard let bundle=Bundle(url:url),bundle.bundleIdentifier=="dev.supermelee64.launcher",
+    guard let bundle=Bundle(url:url),bundle.bundleIdentifier=="dev.supermelee64.community.launcher",
           let executable=bundle.executableURL,FileManager.default.isExecutableFile(atPath:executable.path) else {return nil}
     return url
 }
@@ -148,7 +148,7 @@ final class DropArea: NSView {
 final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var rom: URL?, melee: URL?
-    var destination=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".super-melee64")
+    var destination=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".super-melee64-community")
     let status=NSTextField(wrappingLabelWithString:"Drop your Super Mario 64 ROM and Melee disc image here.")
     let inputs=NSTextField(wrappingLabelWithString:"SM64: not selected\nMelee: not selected")
     let log=NSTextView(), progress=NSProgressIndicator()
@@ -166,7 +166,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:720,height:650),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
-        window.title="Install Super Melee 64 — \(installerVersion)";window.center();window.delegate=self
+        window.title="Install Super Melee 64 Community — \(installerVersion)";window.center();window.delegate=self
         let content=window.contentView!
         let title=NSTextField(labelWithString:"Super Melee 64");title.font = .boldSystemFont(ofSize:28)
         title.frame=NSRect(x:26,y:592,width:660,height:38);content.addSubview(title)

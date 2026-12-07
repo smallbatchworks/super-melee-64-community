@@ -12,16 +12,26 @@ from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageChops,ImageFilter
 from native_lineup import PLAYERS
 HERE=Path(__file__).resolve().parent;ROOT=project_root(__file__)
 
+def menu_font_path(body=False):
+    candidates = (
+        ('C:/Windows/Fonts/seguisb.ttf', 'C:/Windows/Fonts/segoeui.ttf',
+         '/System/Library/Fonts/Supplemental/Arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+        if body else
+        ('C:/Windows/Fonts/bahnschrift.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+         '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf')
+    )
+    return next((Path(path) for path in candidates if Path(path).is_file()), None)
+
+
 def menu_face(size,body=False,scale=2):
     """Shared CSS/castle typography; retain the approved face and variation."""
-    candidates=('C:/Windows/Fonts/seguisb.ttf','C:/Windows/Fonts/segoeui.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf') if body else ('C:/Windows/Fonts/bahnschrift.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf')
-    for path in candidates:
-        if Path(path).is_file():
-            f=ImageFont.truetype(path,round(size*scale))
-            if not body and hasattr(f,'get_variation_axes'):
-                try:f.set_variation_by_axes([700,85])
-                except (OSError,ValueError):pass
-            return f
+    path=menu_font_path(body)
+    if path:
+        f=ImageFont.truetype(path,round(size*scale))
+        if not body and hasattr(f,'get_variation_axes'):
+            try:f.set_variation_by_axes([700,85])
+            except (OSError,ValueError):pass
+        return f
     return ImageFont.load_default(size=round(size*scale))
 
 def readable_portrait(portrait,name,boxed=False):

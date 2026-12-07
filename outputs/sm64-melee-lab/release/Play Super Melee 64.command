@@ -8,4 +8,4 @@ if (( $# )); then
     exec python3.13 outputs/sm64-melee-lab/native/play_embedded.py "$@"
   fi
 fi
-exec /usr/bin/open "Super Melee 64.app"
+exec /usr/bin/open "Super Melee 64 Community.app"

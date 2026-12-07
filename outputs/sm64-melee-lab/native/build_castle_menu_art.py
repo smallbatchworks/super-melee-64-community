@@ -4,9 +4,9 @@ import hashlib,json,re,struct
 from PIL import Image,ImageDraw
 
 def build(root,cache,characters):
-    from build_selection_art import Archive,menu_face
+    from build_selection_art import Archive,menu_face,menu_font_path
     hud=root/'work/melee-embedded/assets/M3dHud.dat'
-    font_sources=[Path(p) for p in ('C:/Windows/Fonts/bahnschrift.ttf','C:/Windows/Fonts/seguisb.ttf','C:/Windows/Fonts/segoeui.ttf') if Path(p).is_file()]
+    font_sources=[path for path in (menu_font_path(),menu_font_path(body=True)) if path]
     digest=hashlib.sha256(Path(__file__).read_bytes()+Path(__file__).with_name('build_selection_art.py').read_bytes()+hud.read_bytes()+b''.join(p.read_bytes() for p in font_sources)).hexdigest()
     output=cache/'castle-menu.bin';stamp=cache/'castle-menu.sha256'
     if output.exists() and stamp.exists() and stamp.read_text()==digest:return output

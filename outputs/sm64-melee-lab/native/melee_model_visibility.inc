@@ -28,4 +28,9 @@ void smb_native_model_probe(HSD_GObj* object) {
         visible+=!hidden;signature=(signature^hidden)*1099511628211ull;
     }
     fprintf(stderr,"SMB MODEL CHECK slot=%u sub=%u kind=%d motion=%d model0=%d default0=%d checked=%u mismatch=%u visible=%u signature=%llx\n",fp->player_idx,fp->is_sub_fighter,fp->kind,fp->motion_id,fp->x5F4_arr[0].idx,fp->x5F4_arr[0].prev,checked,mismatch,visible,signature);
+    if(getenv("SMB_SMOKE")&&getenv("SMB_TAIL_ENTRY_TRACE")&&fp->kind==39){
+        fprintf(stderr,"SMB TAIL VIS motion=%d frame=%.3f dynamics=%d disabled=%d groups=",fp->motion_id,fp->cur_anim_frame,(int)fp->dynamics_num,fp->x2219_b5);
+        for(unsigned i=0;i<fp->x5AC.model_num;i++)fprintf(stderr,"%u:%d/%d,",i,fp->x5F4_arr[i].idx,fp->x5F4_arr[i].prev);
+        for(unsigned i=47;i<=55;i++){HSD_JObj* j=fp->parts[i].joint;HSD_JObjSetupMatrix(j);fprintf(stderr," j%u=%x/%.3f,%.3f,%.3f",i,j->flags,j->mtx[0][3],j->mtx[1][3],j->mtx[2][3]);}fprintf(stderr,"\n");
+    }
 }

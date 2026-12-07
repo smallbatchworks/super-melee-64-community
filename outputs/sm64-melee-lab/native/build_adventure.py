@@ -12,8 +12,779 @@ HERE=Path(__file__).resolve().parent
 ROOT=project_root(__file__)
 OUT=Path(os.environ.get('SMB_RUNTIME_DIR',str(ROOT/'work/melee-embedded')))
 
+def embedded_slide_air_source(source):
+    declaration='void smb_native_slide_air(Fighter*);'
+    if declaration in source:return source
+    boundary='            smb_native_water_physics(fp);'
+    if source.count(boundary)!=1:raise ValueError('Native airborne slide physics boundary')
+    return '#include <melee/ft/types.h>\n'+declaration+'\n'+source.replace(boundary,boundary+'\n            smb_native_slide_air(fp);',1)
+
+def embedded_shadow_ball_source(source):
+    start=source.index('void it_802C53F0(')
+    end=source.index('\nvoid it_2725_Logic101_Destroyed',start)
+    release=source[start:end]
+    if 'm3d_ItemReleasePoint' in release:return source
+    boundary='        ip->pos = *pos;'
+    if release.count(boundary)!=1:raise ValueError('Shadow Ball release position boundary')
+    release=release.replace(boundary,'''        /* Reconstruct the world-space hand point and capture the current
+         * lane, just as the native 3D arrow and charge shot releases do. */
+        m3d_ItemReleasePoint(ip, pos);
+'''+boundary)
+    return '#include <pc/world/m3d.h>\n'+source[:start]+release+source[end:]
+
+def embedded_sheik_chain_source(source):
+    """Integrate Chain's horizontal velocities in the fighter's movement plane."""
+    if 'smb_sheik_chain_step' in source:
+        return source
+    helpers = {
+        'it_802BBB0C': 'smb_sheik_chain_extend',
+        'it_802BBC38': 'smb_sheik_chain_retract_links',
+        'it_802BBD64': 'smb_sheik_chain_launch',
+        'it_802BBED0': 'smb_sheik_chain_bounce',
+        'it_802BC94C': 'smb_sheik_chain_retract',
+    }
+    for native, local in helpers.items():
+        if source.count(native + '(') != (3 if native == 'it_802BBB0C' else 2):
+            raise ValueError('Sheik Chain call boundary: ' + native)
+        source = source.replace(native + '(ItemLink*', local + '(Item* ip, ItemLink*')
+        source = source.replace(native + '(', local + '(' + ('temp_r30' if native == 'it_802BBD64' else 'ip') + ', ')
+    for local in helpers.values():
+        for result in ('void', 'bool', 'enum_t'):
+            source = source.replace('\n' + result + ' ' + local, '\nstatic ' + result + ' ' + local)
+    if source.count('it_802A4420(') != 7:
+        raise ValueError('Sheik Chain integration boundary')
+    source = source.replace('it_802A4420(', 'smb_sheik_chain_step(ip, ')
+    boundary = 'const Vec3 it_803B8680 = { 0 };'
+    if source.count(boundary) != 1:
+        raise ValueError('Sheik Chain local declarations boundary')
+    source = source.replace(boundary, '''static enum_t smb_sheik_chain_launch(Item*, ItemLink*, Vec3*, itSeakChain_Attrs*);
+static enum_t smb_sheik_chain_bounce(Item*, ItemLink*, Vec3*, itSeakChain_Attrs*);
+static bool smb_sheik_chain_retract(Item*, ItemLink*, Vec3*, itSeakChain_Attrs*, float);
+
+static void smb_sheik_chain_step(Item* item, ItemLink* link)
+{
+    Fighter_GObj* owner = item->xDD4_itemVar.seakchain.parent_gobj;
+    float lane_x = 1.0f, lane_z = 0.0f;
+    if (owner != NULL && m3d_FighterIs3D(GET_FIGHTER(owner))) {
+        m3d_GetLane(GET_FIGHTER(owner), &lane_x, &lane_z);
+    }
+    /* Stick input, braking and bounce calculations use lane-local speeds.
+     * The links, collision tests and hitboxes share world positions. */
+    link->pos.x += link->vel.x * lane_x - link->vel.z * lane_z;
+    link->pos.y += link->vel.y;
+    link->pos.z += link->vel.x * lane_z + link->vel.z * lane_x;
+}
+
+''' + boundary)
+    boundary = '    link->pos.z += link->vel.x * lane_z + link->vel.z * lane_x;'
+    source = source.replace(boundary, boundary + '''
+    if (link == item->xDD4_itemVar.seakchain.x0 && getenv("SMB_SMOKE") && getenv("SMB_CHAIN_TRACE")) {
+        fprintf(stderr, "SMB SHEIK CHAIN tip=%.4f,%.4f,%.4f lane=%.4f,%.4f local_velocity=%.4f,%.4f,%.4f\\n",
+                link->pos.x, link->pos.y, link->pos.z, lane_x, lane_z,
+                link->vel.x, link->vel.y, link->vel.z);
+    }''', 1)
+    return '#include <pc/world/m3d.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + source
+
+def embedded_charizard_articles_source(source):
+    if 'smb_charizard_article_effect' in source:
+        return source
+    boundary = '    bool thunder_tuned;'
+    if source.count(boundary) != 1:raise ValueError('Charizard article lifetime boundary')
+    source = source.replace(boundary,boundary+'\n    bool charizard_effect_started;',1)
+    boundary = 'static bool animated(HSD_GObj* o) { tune_thunder(o);return state_event(o,1)!=0; }'
+    if source.count(boundary) != 1:raise ValueError('Charizard article animation boundary')
+    return '#include <melee/ef/efsync.h>\n' + source.replace(boundary, r'''/* Charizard's flame inherits retail Bowser article routines that never
+ * select an emitter for a custom item kind. Attach the effects from his
+ * own loaded particle bank to the existing gameplay articles. */
+static void smb_charizard_article_effect(HSD_GObj* object)
+{
+    Item* item = object->user_data;
+    struct CustomItem* article = definition(item->kind);
+    if (article->owner != 2 || article->article == 1 || !m3d_StageIs3D()) return;
+    for (unsigned i = 0; i < live_count; ++i) {
+        if (live[i].object != object) continue;
+        if (live[i].charizard_effect_started) return;
+        live[i].charizard_effect_started = true;
+        break;
+    }
+    if (article->article == 0) {
+        int variant = (unsigned) item->x8 % 6;
+        void* flame = efSync_Spawn(6005 + variant, object, GET_JOBJ(object));
+        if (getenv("SMB_SMOKE") && getenv("SMB_ARTICLE_RENDER_TRACE"))
+            fprintf(stderr, "SMB CHARIZARD FLAME variant=%d visible=%d\n", variant, flame != NULL);
+    } else if (article->article == 2) {
+        Vec3 position = item->pos;
+        efSync_Spawn(0x3E9, NULL, &position);
+        if (getenv("SMB_SMOKE") && getenv("SMB_ARTICLE_RENDER_TRACE"))
+            fprintf(stderr, "SMB CHARIZARD ROCK DUST position=%.3f,%.3f,%.3f\n", position.x, position.y, position.z);
+    }
+}
+static bool animated(HSD_GObj* object)
+{
+    tune_thunder(object);
+    smb_charizard_article_effect(object);
+    return state_event(object, 1) != 0;
+}''', 1)
+
+def embedded_charizard_particle_bank_source(source):
+    if 'EfLzData stores 22 command lists' in source:
+        return source
+    boundary = '    if (idx >= psCmdListArray[bank]) {'
+    if source.count(boundary) != 1:
+        raise ValueError('Charizard particle bank lookup boundary')
+    return source.replace(boundary, '''    /* Charizard's effect bank is registered at 24 by the PC port.
+     * EfLzData stores 22 command lists with an authored base ID of 12000.
+     * Use those on-disk IDs while preserving the port's texture bank. */
+    if (bank == 24 && idx >= 24000 && idx < 24022) idx -= 12000;
+
+''' + boundary, 1)
+
+def embedded_kirby_jab_trace(source):
+    boundary='    return ret_obj;'
+    if source.count(boundary)!=1:raise ValueError('Native effect return boundary')
+    return source.replace(boundary, r'''    if(gobj&&ftLib_IsFighter(gobj)&&getenv("SMB_SMOKE")&&getenv("SMB_JAB_TRACE")) {
+        Fighter* fighter=gobj->user_data;
+        if(fighter->kind==4)fprintf(stderr,"SMB KIRBY EFFECT motion=%d id=%x created=%d\n",fighter->motion_id,gfx_id,ret_obj!=NULL);
+    }
+''' + boundary,1)
+
+
+def embedded_charizard_smoke_source(source):
+    if 'smb_charizard_smoke' in source:
+        return source
+    boundary = 'void* efAsync_Dispatch(s32 gfx_id, HSD_GObj* gobj, va_list vlist)'
+    if source.count(boundary) != 1:
+        raise ValueError('Directional particle entry')
+    source = source.replace(boundary, r'''static void smb_charizard_smoke(HSD_GObj* gobj, HSD_Generator* generator, int effect)
+{
+    if (!generator || !generator->appsrt || !gobj || !ftLib_IsFighter(gobj)) return;
+    Fighter* fighter = GET_FIGHTER(gobj);
+    float lane_x, lane_z;
+    if (fighter->kind != 35 || !m3d_FighterIs3D(fighter) ||
+        !m3d_GetLane(fighter, &lane_x, &lane_z)) return;
+    generator->appsrt->rot.y += atan2f(-lane_z, lane_x);
+    if (getenv("SMB_SMOKE") && getenv("SMB_ARTICLE_RENDER_TRACE"))
+        fprintf(stderr, "SMB CHARIZARD SMOKE effect=%x motion=%d lane=%.3f,%.3f yaw=%.3f\n",
+                effect, fighter->motion_id, lane_x, lane_z, generator->appsrt->rot.y);
+}
+
+''' + boundary, 1)
+    boundary = '                psAppSRT->rot.y = rot_y;'
+    if source.count(boundary) != 1:
+        raise ValueError('Charizard motion dust orientation boundary')
+    source = source.replace(boundary, boundary + '\n                smb_charizard_smoke(gobj, generator, gfx_id);', 1)
+    start=source.index('    case 0x3FF:')
+    end=source.index('    case 0x400:',start)
+    source=source[:start]+r'''    case 0x3FF: {
+        Vec3 position = *va_arg(vlist, Vec3*);
+        f32 facing = *va_arg(vlist, f32*);
+        f32 tilt = *va_arg(vlist, f32*);
+        float x=1.f,z=0.f;
+        Fighter* fighter=gobj&&ftLib_IsFighter(gobj)?GET_FIGHTER(gobj):NULL;
+        bool inhale=fighter&&m3d_FighterIs3D(fighter)&&
+            ((fighter->kind==4&&(fighter->motion_id==354||fighter->motion_id==357))||
+             (fighter->kind==38&&fighter->motion_id>=345&&fighter->motion_id<=352))&&
+            m3d_GetLane(fighter,&x,&z);
+        if(inhale){
+            position.x=fighter->cur_pos.x-x*fighter->facing_dir*5;
+            position.z=fighter->cur_pos.z-z*fighter->facing_dir*5;
+            facing=fighter->facing_dir;
+        }
+        ret_obj=efLib_Create_Attach_Pos(5,gobj,&position);
+        if(ret_obj){
+            effect=ret_obj;
+            effect->state_flags|=EF_STATE_ASYNC;
+            Effect_SetFacingDir(effect,facing);
+            Effect_SetRotationZ(effect,tilt);
+            if(inhale){
+                HSD_JObj* root=GET_JOBJ(effect->gobj);
+                HSD_JObjSetRotationY(root,HSD_JObjGetRotationY(root)+atan2f(-z,x));
+                if(getenv("SMB_SMOKE")&&getenv("SMB_INHALE_TRACE"))fprintf(stderr,
+                    "SMB INHALE REAR SMOKE kind=%d xyz=%.3f,%.3f,%.3f lane=%.3f,%.3f\n",
+                    fighter->kind,position.x,position.y,position.z,x,z);
+            }
+        }
+        break;
+    }
+'''+source[end:]
+    boundary = '    return ret_obj;'
+    if source.count(boundary) != 1:
+        raise ValueError('Charizard directional particle exit')
+    source = source.replace(boundary, '''    switch (gfx_id) {
+    case 0x3EF: case 0x3F0: case 0x3F1: case 0x3F2:
+    case 0x3FE: case 0x400: case 0x401: case 0x42E: case 0x430:
+        smb_charizard_smoke(gobj, ret_obj, gfx_id);
+        break;
+    }
+''' + boundary, 1)
+    return '#include <pc/world/m3d.h>\n#include <melee/ft/ftlib.h>\n#include <melee/ft/inlines.h>\n#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + embedded_kirby_jab_trace(source)
+
+def embedded_kirby_inhale_effect_source(source):
+    dash_start=source.index('    case 0x495:')
+    dash_end=source.index('    case 0x496:',dash_start)
+    dash=source[dash_start:dash_end]
+    facing='            Effect_SetFacingDir(effect, *va_arg(vlist, f32*));'
+    if dash.count(facing)!=1:raise ValueError('Kirby running fire effect boundary')
+    dash=dash.replace(facing,facing+r'''
+            Fighter* fighter=gobj->user_data;
+            float x,z;
+            if(fighter&&m3d_FighterIs3D(fighter)&&m3d_GetLane(fighter,&x,&z)) {
+                HSD_JObj* fire=GET_JOBJ(effect->gobj);
+                float yaw=HSD_JObjGetRotationY(fire)+atan2f(-z,x);
+                HSD_JObjSetRotationY(fire,yaw);
+                if(getenv("SMB_SMOKE")&&getenv("SMB_DASH_EFFECT_TRACE"))
+                    fprintf(stderr,"SMB KIRBY DASH FIRE lane=%.5f,%.5f facing=%.1f yaw=%.5f\n",
+                        x,z,fighter->facing_dir,yaw);
+            }''',1)
+    source=source[:dash_start]+dash+source[dash_end:]
+    boundary='        ret_obj = efLib_CreateGenerator_AppSRT_SetFacingDir(0x138B, vlist);'
+    if source.count(boundary)!=1:raise ValueError('Kirby inhale generator boundary')
+    source=source.replace(boundary,boundary+r'''
+        if (ret_obj && gobj && ftLib_IsFighter(gobj)) {
+            HSD_Generator* generator = ret_obj;
+            Fighter* fighter = gobj->user_data;
+            float x,z;
+            if(generator->appsrt && fighter->kind==4 && m3d_FighterIs3D(fighter) && m3d_GetLane(fighter,&x,&z)) {
+                generator->appsrt->rot.y += atan2f(-z,x);
+                if(getenv("SMB_SMOKE")&&getenv("SMB_INHALE_TRACE"))
+                    fprintf(stderr,"SMB INHALE EFFECT lane=%.3f,%.3f facing=%.1f yaw=%.3f\n",x,z,fighter->facing_dir,generator->appsrt->rot.y);
+            }
+        }''',1)
+    boundary='''            HSD_JObjSetTranslateZ(HSD_JObjGetChild(jobj),
+                                  HSD_JObjGetTranslationZ(jobj) - 6.0f);'''
+    if source.count(boundary)!=1:raise ValueError('Kirby jab local offset boundary')
+    source=source.replace(boundary,'''            Fighter* fighter=gobj->user_data;
+            int spatial=fighter->kind==4&&m3d_FighterIs3D(fighter);
+            HSD_JObjSetTranslateZ(HSD_JObjGetChild(jobj),
+                                  spatial?-6.f:HSD_JObjGetTranslationZ(jobj)-6.f);''',1)
+    boundary='            effect->update = efLib_Cb_SetJObjOffsetZ;'
+    if source.count(boundary)!=1:raise ValueError('Kirby jab swipe orientation boundary')
+    source=source.replace(boundary, r'''            if(spatial) {
+                float x,z;
+                if(m3d_GetLane(fighter,&x,&z))
+                    HSD_JObjSetRotationY(jobj,HSD_JObjGetRotationY(jobj)+atan2f(-z,x));
+                if(getenv("SMB_SMOKE")&&getenv("SMB_JAB_TRACE"))fprintf(stderr,
+                    "SMB KIRBY JAB SWIPE root=%.2f,%.2f,%.2f child_z=%.2f yaw=%.3f\n",
+                    HSD_JObjGetTranslationX(jobj),HSD_JObjGetTranslationY(jobj),HSD_JObjGetTranslationZ(jobj),
+                    HSD_JObjGetTranslationZ(HSD_JObjGetChild(jobj)),HSD_JObjGetRotationY(jobj));
+            }
+''' + boundary,1)
+    return '#include <pc/world/m3d.h>\n#include <melee/ft/ftlib.h>\n#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n'+embedded_kirby_jab_trace(source)
+
+
+def embedded_thunder_jolt_source(source):
+    boundary = '''        lb_8000B1CC(ip->xBBC_dynamicBoneTable->bones[6], NULL, v);
+        v->z = 0.0f;'''
+    contact = '        ip->pos = *pos;\n        ip->x378_itemColl = *coll;'
+    spawn = '    Item_InitSpawnCommonFields(&spawn, owner, facing_dir, true);'
+    if any(source.count(anchor) != 1 for anchor in (boundary, contact, spawn)):
+        raise ValueError('Thunder Jolt tracking bone boundary')
+    source = source.replace(boundary, r'''        /* The linked collider must follow the animated tip in world space. */
+        lb_8000B1CC(ip->xBBC_dynamicBoneTable->bones[6], NULL, v);
+        if (!m3d_StageIs3D()) {
+            v->z = 0.0f;
+        } else if (getenv("SMB_SMOKE") && getenv("SMB_PICHU_TRACE")) {
+            fprintf(stderr, "SMB JOLT TIP source=%u age=%d origin=%.2f,%.2f,%.2f tip=%.2f,%.2f,%.2f\n",
+                    (unsigned)ip->x1C, ip->xDD4_itemVar.pikachujoltair.xDF4,
+                    ip->pos.x, ip->pos.y, ip->pos.z, v->x, v->y, v->z);
+        }''', 1)
+    source = source.replace(contact, '''        ip->pos = *pos;
+        /* Begin the next arc just off the hit plane. Starting exactly on the
+         * plane can re-hit the same wall at zero distance on every tick. */
+        if (m3d_StageIs3D()) {
+            Vec3 separation = {vel->x * 0.125f, vel->y * 0.125f, 0.0f};
+            m3d_ItemAddVel(ip, &separation);
+        }
+        ip->x378_itemColl = *coll;''', 1)
+    source = source.replace(spawn, spawn + '''
+    /* Inherit the bolt's launch lane even if the owner has since turned. */
+    if (m3d_EntityIs3D(gobj)) {
+        spawn.x4_parent_gobj2 = gobj;
+    }''', 1)
+    return '#include <pc/world/m3d.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + source
+
+
+def embedded_thunder_jolt_collision_source(source):
+    angle_boundary = '''            if (flag == true) {
+                return true;
+            }'''
+    start = '    if (ip->xDD4_itemVar.pikachujoltground.xDE4 >= 0) {'
+    before_turn = '            bool flag;'
+    if any(source.count(anchor) != 1 for anchor in (angle_boundary, start, before_turn)):
+        raise ValueError('Thunder Jolt turn limit boundary')
+    source = source.replace(start, start + '\n        Vec3 tip = ip->pos;', 1)
+    source = source.replace(before_turn, before_turn + r'''
+
+            /* A ray starting on a wall can report the last contact as a new
+             * hit. Keep the travelling tip so its next arc can leave. */
+            if (m3d_StageIs3D()) {
+                Vec3 from = ip->xDD4_itemVar.pikachujoltground.xDE8;
+                Vec3 previous = ip->xDD4_itemVar.pikachujoltground.xE00;
+                Vec3 normal = ip->xDD4_itemVar.pikachujoltground.xDF4;
+                float distance = fabsf(ip->pos.x - from.x) + fabsf(ip->pos.y - from.y) +
+                                 fabsf(ip->pos.z - from.z);
+                if (distance > 12.f || (distance < 0.25f && fabsf(normal.y) < 0.25f &&
+                    normal.x * previous.x + normal.y * previous.y > 0.995f)) {
+                    if(distance>12.f&&getenv("SMB_SMOKE")&&getenv("SMB_PICHU_TRACE"))
+                        fprintf(stderr,"SMB JOLT REJECT DISTANT CONTACT distance=%.2f\n",distance);
+                    ip->pos = tip;
+                    ip->xDD4_itemVar.pikachujoltground.xDF4 = previous;
+                    ip->xDD4_itemVar.pikachujoltground.xDE4++;
+                    return false;
+                }
+            }
+''', 1)
+    source = source.replace(angle_boundary, r'''            if (getenv("SMB_SMOKE") && getenv("SMB_PICHU_TRACE")) {
+                Vec3 normal = ip->xDD4_itemVar.pikachujoltground.xDF4;
+                fprintf(stderr, "SMB JOLT CONTACT stop=%d xyz=%.2f,%.2f,%.2f normal=%.3f,%.3f,%.3f\n",
+                        flag, ip->pos.x, ip->pos.y, ip->pos.z, normal.x, normal.y, normal.z);
+            }
+''' + angle_boundary, 1)
+    original='''        efSync_Spawn(0x4BD, gobj, jobj);
+        ip->xDD4_itemVar.pikachujoltground.xDE0 = 1;'''
+    if source.count(original)!=1:raise ValueError('Thunder Jolt attached effect boundary')
+    source=source.replace(original,'''        /* The world-space bolt is already rendered from the item skeleton.
+         * Its old attached flash remained at the departure/contact point. */
+        if (!m3d_StageIs3D()) {
+            efSync_Spawn(0x4BD, gobj, jobj);
+            ip->xDD4_itemVar.pikachujoltground.xDE0 = 1;
+        }''',1)
+    return '#include <pc/world/m3d.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + source
+
+
+def embedded_world_item_source(source):
+    at='static M3dItem* m3d_ItemGet(Item* ip);'
+    source=source.replace(at,at+'''
+
+static bool smb_thunder_jolt_ground(const Item* item)
+{
+    return item->kind==It_Kind_Pikachu_TJolt_Ground||item->kind==It_Kind_Pichu_TJolt_Ground||
+        item->kind==It_Kind_Kirby_PikachuTJolt_Ground||item->kind==It_Kind_Kirby_PichuTJolt_Ground;
+}''',1)
+    old='''    if (began && m3d_MapIsActive(coll)) {
+        m3d_MapCollToWorld(coll);
+        m3d_MapEnd(coll);
+    }
+}'''
+    at=source.index('void m3d_ItemCollEnd(')
+    replacement=old[:-1]+'''    if (began && coll->x0_gobj && coll->x0_gobj->classifier == HSD_GOBJ_CLASS_ITEM) {
+        unsigned contact=coll->env_flags&(Collide_WallMask|Collide_FloorMask|Collide_CeilingMask);
+        smb_native_item_scenery(coll->x0_gobj->user_data,&coll->cur_pos,contact);
+    }
+}'''
+    if source[at:].count(old)!=1:raise ValueError('World projectile contact boundary')
+    source=source[:at]+source[at:].replace(old,replacement,1)
+    advance='''    projectile_assist(m,v);
+    ip->pos.x += v->x * m->lx - v->z * m->lz;'''
+    if source.count(advance)!=1:raise ValueError('Wolf laser travel boundary')
+    source=source.replace(advance,'''    projectile_assist(m,v);
+    if (ip->kind==253 && !ip->xDC8_word.flags.x13) {
+        /* Wolf's guest article has no scenery collision callback. Sweep its
+         * real movement in the same world slice used by the other blasters. */
+        Vec3 start=ip->pos;
+        Vec3 end={start.x+v->x*m->lx-v->z*m->lz,start.y+v->y,
+                  start.z+v->x*m->lz+v->z*m->lx};
+        if(m3d_ItemRayCast(ip->entity,&start,&end,NULL,NULL,NULL,-1)){
+            ip->pos=end;
+            ip->x40_vel=(Vec3){0};
+            ip->xD44_lifeTimer=1.f;
+            return true;
+        }
+    }
+    ip->pos.x += v->x * m->lx - v->z * m->lz;''',1)
+    locate='''    if (m != NULL) {
+        began = m3d_MapBegin(&hit, to, m->lx, m->lz);'''
+    if source.count(locate)!=1:raise ValueError('Thunder Jolt world ray boundary')
+    source=source.replace(locate,'''    if (m != NULL && line==NULL && flags==NULL && joint_only==-1) {
+        Item* item=gobj->user_data;
+        if(smb_thunder_jolt_ground(item)) {
+            Vec3 face;
+            int exact=smb_native_projectile_surface(from,to,&face);
+            if(exact>=0){
+                if(exact&&normal){
+                    float along=face.x*m->lx+face.z*m->lz;
+                    float length=hypotf(along,face.y);
+                    if(length>.0001f)*normal=(Vec3){along/length,face.y/length,0};
+                    else *normal=(Vec3){0,face.y,0};
+                }
+                return exact!=0;
+            }
+        }
+    }
+''' + locate,1)
+    old='''    if (result) {
+        *to = hit;
+    }
+    return result;'''
+    if source.count(old)!=1:raise ValueError('World laser contact boundary')
+    source=source.replace(old,'''    if (result) {
+        *to = hit;
+    }
+    if (began && gobj && gobj->classifier==HSD_GOBJ_CLASS_ITEM) {
+        Item* item=gobj->user_data;
+        if(item->kind==It_Kind_Fox_Laser||item->kind==It_Kind_Falco_Laser||item->kind==253)
+            smb_native_item_scenery(item,&hit,result?Collide_WallMask:0);
+    }
+    return result;''',1)
+    source=source.replace('ip->x40_vel=(Vec3){speed,0,0};ip->facing_dir=1;return true;',
+        'ip->x40_vel=(Vec3){speed*.45f,speed*.89302855f,0};ip->facing_dir=1;return true;',1)
+    source=source.replace('Vec3 desired={world.x,m3d_GetVerticalInput(fp),world.y};',
+        '''float vertical=m3d_GetVerticalInput(fp);
+    if(fabsf(vertical)<.1f)vertical=cstick.y;
+    Vec3 desired={world.x,vertical,world.y};''',1)
+    source=source.replace('    bool held_logged;', '    bool held_logged,world_position_written;',1)
+    source=source.replace('    m->query_origin=ip->pos;',
+        '    m->query_origin=ip->pos;m->world_position_written=false;',1)
+    source=source.replace('    ip->facing_dir=1;m->controlled=true;\n    *pitch=',
+        '    ip->facing_dir=1;m->controlled=true;m->world_position_written=true;\n    *pitch=',1)
+    source=source.replace('''        if (ip->pos.x!=ip->x378_itemColl.cur_pos.x ||
+            ip->pos.z!=ip->x378_itemColl.cur_pos.z) {''',
+        '''        /* A linked Jolt writes its animated bolt tip in world
+         * coordinates, just like the PK Thunder trail. */
+        if (!m->world_position_written && !(smb_thunder_jolt_ground(ip)&&ip->msid==1) &&
+            (ip->pos.x!=ip->x378_itemColl.cur_pos.x ||
+            ip->pos.z!=ip->x378_itemColl.cur_pos.z)) {''',1)
+    return ('#include <melee/it/types.h>\nextern void smb_native_item_scenery(Item*,const Vec3*,unsigned);\n'
+            'extern int smb_native_projectile_surface(const Vec3*,Vec3*,Vec3*);\n')+source
+
+
+def embedded_egg_effect_source(source):
+    start=source.index('    case 0x4CF:')
+    end=source.index('    case 0x4EE:',start)
+    section=source[start:end]
+    anchor='        for (i = 0; i < 12; i++) {'
+    section=section.replace(anchor,r'''        if(gfx_id==0x4CF&&gobj&&ftLib_IsFighter(gobj)&&m3d_FighterIs3D(GET_FIGHTER(gobj))){
+            Fighter* fighter=GET_FIGHTER(gobj);
+            Vec3 root=fighter->cur_pos;
+            if(m3d_MapIsActive(fighter))m3d_MapToWorld(&root);
+            if(!isfinite(translate.x+translate.y+translate.z)||
+               hypotf(translate.x-root.x,translate.z-root.z)>18.f)
+                translate=(Vec3){root.x,root.y+5,root.z};
+        }
+''' + anchor)
+    section=section.replace('        break;\n    }',r'''        if(gfx_id==0x4CF&&getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE"))
+            fprintf(stderr,"SMB EGG SHARDS count=%d xyz=%.3f,%.3f,%.3f\n",i,translate.x,translate.y,translate.z);
+        break;
+    }''',1)
+    return ('#include <pc/world/m3d.h>\n#include <melee/ft/ftlib.h>\n#include <melee/ft/inlines.h>\n'
+            '#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n')+source[:start]+section+source[end:]
+
+
+def embedded_chef_source(source):
+    old='''    Item_InitSpawnPositionFromParent(&spawn, parent, pos);'''
+    if source.count(old)!=1:raise ValueError('Chef release position boundary')
+    return '#include <pc/world/m3d.h>\n#include <melee/ft/ftlib.h>\n#include <melee/ft/inlines.h>\n#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n'+source.replace(old,r'''    Vec3 pan=*pos;
+    if (kind==It_Kind_GameWatch_Chef && ftLib_IsFighter(parent)) {
+        Fighter* fighter=GET_FIGHTER(parent);
+        float x,z;
+        if(m3d_GetLane(fighter,&x,&z)){
+            Vec3 root=fighter->cur_pos;
+            if(m3d_MapIsActive(fighter))m3d_MapToWorld(&root);
+            float dx=pan.x-root.x,dz=pan.z-root.z;
+            float along=dx*x+dz*z;
+            float reach=fmaxf(fabsf(along),9.f*fighter->x34_scale.y);
+            pan.x=root.x+x*facing_dir*reach;
+            pan.z=root.z+z*facing_dir*reach;
+            if(getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE"))fprintf(stderr,
+                "SMB CHEF RELEASE reach=%.3f xyz=%.3f,%.3f,%.3f\n",reach,pan.x,pan.y,pan.z);
+        }
+    }
+    Item_InitSpawnPositionFromParent(&spawn, parent, &pan);''',1)
+
+
+def embedded_peach_steering_source(source):
+    original='if (fp->phys_cb == ftCo_JumpAerialF1_Phys || m3d_akaneia_air_drift(fp)) {'
+    if source.count(original)!=1:raise ValueError('Parasol steering boundary')
+    return '#include <melee/ft/kinds/ftPeach/forward.h>\n'+source.replace(original,'''if (fp->phys_cb == ftCo_JumpAerialF1_Phys || m3d_akaneia_air_drift(fp) ||
+        (fp->kind==Ft_Kind_Peach&&(fp->motion_id==ftPe_MS_SpecialHiEnd||
+            fp->motion_id==ftPe_MS_SpecialAirHiEnd||fp->motion_id==ftPe_MS_ItemParasolOpen||
+            fp->motion_id==ftPe_MS_ItemParasolFall))) {''',1)
+
+
+def embedded_charizard_custom_smoke_source(source):
+    boundary = 'return efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);'
+    marker = 'SMB CHARIZARD AUTHORED SMOKE'
+    if marker in source:return source
+    if source.count(boundary) != 1:
+        raise ValueError('Charizard particle facing boundary')
+    return '#include <pc/world/m3d.h>\n#include <stdlib.h>\n' + source.replace(boundary, r'''generator=efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);
+            if(generator&&generator->appsrt&&final_id==24013&&object->classifier==HSD_GOBJ_CLASS_FIGHTER){
+                Fighter* fighter=object->user_data;
+                float lane_x,lane_z;
+                if(m3d_FighterIs3D(fighter)&&m3d_GetLane(fighter,&lane_x,&lane_z)){
+                    generator->appsrt->rot.y+=atan2f(-lane_z,lane_x);
+                    if(getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE"))
+                        fprintf(stderr,"SMB CHARIZARD AUTHORED SMOKE lane=%.4f,%.4f yaw=%.4f\n",lane_x,lane_z,generator->appsrt->rot.y);
+                }
+            }
+            return generator;''',1)
+
+def embedded_vanish_geometry_source(source):
+    """Keep vanish-only surfaces in the map, filtering per fighter scope."""
+    if 'static int smb_vanish_current;' in source:return source
+    source='static int smb_vanish_current;\n'+source
+    source=source.replace('DlTriangle* t=&tris[index];if(t->flags&3)return;',
+        'DlTriangle* t=&tris[index];if((t->flags&3)||(smb_vanish_current&&(t->flags&16)))return;')
+    source=source.replace('float key[5]','float key[6]')
+    source=source.replace('float key[6]={pos->x,pos->z,lx,lz,x0};','float key[6]={pos->x,pos->z,lx,lz,x0,(float)smb_vanish_current};')
+    source=source.replace('for(int i=0;i<5;i++){unsigned bits;', 'for(int i=0;i<6;i++){unsigned bits;')
+    return source
+
+def embedded_stair_coverage_source(source):
+    """Host floors retain their exact coverage beneath overlapping ramp faces."""
+    if 'SMB_STAIR_FLOOR_COVERAGE' in source:return source
+    at='        DlTriangle* t=&tris[i];if(!selected[i]&&(t->flags&3||t->n.y<=.05f))continue;'
+    after="        /* SMB_STAIR_FLOOR_COVERAGE: a stair corner can share a floor vertex\n         * with the corridor on the far side of a wall. Moving that floor\n         * vertex shrinks its polygon and opens a real hole. Bevel the riser\n         * only; the unchanged lower floor also supports the ramp's seam. */\n        DlTriangle* t=&tris[i];if(host_world?!selected[i]:(!selected[i]&&(t->flags&3||t->n.y<=.05f)))continue;"
+    if source.count(at)!=1:raise ValueError('Native stair floor coverage boundary')
+    return source.replace(at,after,1)
+
+def embedded_cloth_frame_source(source):
+    cape_boundary='bool m3d_DynamicsActive(void) {return dynamics_owner!=NULL;}'
+    if 'smb_dynamics_swordfighter_cape' not in source:
+        if source.count(cape_boundary)!=1:raise ValueError('Swordfighter cloth scope boundary')
+        source=source.replace(cape_boundary,cape_boundary+'''
+bool smb_dynamics_swordfighter_cape(void)
+{
+    return dynamics_owner && (dynamics_owner->kind == Ft_Kind_Mars ||
+        dynamics_owner->kind == Ft_Kind_Emblem || dynamics_owner->kind == Ft_Kind_Ganon ||
+        dynamics_owner->kind == Ft_Kind_Peach || dynamics_owner->kind == Ft_Kind_Zelda ||
+        dynamics_owner->kind == Ft_Kind_Donkey || dynamics_owner->kind == Ft_Kind_Link ||
+        dynamics_owner->kind == Ft_Kind_CLink);
+}''',1)
+    else:
+        source=source.replace('dynamics_owner->kind == Ft_Kind_Emblem);',
+            '''dynamics_owner->kind == Ft_Kind_Emblem || dynamics_owner->kind == Ft_Kind_Ganon ||
+        dynamics_owner->kind == Ft_Kind_Peach || dynamics_owner->kind == Ft_Kind_Zelda ||
+        dynamics_owner->kind == Ft_Kind_Donkey || dynamics_owner->kind == Ft_Kind_Link ||
+        dynamics_owner->kind == Ft_Kind_CLink);''',1)
+    if 'SMB_CLOTH_FRAME' in source:
+        if 'SMB_CLOTH_YAW_AXIS' in source:return source
+        before='        float x=root->mtx[0][0],z=root->mtx[2][0],length=hypotf(x,z);'
+        after='''        /* SMB_CLOTH_YAW_AXIS: a somersault rolls the projected X axis
+         * through zero and reverses it. That is not a 180-degree heading
+         * change. Use the authored yaw (or its quaternion twist) instead. */
+        float x=lx,z=lz;
+        if(!(root->flags&JOBJ_USE_QUATERNION)){
+            float yaw=root->rotate.y;if(isfinite(yaw)){x=cosf(yaw);z=-sinf(yaw);}
+        }else{
+            float y=root->rotate.y,w=root->rotate.w,n=y*y+w*w;
+            if(isfinite(n)&&n>1e-8f){x=(w*w-y*y)/n;z=-2*w*y/n;}
+            else if(m->dyn_ready){x=m->dyn_lx;z=m->dyn_lz;}
+        }
+        float length=hypotf(x,z);'''
+        if source.count(before)!=1:raise ValueError('Cloth yaw-only frame boundary')
+        return source.replace(before,after)
+    before='    float dyn_lx,dyn_lz;'
+    if source.count(before)!=1:raise ValueError('Native cloth state boundary')
+    source=source.replace(before,before+'\n    Vec3 dyn_position;')
+    before='    float lx=m->lx*fp->facing_dir,lz=m->lz*fp->facing_dir;'
+    after=r'''    float lx=m->lx*fp->facing_dir,lz=m->lz*fp->facing_dir;
+    /* SMB_CLOTH_FRAME: the native turn animation can rotate the root over
+     * several ticks after facing_dir already changed. Cloth must follow the
+     * displayed skeleton, not that instantaneous logical facing change. */
+    HSD_JObj* root=fp->parts[0].joint;
+    if(root&&!getenv("SMB_CLOTH_LEGACY")) {
+        HSD_JObjSetupMatrix(root);
+        float x=root->mtx[0][0],z=root->mtx[2][0],length=hypotf(x,z);
+        if(isfinite(length)&&length>.001f){lx=x/length;lz=z/length;}
+        float dx=fp->cur_pos.x-m->dyn_position.x,dy=fp->cur_pos.y-m->dyn_position.y,dz=fp->cur_pos.z-m->dyn_position.z;
+        if(!isfinite(dx+dy+dz)||dx*dx+dy*dy+dz*dz>1600)m->dyn_ready=false;
+    }
+    m->dyn_position=fp->cur_pos;
+    if(getenv("SMB_CLOTH_TRACE")&&fp->dynamics_num) {
+        static unsigned trace;if(++trace%10==0)fprintf(stderr,"SMB CLOTH FRAME kind=%d motion=%d root=%.4f,%.4f logical=%.4f,%.4f ready=%d\n",fp->kind,fp->motion_id,lx,lz,m->lx*fp->facing_dir,m->lz*fp->facing_dir,m->dyn_ready);
+    }'''
+    if source.count(before)!=1:raise ValueError('Native cloth heading boundary')
+    return embedded_cloth_frame_source(source.replace(before,after))
+
+def embedded_cape_solver_source(source):
+    if 'smb_dynamics_swordfighter_cape' in source:
+        return source
+    boundary = '            /* Compute angular difference and rotation axis */'
+    if source.count(boundary) != 1:
+        raise ValueError('Swordfighter cloth solver boundary')
+    source = source.replace(boundary, '''            /* Limit accumulated swing around the authored rest direction.
+             * A turn in the host world can otherwise pitch flexible hair,
+             * hats and clothing sharply upward for several frames. */
+            if (smb_dynamics_swordfighter_cape()) {
+                f32 flex = cur->desc.lb_unk0.unk_68;
+                f32 angle = lbVector_Angle(&natural_dir, &link_dir);
+                const f32 cape_limit = loop_index == 0 ? .33f : .27f;
+                if (flex > cape_limit) flex = cape_limit;
+                if (angle > flex) {
+                    PSVECCrossProduct(&natural_dir, &link_dir, &deviation_axis);
+                    link_dir = natural_dir;
+                    if (!approximatelyZeroVec3(deviation_axis)) {
+                        lbVector_Normalize(&deviation_axis);
+                        lbVector_RotateAboutUnitAxis(&link_dir, &deviation_axis, flex);
+                    }
+                }
+            }
+
+''' + boundary, 1)
+    boundary = '                f32 ang_vel2 = cur->desc.lb_unk0.unk_44;'
+    if source.count(boundary) != 1:
+        raise ValueError('Swordfighter cloth damping boundary')
+    source = source.replace(boundary, boundary + '''
+                if (smb_dynamics_swordfighter_cape() && ang_vel2 > .045f) ang_vel2 = .045f;''', 1)
+    return 'extern _Bool smb_dynamics_swordfighter_cape(void);\n' + source
+
+def embedded_tails_flight_source(source):
+    """Tails' authored flight loop accepts the engine's normal 3D air steering."""
+    if 'SMB_TAIL_FLIGHT_STEERING' in source:return source
+    before='{"SpecialHi_Exhaust_Phys","SpecialHi_Cancel_Phys","SpecialAirS_End_Phys","SpecialAirLwEnd_Phys"}'
+    if source.count(before)!=1 and 'SpecialHi_Loop_Phys","SpecialHi_Exhaust_Phys' not in source:raise ValueError('Tails flight steering boundary')
+    if 'SpecialHi_Loop_Phys","SpecialHi_Exhaust_Phys' not in source:
+        source=source.replace(before,'{"SpecialHi_Loop_Phys","SpecialHi_Exhaust_Phys","SpecialHi_Cancel_Phys","SpecialAirS_End_Phys","SpecialAirLwEnd_Phys"}')
+    anchor='    if(!target)return 0;\n    for(unsigned i=0;i<8;i++)if(drift_physics[index][i]==target)return 1;'
+    if source.count(anchor)!=1:raise ValueError('Tails flight predicate boundary')
+    return source.replace(anchor,'''    if(!target)return 0;
+    /* SMB_TAIL_FLIGHT_STEERING: retain an opt-in negative control in smoke tests. */
+    if(fp->kind==39&&getenv("SMB_SMOKE")&&getenv("SMB_TAIL_FLIGHT_BASELINE")&&target==drift_physics[6][0])return 0;
+    for(unsigned i=0;i<8;i++)if(drift_physics[index][i]==target)return 1;''')
+
+def embedded_sonic_roll_source(source):
+    if 'SMB_SONIC_ROLL_STEERING' in source:return source
+    source=source.replace('static uint32_t drift_physics[7][8];','static uint32_t drift_physics[7][8];\nstatic uint32_t sonic_roll_physics[5];')
+    at='void m3d_akaneia_init(void)'
+    if source.count(at)!=1:raise ValueError('Sonic steering registration boundary')
+    source=source.replace(at,r"""/* SMB_SONIC_ROLL_STEERING: only Sonic's authored charge/launch callbacks. */
+int m3d_akaneia_roll_steering(Fighter* fp) {
+    if(fp->kind!=37||!initialized)return 0;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_SONIC_ROLL_BASELINE"))return 0;
+    uint32_t target=0;
+    if(fp->phys_cb==move_phys){int state=fp->motion_id-fp->x18;if(state<0||(unsigned)state>=move_counts[4])return 0;target=m3d_vm_read32(m3d_vm_slot(4,3)+state*32+20);}
+    else if(fp->phys_cb==callback_phys_cb)target=actor(fp->gobj)->callback[4];
+    if(!target)return 0;
+    for(unsigned i=0;i<5;i++)if(target==sonic_roll_physics[i])return i+1;
+    return 0;
+}
+"""+at,1)
+    at='    m3d_roster_tables();'
+    if source.count(at)!=1:raise ValueError('Sonic callback symbol registration boundary')
+    source=source.replace(at,r"""    const char* sonic_roll_names[5]={"SpecialSStart_Phys","SpecialSHold_Phys","SpecialS_Phys","SpecialAirSStart_Phys","SpecialAirS_Phys"};
+    for(unsigned i=0;i<5;i++){sonic_roll_physics[i]=m3d_vm_symbol(4,sonic_roll_names[i]);if(!sonic_roll_physics[i])m3d_vm_fail("Missing original Sonic charge/launch callback");}
+"""+at,1)
+    return source
+
+def embedded_sonic_turn_source(source):
+    if 'SMB_SONIC_ROLL_TURN' in source:return source.replace('dz/mag,.13962634016f','dz/mag,.17453292520f')
+    at='    if(spatial && (pad->trigger&(HSD_PAD_A|HSD_PAD_B)) && mag>m3d_stick_deadzone &&'
+    if source.count(at)!=1:raise ValueError('Sonic spatial input boundary')
+    source='#include <melee/ft/forward.h>\nextern int m3d_akaneia_roll_steering(Fighter*);\n'+source
+    return source.replace(at,r"""    /* SMB_SONIC_ROLL_TURN: redirect the native lane, preserving authored
+     * charge timers, launch speed, collision, damage and button transitions. */
+    if(m3d_akaneia_roll_steering(fp)) {
+        if(mag>m3d_stick_deadzone)m3d_TurnToward(m,fp->facing_dir*dx/mag,fp->facing_dir*dz/mag,.17453292520f);
+        local_x=fp->facing_dir*mag;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_SONIC_TRACE"))fprintf(stderr,"SMB SONIC STEER motion=%d phase=%d lane=%.5f,%.5f speed=%.4f\n",fp->motion_id,m3d_akaneia_roll_steering(fp),m->lx*fp->facing_dir,m->lz*fp->facing_dir,fp->self_vel.x);
+    } else if(spatial && (pad->trigger&(HSD_PAD_A|HSD_PAD_B)) && mag>m3d_stick_deadzone &&""",1)
+
+def embedded_vanish_scope_source(source):
+    source=embedded_sonic_turn_source(embedded_cloth_frame_source(source))
+    if 'smb_native_vanish_scope(owner)' in source:return source
+    return 'void smb_native_vanish_scope(void*);\n'+source.replace('        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);',
+        '        smb_native_vanish_scope(owner);\n        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);')
+
+def embedded_refraction_view_source(source):
+    if 'smb_native_refraction_matrix' in source:return source
+    marker='    GXLoadTexMtxImm(lbl_804336D0.texture_mtx, GX_PTTEXMTX1, GX_MTX3x4);'
+    assert source.count(marker)==1
+    return 'int smb_native_refraction_matrix(float[3][4]);\n'+source.replace(marker,
+        '    Mtx smb_texture_projection;\n    if(smb_native_refraction_matrix(smb_texture_projection))GXLoadTexMtxImm(smb_texture_projection,GX_PTTEXMTX1,GX_MTX3x4);\n    else '+marker.strip())
+
+def embedded_guest_span_gate(source):
+    """Validate a complete native Windows span across copy-on-write pages."""
+    if 'smb_checked_host_span' in source:return source
+    marker='void* m3d_guest_address(const void* pointer, size_t size)'
+    helper=r'''#ifdef _WIN32
+static int smb_checked_host_span(const void* pointer,size_t size) {
+    uintptr_t at=(uintptr_t)pointer,end;void* allocation=NULL;DWORD type=0;
+    if(at<0x10000u||size>UINTPTR_MAX-at)return 0;
+    end=at+size;
+    do {
+        MEMORY_BASIC_INFORMATION region;
+        if(VirtualQuery((void*)at,&region,sizeof region)!=sizeof region||
+           region.State!=MEM_COMMIT||(region.Protect&(PAGE_NOACCESS|PAGE_GUARD)))return 0;
+        if(!allocation){allocation=region.AllocationBase;type=region.Type;}
+        else if(region.AllocationBase!=allocation||region.Type!=type)return 0;
+        uintptr_t base=(uintptr_t)region.BaseAddress;
+        if(region.RegionSize>UINTPTR_MAX-base)return 0;
+        uintptr_t next=base+region.RegionSize;
+        if(base>at||next<=at)return 0;
+        at=next<end?next:end;
+    }while(at<end);
+    return 1;
+}
+#endif
+'''
+    before='''        MEMORY_BASIC_INFORMATION region;
+        if(value>=0x10000u && VirtualQuery(pointer,&region,sizeof region)==sizeof region &&
+           region.State==MEM_COMMIT && !(region.Protect&(PAGE_NOACCESS|PAGE_GUARD)) &&
+           size<=UINTPTR_MAX-value && value+size<=(uintptr_t)region.BaseAddress+region.RegionSize)
+            return (void*)pointer;'''
+    if source.count(marker)!=1 or source.count(before)!=1:raise RuntimeError('Unexpected native Windows span boundary')
+    return source.replace(marker,helper+marker).replace(before,'        if(smb_checked_host_span(pointer,size))return (void*)pointer;')
+
+def embedded_guest_span_build(plan,runtime,build_env=None,log=None):
+    if plan.get('target')!='windows':return
+    runtime=Path(runtime);generated=runtime/'checked-guest';generated.mkdir(exist_ok=True)
+    source=generated/'m3d_guest_memory.c'
+    source.write_text(embedded_guest_span_gate((runtime/'abi/mac-runtime/m3d_guest_memory.c').read_text()))
+    obj=generated/'m3d_guest_memory.c.obj';archive=runtime/'libm3d_vm_checked.a'
+    options=dict(check=True,env=build_env)
+    if log is not None:options.update(stdout=log,stderr=log)
+    subprocess.run(plan['compiler']+['-I',str(runtime/'abi/mac-runtime'),'-c',str(source),'-o',str(obj)],**options)
+    shutil.copyfile(runtime/'pinned-link-inputs/libm3d_vm.a',archive)
+    subprocess.run([plan.get('archiver','ar'),'r',str(archive),str(obj)],**options)
+    matches=[i for i,item in enumerate(plan['link']) if Path(item).name in ('libm3d_vm.a','libm3d_vm_checked.a')]
+    if len(matches)!=1:raise RuntimeError('Expected one native VM linker input')
+    plan['link'][matches[0]]=str(archive)
+
+def embedded_audio_link_inputs(inputs,audio_obj):
+    # Cached compiler plans on Windows use backslashes. Verify the replacement
+    # is actually linked rather than silently falling back to the donor mixer.
+    target=str(audio_obj)
+    result=[target if p.replace('\\','/').endswith(('/CMakeFiles/melee.dir/src/pc/audio.c.o','/CMakeFiles/melee.dir/src/pc/audio.c.obj')) else p for p in inputs]
+    if result.count(target)!=1:raise RuntimeError('Expected exactly one embedded audio object in the linker plan')
+    return result
+
+def embedded_audio_startup_gate(source):
+    if 'smb_audio_menu_pause' not in source:
+        marker='void pc_audio_set_volume(float volume) {'
+        if source.count(marker)!=1:raise RuntimeError('Native menu audio boundary')
+        source=source.replace(marker,r"""void smb_audio_menu_pause(int paused) {
+    if(!s_stream)return;
+    if(paused)SDL_PauseAudioStreamDevice(s_stream);else SDL_ResumeAudioStreamDevice(s_stream);
+}
+
+"""+marker)
+    if 'smb_audio_discard_boot_voices' in source:return source
+    marker='static float s_sfx_volume = 1.0f;'
+    if source.count(marker)!=1:raise RuntimeError('Unexpected native audio volume boundary')
+    source=source.replace(marker,marker+'''
+/* The donor warms up a private VS match before the adventure starts. Its
+ * countdown and initial fighter voices must never reach the player's mix. */
+extern int smb_embed_audio_live(void);
+void smb_audio_discard_boot_voices(void) {
+    unsigned stopped=0;
+    audio_lock();
+    for(unsigned i=0;i<AX_VOICES;i++)if(s_voices[i].used&&s_voices[i].vpb.pb.state) {
+        AXSetVoiceState(&s_voices[i].vpb,0);stopped++;
+    }
+    audio_unlock();
+    /* Never hold the audio mutex while acquiring SDL's stream lock. */
+    if(s_stream)SDL_ClearAudioStream(s_stream);
+    fprintf(stderr,"SMB AUDIO startup_voices_cleared=%u\\n",stopped);
+}
+''')
+    marker='    if(getenv("SMB_AUDIO_TRACE")&&smb_embed_active()) {'
+    if source.count(marker)!=1:raise RuntimeError('Unexpected embedded audio output boundary')
+    return source.replace(marker,'    if(!smb_embed_audio_live())memset(out,0,sizeof(float)*AX_FRAME*2);\n'+marker)
+
 def build():
     plan=json.loads((OUT/'cached-build-plan.json').read_text())
+    embedded_guest_span_build(plan,OUT)
     if 'game_compiler' not in plan or 'gpu_compiler' not in plan:
         raise RuntimeError('Missing frozen GCC/Aurora compiler plan for this local experiment')
     def compile_game(relative,source,extra=()):
@@ -99,7 +870,7 @@ def build():
     # aiming remains enabled; it cannot steer the player's dash attack.
     source=source.replace('        if(fp->is_sleeping||fp->motion_id<14',
         '        if((smb_embed_active()&&fp->player_idx==0)||fp->is_sleeping||fp->motion_id<14')
-    compile_game('src/pc/world/m3d_move.c',source)
+    compile_game('src/pc/world/m3d_move.c',embedded_peach_steering_source(embedded_vanish_scope_source(source)))
 
     # The donor plaza normally exposes only the local viewer's HUD. This
     # adventure has up to four visible combatants, using Melee's four anchors.
@@ -137,6 +908,11 @@ def build():
     # Reuse Melee3D's supported-riser bevel, capped at 60 SM64 units.
     source=source.replace('rise<.5f||rise>3)continue;',
         'rise<.5f||rise>(host_world?6.f:3.f))continue;')
+    # A 26-unit tread with a 26-unit riser cannot fit the original 1:1
+    # bevel plus its support margin. One extra host-only 0.9:1 attempt keeps
+    # a small flat tread and stays above the native .64 walkable normal.
+    source=source.replace('for(float ratio=2;ratio>=1;ratio-=.5f) {',
+        'for(int attempt=0;attempt<(host_world?4:3);attempt++) {\n            float ratio=attempt<3?2-.5f*attempt:.9f;')
     source=source.replace('fprintf(stderr,"M3D DELFINO STAIRS risers=',
         'if(!host_world)fprintf(stderr,"M3D DELFINO STAIRS risers=')
     # Four permanent native line slots per host triangle. Opening/unloading a
@@ -149,14 +925,15 @@ def build():
         'if(!host_world||k==kind(t)||(k==3&&kind(t)==2))lines_for_triangle[i][k==0?part:k==3?1:0]=start;triangle_for_line[start++]=i;')
     source=source.replace('lines_for_triangle[i][k==3?1:0]=start;triangle_for_line[start++]=i;',
         'if(!host_world||k==kind(t)||(k==3&&kind(t)==2))lines_for_triangle[i][k==3?1:0]=start;triangle_for_line[start++]=i;')
-    compile_game('src/pc/world/m3d_delfino.c',source+'\n#include "melee_world.inc"\n')
+    compile_game('src/pc/world/m3d_delfino.c',embedded_stair_coverage_source(embedded_vanish_geometry_source(source))+'\n#include "melee_world.inc"\n')
+    compile_game('src/melee/lb/lbrefract.c',embedded_refraction_view_source((OUT/'abi/src/melee/lb/lbrefract.c').read_text()))
     source='extern int smb_embed_active(void);\n#include <melee/ft/types.h>\nextern Fighter* smb_native_campaign_target(Fighter*);\n'+(OUT/'abi/src/melee/mp/mplib.c').read_text()
     source=source.replace('    groundCollVtx = HSD_MemAlloc(', '    if(!groundCollVtx)groundCollVtx = HSD_MemAlloc(')
     source=source.replace('    groundCollLine =\n        HSD_MemAlloc(', '    if(!groundCollLine)groundCollLine =\n        HSD_MemAlloc(')
     source=source.replace('    groundCollJoint =\n        HSD_MemAlloc(', '    if(!groundCollJoint)groundCollJoint =\n        HSD_MemAlloc(')
     source=source.replace('    if (coll_data != NULL) {\n        mpIsland_8005A728();','    if (coll_data != NULL && !smb_embed_active()) {\n        mpIsland_8005A728();')
     compile_game('src/melee/mp/mplib.c',source)
-    compile_game('src/pc/world/m3d_item.c',(OUT/'abi/src/pc/world/m3d_item.c').read_text(),
+    compile_game('src/pc/world/m3d_item.c',embedded_world_item_source((OUT/'abi/src/pc/world/m3d_item.c').read_text()),
         ('-Dm3d_ItemInit=m3d_ItemInit_original','-Dm3d_ItemForget=m3d_ItemForget_original'))
     # Clear fighter references at retirement, before deferred GObj destruction.
     # Waiting for Item_OnUserDataRemove is too late for same-tick hitstun cleanup.
@@ -225,10 +1002,11 @@ def build():
     source=source.replace(marker,trace+marker)
     source=source.replace('static FILE* s_dump;', 'static FILE* s_dump;\nstatic void (*smb_audio_sink)(const float*,unsigned);\nvoid smb_embed_audio_sink(void (*sink)(const float*,unsigned)){__atomic_store_n(&smb_audio_sink,sink,__ATOMIC_RELEASE);}')
     source=source.replace('        SDL_PutAudioStreamData(stream, frame, sizeof(frame));','        void (*sink)(const float*,unsigned)=__atomic_load_n(&smb_audio_sink,__ATOMIC_ACQUIRE);\n        if(sink)sink(frame,AX_FRAME);\n        SDL_PutAudioStreamData(stream, frame, sizeof(frame));')
+    source=embedded_audio_startup_gate(source)
     audio=OUT/'src/pc/audio.c';audio.write_text(source)
     audio_obj=Path(str(audio)+'.o')
     subprocess.run(plan['compiler']+['-c',str(audio),'-o',str(audio_obj)],check=True)
-    plan['link']=[str(audio_obj) if p.endswith(('/CMakeFiles/melee.dir/src/pc/audio.c.o','/CMakeFiles/melee.dir/src/pc/audio.c.obj')) else p for p in plan['link']]
+    plan['link']=embedded_audio_link_inputs(plan['link'],audio_obj)
     (OUT/'cached-build-plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     # SM64 owns fatal hazards. Melee's stage blast planes are unrelated to
     # the height/depth of adventure courses (notably VCUTM below the castle).
@@ -264,7 +1042,7 @@ def build():
     counts=','.join('0' if x=='NULL' else 'sizeof('+x+')/sizeof(MotionState)' for x in entries)
     source+='\nextern unsigned smb_native_added_motion_count(unsigned);\nunsigned smb_native_motion_count(unsigned kind){static const unsigned count[]={'+counts+'};return kind>=33&&kind<40?341+smb_native_added_motion_count(kind):kind<sizeof(count)/sizeof(count[0])?341+count[kind]:0;}\n'
     compile_game('src/melee/ft/ftdata.c',source)
-    source=(OUT/'abi/src/pc/m3d_akaneia.c').read_text()+'\nunsigned smb_native_added_motion_count(unsigned kind){return kind>=33&&kind<40?move_counts[kind-33]:0;}\n'
+    source=embedded_sonic_roll_source(embedded_tails_flight_source((OUT/'abi/src/pc/m3d_akaneia.c').read_text()))+'\nunsigned smb_native_added_motion_count(unsigned kind){return kind>=33&&kind<40?move_counts[kind-33]:0;}\n'
     compile_game('src/pc/m3d_akaneia.c',source)
     # Remote actors import presentation; authored gameplay commands still run
     # only on their owner (or on a temporary native grab borrower).
@@ -320,7 +1098,7 @@ def build():
     source='#include <melee/ft/types.h>\nextern int smb_native_wall_before_input(Fighter*);\nextern int smb_native_water_before_input(Fighter*);\n'+source
     source=source.replace('            if (fp->input_cb) {','            if (!smb_native_water_before_input(fp) && !smb_native_wall_before_input(fp) && fp->input_cb) {')
     source=source.replace('    ftCo_800D3158(gobj);','    smb_native_slide_velocity(fp);\n    ftCo_800D3158(gobj);')
-    source=source.replace('            fp->phys_cb(gobj);','            fp->phys_cb(gobj);\n            smb_native_water_physics(fp);')
+    source=embedded_slide_air_source(source.replace('            fp->phys_cb(gobj);','            fp->phys_cb(gobj);\n            smb_native_water_physics(fp);'))
     source=source.replace('    m3d_EnterLocal(fp);\n    Fighter_procUpdate2D(gobj);','    if(smb_native_remote_controlled(fp))return;\n    m3d_EnterLocal(fp);\n    Fighter_procUpdate2D(gobj);')
     source=source.replace('    m3d_EnterLocal(fp);\n    Fighter_procMap2D(gobj);','    if(smb_native_remote_controlled(fp))return;\n    m3d_EnterLocal(fp);\n    Fighter_procMap2D(gobj);')
     for name in ('Fighter_procGrabColl','Fighter_procAttackColl','Fighter_procCpu','Fighter_procCamera','Fighter_procHitlag','Fighter_procInput','Fighter_procCollResolve'):
@@ -330,8 +1108,33 @@ def build():
     if boundary not in source:raise RuntimeError('Missing proxy animation boundary')
     source=source.replace(boundary,boundary+'\n    if(smb_native_remote_controlled(GET_FIGHTER(gobj))){smb_native_remote_anim(gobj);return;}')
     compile_game('src/melee/ft/fighter.c',source)
+    relative='src/melee/it/kinds/itmewtwoshadowball.c'
+    compile_game(relative,embedded_shadow_ball_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/it/kinds/itgamewatchchef.c'
+    compile_game(relative,embedded_chef_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/it/kinds/itseakchain.c'
+    compile_game(relative,embedded_sheik_chain_source((OUT/'abi'/relative).read_text()))
+    relative='src/pc/m3d_items.c'
+    compile_game(relative,embedded_charizard_articles_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/ef/efasync.c'
+    compile_game(relative,embedded_charizard_smoke_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/ef/efalt.c'
+    compile_game(relative,embedded_kirby_inhale_effect_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/ef/efsync.c'
+    compile_game(relative,embedded_egg_effect_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/it/kinds/itpikachutjoltair.c'
+    compile_game(relative,embedded_thunder_jolt_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/it/kinds/itpikachutjoltground.c'
+    compile_game(relative,embedded_thunder_jolt_collision_source((OUT/'abi'/relative).read_text()))
+    relative='src/sysdolphin/baselib/generator.c'
+    compile_game(relative,embedded_charizard_particle_bank_source((OUT/'abi'/relative).read_text()))
+    relative='src/pc/m3d_effects.c'
+    compile_game(relative,embedded_charizard_custom_smoke_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/lb/lb_00F9.c'
+    compile_game(relative,embedded_cape_solver_source((OUT/'abi'/relative).read_text()))
     if not os.environ.get('SMB_SKIP_GPU_BUILD'):subprocess.run([sys.executable,str(HERE/'build_compositor.py')],check=True)
     exports=['init','step','shutdown','render','world','contact','impact','health','actor_state','actor_environment','actor_world_hit','actor_world_ko','actor_damage','ledge','wall','support','stair','camera','celebrate','hold','npc','npc_wait','encounter','npc_ko','npc_configure','npc_add','remote','remote_articles','campaign_snapshot','campaign_remote','campaign_release','net_snapshot','net_hits','net_event','sounds','remote_sounds','audio_enabled','grab_begin','grab_present','grab_snapshot','grab_mash','grab_input','grab_end','grab_cancel_all','audio_sink','switch','costumes','powerups']
+    exports+=['presentation_heading','crush','slide_profile','scenery_impact']
     (OUT/'exports.txt').write_text(''.join('_smb_embed_'+name+'\n' for name in exports))
     subprocess.run([sys.executable,str(HERE/'relink_embedded.py')],check=True)
     subprocess.run([sys.executable,str(HERE/'prepare_sm64_host.py')],check=True)

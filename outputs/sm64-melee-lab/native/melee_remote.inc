@@ -34,7 +34,15 @@ void smb_native_remote_model(Fighter* fp,SmbFighterModel* model) {
     ftParts_80074D7C(&fp->x5AC,0,&fp->dobj_list);
     ftParts_80074B6C(fp,&fp->x5AC,0,&fp->dobj_list);
     model->model_count=fp->x5AC.model_num;
-    for(unsigned n=0;n<model->model_count;n++)model->part[n]=fp->x5F4_arr[n].idx;
+    for(unsigned n=0;n<model->model_count;n++){
+        int part=fp->x5F4_arr[n].idx,limit=0;
+        for(unsigned group=0;group<5;group++)if(fp->x5AC.xC[group]){int count=fp->x5AC.xC[group][n].x0;if(count>limit&&count<=128)limit=count;}
+        /* Retail animation scripts also select exactly one past the final
+         * variant to hide a group (Sonic's first idle does this). Canonicalize
+         * that authored no-match value to the wire's existing hide sentinel;
+         * the explicit DObj mask below preserves the owner's visible model. */
+        model->part[n]=limit>0&&part==limit?-1:part;
+    }
     for(unsigned n=0;n<fp->dobj_list.count;n++)if(fp->dobj_list.data[n]->flags&DOBJ_HIDDEN)model->dobj_hidden[n/32]|=1u<<(n%32);
 }
 static int smb_native_remote_model_valid(Fighter* fp,const SmbFighterModel* model) {
@@ -46,7 +54,10 @@ static int smb_native_remote_model_valid(Fighter* fp,const SmbFighterModel* mode
             int count=fp->x5AC.xC[group][n].x0;if(count<0||count>128)return 0;
             if(count>limit)limit=count;
         }
-        if(part>=limit&&(limit||part>0))return 0;
+        if(part>=limit&&(limit||part>0)){
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB MODEL REJECT kind=%d group=%u selector=%d limit=%d\n",fp->kind,n,part,limit);
+            return 0;
+        }
     }
     return 1;
 }
@@ -67,8 +78,10 @@ void smb_native_remote_anim(HSD_GObj* object) {
     Fighter* fp=object->user_data;if(fp->is_sleeping)return;
     /* The regular animation proc also owns poison, item, hitstun and death
      * timers. A proxy needs only its authored skeleton and visual scripts. */
-    fp->prev_pos=fp->cur_pos;
+    fp->prev_pos=fp->cur_pos;smb_yoshi_arm_restore(fp);
+    if(fp->kind==Ft_Kind_Yoshi&&fp->player_idx<19&&smb_yoshi_hands[fp->player_idx][fp->is_sub_fighter?1:0].active)smb_yoshi_hand_pose(fp,smb_yoshi_hands[fp->player_idx][fp->is_sub_fighter?1:0].active);
     ftAnim_8006EBA4(object);ftCo_800C0408(object);
+    if(fp->kind==Ft_Kind_Yoshi&&fp->player_idx<19)smb_yoshi_arm_apply(fp,smb_yoshi_hands[fp->player_idx][fp->is_sub_fighter?1:0].active);
     if(fp->player_idx<19) {
         unsigned seat=fp->player_idx,sub=fp->is_sub_fighter?1:0;
         smb_native_remote_model_apply(fp,&remote_models[seat][sub]);
@@ -83,6 +96,9 @@ void smb_native_remote_state(Fighter* fp,SmbFighterState* state) {
     m3d_ExitLocal(fp);
     state->kind=fp->kind;state->motion=fp->motion_id;state->grounded=fp->ground_or_air==GA_Ground;
     state->caps=(fp->is_metal?1:0)|(fp->x2226_b4?2:0)|((ftLib_IsShielding(fp->gobj)||fp->motion_id==ftCo_MS_GuardReflect)?8:0);
+    if(fp->motion_id==ftCo_MS_Wait){int idle=smb_native_first_idle(fp);if(idle>=0&&fp->anim_id==idle)state->caps|=128;}
+    if(!fp->player_idx&&(smb_interaction_pose==5||smb_interaction_pose==10||smb_interaction_pose==15||smb_interaction_pose==16||smb_interaction_pose==17))
+        state->caps|=16|((smb_interaction_pose==10||smb_interaction_pose==16)?32:0)|(smb_interaction_pose==17?64:0);
     /* Motions without skeletal animation use -1 natively. Wire poses use
      * frame zero so a presentation receiver never seeks before the start. */
     state->frame=fmaxf(0,fp->cur_anim_frame);state->percent=fp->dmg.x1830_percent;
@@ -107,6 +123,8 @@ static int smb_native_remote_valid(const SmbFighterState* state) {
     if(state->kind>=40||state->motion>=smb_native_motion_count(state->kind)||
        !isfinite(state->frame)||(state->frame<0&&!(state->frame==-1.f&&(state->caps&8)))||state->frame>20000||
        !isfinite(state->percent)||state->percent<0||state->percent>999)return 0;
+    if((state->caps&64)&&(state->kind!=Ft_Kind_Yoshi||!(state->caps&16)||(state->motion!=ftCo_MS_Wait&&state->motion!=ftCo_MS_WalkMiddle)))return 0;
+    if((state->caps&128)&&(state->motion!=ftCo_MS_Wait||(state->caps&16)))return 0;
     if(state->model.model_count>12)return 0;
     for(unsigned n=0;n<state->model.model_count;n++)if(state->model.part[n]<-1||state->model.part[n]>127)return 0;
     for(unsigned k=0;k<3;k++)if(!isfinite(state->position[k])||fabsf(state->position[k])>10000||
@@ -122,7 +140,7 @@ static SmbFighterState smb_native_remote_primary(const SmbRemote* state) {
 }
 int smb_native_remote_release(unsigned seat) {
     if(!seat||seat>=19)return -1;
-    remote_active[seat]=0;smb_native_remote_articles(seat,NULL,0);
+    remote_active[seat]=0;smb_native_remote_articles(seat,NULL,0);smb_carry_retire(seat);
     memset(remote_models[seat],0,sizeof remote_models[seat]);
     for(unsigned sub=0;sub<2;sub++)smb_native_remote_shield(seat,sub,0);
     Player_SetSlottype(seat,seat<4?Gm_PKind_Cpu:Gm_PKind_Human);
@@ -148,7 +166,7 @@ static int smb_native_remote_apply_impl(unsigned seat,const SmbRemote* state,uns
         smb_native_remote_articles(seat,NULL,0);
         if(remote_active[seat]) {
             for(unsigned sub=0;sub<2;sub++){HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(object)m3d_ExitLocal(object->user_data);}
-            smb_native_clear_npc_items(seat);ifStatus_802F6788(seat);
+            smb_native_clear_npc_items(seat);ifStatus_802F6788(seat);smb_carry_retire(seat);
             if(Player_GetEntity(seat))Player_80031EBC(seat);
             Player_InitOrResetPlayer(seat);remote_active[seat]=0;
             memset(remote_launch_pose[seat],0,sizeof remote_launch_pose[seat]);memset(remote_hurt_saved[seat],0,sizeof remote_hurt_saved[seat]);
@@ -161,6 +179,7 @@ static int smb_native_remote_apply_impl(unsigned seat,const SmbRemote* state,uns
     if(state->version!=SMB_MAGIC||!smb_embed_costumes(state->character)||!smb_native_remote_valid(&primary)||
        (state->partner_active&&!smb_native_remote_valid(&state->partner)))return -2;
     if(!remote_active[seat]||remote_character[seat]!=state->character||remote_costume[seat]!=state->costume) {
+        smb_carry_retire(seat);
         for(unsigned sub=0;sub<2;sub++)smb_native_remote_shield(seat,sub,0);
         smb_native_remote_articles(seat,NULL,0);smb_native_clear_npc_items(seat);ifStatus_802F6788(seat);
         if(Player_GetEntity(seat))Player_80031EBC(seat);
@@ -170,6 +189,10 @@ static int smb_native_remote_apply_impl(unsigned seat,const SmbRemote* state,uns
         Player_SetSlottype(seat,seat<4?Gm_PKind_Cpu:Gm_PKind_Human);Player_SetTeam(seat,team);Player_SetPadPort(seat,seat);
         Player_SetStocks(seat,1);Player_SetHandicap(seat,9);Player_SetFacingDirection(seat,1);Player_SetNametagSlotID(seat,0x78);
         smb_native_expect_costume(seat,Player_GetCostumeId(seat));Player_80031AD0(seat);Player_80031848(seat);ifStatus_802F6508(seat);
+        /* This LP64-only field is outside the original fighter constructor's
+         * cleared region. A newly allocated presentation proxy has no thrower.
+         * Do this only at creation; active native grab leases stay untouched. */
+        for(unsigned sub=0;sub<2;sub++){HSD_GObj* actor=Player_GetEntityAtIndex(seat,sub);if(actor)((Fighter*)actor->user_data)->throw_thrower=NULL;}
         remote_character[seat]=state->character;remote_costume[seat]=state->costume;remote_active[seat]=1;
         memset(remote_launch_pose[seat],0,sizeof remote_launch_pose[seat]);memset(remote_hurt_saved[seat],0,sizeof remote_hurt_saved[seat]);lbAudioAx_8002785C();
         memset(remote_launch_angle[seat],0,sizeof remote_launch_angle[seat]);
@@ -194,13 +217,20 @@ static int smb_native_remote_apply_impl(unsigned seat,const SmbRemote* state,uns
         /* Guard may export the native -1 sentinel before its first animation
          * tick. The proxy presents the first frame rather than seeking -1. */
         float frame=pose->frame<0?0:pose->frame;
-        if(fp->motion_id!=pose->motion||fabsf(fp->cur_anim_frame-frame)>1.25f) {
+        smb_carry_restore(fp);smb_yoshi_arm_restore(fp);
+        int fidget=(pose->caps&128)?smb_native_first_idle(fp):-1;
+        if((pose->caps&128)&&fidget<0)return -6;
+        int normal_idle=fp->x1C_actionStateList[ftCo_MS_Wait].anim_id;
+        int change_idle=pose->motion==ftCo_MS_Wait&&fp->anim_id!=((pose->caps&128)?fidget:normal_idle);
+        if(fp->motion_id!=pose->motion||fabsf(fp->cur_anim_frame-frame)>1.25f||change_idle) {
             Fighter_ChangeMotionState(object,pose->motion,0,frame,1,0,NULL);ftAnim_8006EBA4(object);
+            if(pose->caps&128){ftCo_8008A6D8(object,fidget);ftAnim_8006EBE8(object,frame,1,0);ftAction_80073354(object);ftAnim_8006EBA4(object);}
         }
+        if((pose->caps&128)&&getenv("SMB_SMOKE")&&getenv("SMB_FIDGET_CHECK"))fprintf(stderr,"SMB REMOTE FIDGET kind=%d animation=%d expected=%d valid=%d\n",fp->kind,fp->anim_id,fidget,fp->anim_id==fidget);
         int launched=(pose->caps&4)||(pose->motion>=ftCo_MS_DamageFlyHi&&pose->motion<=ftCo_MS_DamageFlyRoll);
         if(launched||remote_launch_pose[seat][sub]) {
             float along=pose->velocity[0]*pose->facing[0]+pose->velocity[2]*pose->facing[2];
-            remote_launch_angle[seat][sub]=(pose->caps&4)?1.5707963268f:launched?atan2f(along,pose->velocity[1]):0;
+            remote_launch_angle[seat][sub]=(pose->caps&4)?0:launched?atan2f(along,pose->velocity[1]):0;
             ftPartSetRotX(fp,ftParts_GetBoneIndex(fp,FtPart_XRotN),remote_launch_angle[seat][sub]);
         }
         remote_launch_pose[seat][sub]=launched;
@@ -218,6 +248,12 @@ static int smb_native_remote_apply_impl(unsigned seat,const SmbRemote* state,uns
         fp->prev_pos=fp->coll_data.cur_pos=fp->coll_data.prev_pos=fp->coll_data.last_pos=fp->cur_pos;
         fp->dmg.x1830_percent=pose->percent;Player_SetHPByIndex(seat,sub,(int)pose->percent);
         HSD_JObjSetTranslate(object->hsd_obj,&fp->cur_pos);m3d_PostMap(fp);
+        smb_yoshi_hand_pose(fp,(fp->kind==Ft_Kind_Yoshi&&(pose->caps&16)&&(pose->motion==ftCo_MS_Wait||pose->motion==ftCo_MS_WalkMiddle))?((pose->caps&64)?2:1):0);
+        if(fp->kind==Ft_Kind_Yoshi)smb_yoshi_arm_apply(fp,smb_yoshi_hands[seat][sub].active);
+        if((pose->caps&16)&&pose->motion==ftCo_MS_CatchWait) {
+            HSD_GObj* saved=HSD_GObj_804D7814;HSD_GObj_804D7814=object;
+            smb_native_carry_walk(fp,pose->position,!!(pose->caps&32));HSD_GObj_804D7814=saved;
+        } else if(smb_carry_walk[seat][sub].object)smb_carry_clear(&smb_carry_walk[seat][sub]);
         if(pose->caps&1){if(!fp->is_metal)ftCo_800C8348(object,4,1000000);}else if(fp->is_metal)ftCo_800C8540(object);
         if(pose->caps&2){if(!fp->x2226_b4)ftCo_800C88D4(object,4,false);}else if(fp->x2226_b4)ftCo_800C8A64(object);
         smb_native_remote_shield(seat,sub,!!(pose->caps&8));

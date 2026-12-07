@@ -6,6 +6,15 @@
 extern float smb_native_weight(Fighter*);
 extern void smb_native_damage_voice(Fighter*);
 extern void smb_native_damage_reset(Fighter*);
+int smb_embed_crush(float damage) {
+    HSD_GObj* actor=Player_GetEntity(0);
+    if(!ready||!actor||!isfinite(damage)||damage<=0.f)return -1;
+    Fighter* fighter=actor->user_data;
+    Fighter_TakeDamage_8006CC7C(fighter,damage);
+    smb_native_damage_voice(fighter);
+    fprintf(stderr,"SMB CRUSH DAMAGE kind=%d percent=%.2f\n",fighter->kind,fighter->dmg.x1830_percent);
+    return 0;
+}
 int smb_embed_health(float change,float away_x,float away_z) {
     HSD_GObj* object=Player_GetEntity(0);if(!ready||!object||!isfinite(change))return -1;
     Fighter* fp=object->user_data;

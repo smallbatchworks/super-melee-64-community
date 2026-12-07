@@ -5,9 +5,36 @@
 #include <melee/ft/ftparts.h>
 #include <melee/ft/ftmetal.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Jump.h>
+#include <melee/ft/kinds/ftCommon/ftCo_AttackAir.h>
 #include <melee/ft/kinds/ftKirby/forward.h>
 static struct {HSD_GObj* object;unsigned active,ticks;float horizontal,vertical;} cannon_flights[2];
 static unsigned hosted_poses[2];
+void smb_native_pole_exit(HSD_GObj* object,const SmbInput* command) {
+    Fighter* fp=object->user_data;
+    fp->facing_dir=1;m3d_SetLane(fp,sinf(command->platform_yaw),cosf(command->platform_yaw));
+    fp->x8c_kb_vel=fp->xD4_unk_vel=(Vec3){0};fp->gr_vel=fp->xF0_ground_kb_vel=0;fp->fall_fast=false;
+    if(command->flags&SMB_ENV_POLE_DROP){ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);}
+    else {
+        fp->input.lstick[0].x=fp->input.lstick[0].y=0;fp->mv.co.jump.x0=true;
+        ftCo_Jump_Enter(object);
+        if(command->flags&SMB_ENV_POLE_ATTACK){
+            /* Dispatch the fighter's real neutral aerial, including Link/G&W. */
+            fp->input.pressed_buttons=HSD_PAD_A;fp->input.cstick[0].x=fp->input.cstick[0].y=0;
+            ftCo_AttackAir_CheckItemThrowInput(object);
+        }
+    }
+    fp->self_vel=(Vec3){hypotf(command->slope_velocity[0],command->slope_velocity[2]),command->slope_velocity[1],0};
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB POLE NATIVE kind=%d mode=%s motion=%d vx=%.4f vy=%.4f\n",fp->kind,(command->flags&SMB_ENV_POLE_DROP)?"drop":(command->flags&SMB_ENV_POLE_ATTACK)?"attack":"jump",fp->motion_id,fp->self_vel.x,fp->self_vel.y);
+}
+static struct {HSD_GObj* object;unsigned active,ticks;float vertical;} stomp_flights[2];
+void smb_native_stomp_start(HSD_GObj* object,const float* v) {
+    Fighter* fp=object->user_data;unsigned sub=fp->is_sub_fighter?1:0;
+    ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);
+    fp->self_vel.y=v[1];fp->fall_fast=false;
+    float lx,lz;m3d_GetLane(fp,&lx,&lz);fp->self_vel.x=v[0]*lx+v[2]*lz;
+    stomp_flights[sub].object=object;stomp_flights[sub].active=1;stomp_flights[sub].ticks=0;stomp_flights[sub].vertical=v[1];
+}
+
 #ifndef SMB_ENV_METAL
 #define SMB_ENV_METAL 4096u
 #endif
@@ -43,16 +70,21 @@ static int smb_native_actor_water(Fighter* fp,float* level) {
     }
     return 0;
 }
+static Vec3 smb_native_swim_intent(void) {
+    float yaw=host_environment.camera_yaw,c=cosf(yaw),s=sinf(yaw);
+    return (Vec3){host_environment.stick_x*c-host_environment.stick_y*s,0,
+                  -host_environment.stick_x*s-host_environment.stick_y*c};
+}
 static float smb_native_water_stick(Fighter* fp,float* along,int* depth) {
     unsigned buttons=host_environment.buttons;
     *depth=!fp->player_idx?(!!(buttons&SMB_SWIM_UP)-!!(buttons&SMB_SWIM_DOWN)):
         fp->input.lstick[0].y>.3f?1:fp->input.lstick[0].y<-.3f?-1:0;
     if(!fp->player_idx&&!fp->is_sub_fighter) {
-        float yaw=host_environment.camera_yaw,c=cosf(yaw),s=sinf(yaw),lx,lz;
-        float dx=host_environment.stick_x*c-host_environment.stick_y*s;
-        float dz=-host_environment.stick_x*s-host_environment.stick_y*c;
-        m3d_GetLane(fp,&lx,&lz);*along=(dx*lx+dz*lz)*.8f;
-        return fminf(1,hypotf(host_environment.stick_x,host_environment.stick_y));
+        Vec3 intent=smb_native_swim_intent();
+        float lx,lz;m3d_GetLane(fp,&lx,&lz);
+        float forward=(intent.x*lx+intent.z*lz)*fp->facing_dir;
+        *along=.8f*fmaxf(0,forward)*fp->facing_dir;
+        return fminf(1,hypotf(intent.x,intent.z));
     }
     /* CPU and partner controls have already been projected into this
      * fighter's lane by the native 3D input path. */
@@ -143,6 +175,17 @@ static void smb_native_actor_environments(void) {
         }
         float level,along;int depth;
         if(!smb_native_swim_prepare(fp,&level))continue;
+        if(!seat&&!sub&&smb_native_swim_neutral(fp)) {
+            Vec3 intent=smb_native_swim_intent();
+            if(hypotf(intent.x,intent.z)>.1f){
+                float lx,lz;m3d_GetLane(fp,&lx,&lz);
+                float desired=atan2f(intent.x,intent.z);
+                float facing=atan2f(lx*fp->facing_dir,lz*fp->facing_dir);
+                float delta=atan2f(sinf(desired-facing),cosf(desired-facing));
+                facing+=fmaxf(-.22f,fminf(.22f,delta));
+                m3d_SetLane(fp,sinf(facing)*fp->facing_dir,cosf(facing)*fp->facing_dir);
+            }
+        }
         smb_native_water_stick(fp,&along,&depth);
         if(fp->ground_or_air==GA_Ground&&depth>0&&smb_native_swim_neutral(fp)) {
             ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);fp->self_vel.y=0;
@@ -179,9 +222,22 @@ int smb_native_travel_physics(Fighter* fp) {
     }
     return smb_native_wall_physics(fp);
 }
+/* Override only the vertical component after the fighter's normal air
+ * physics. Steering, attacks, jumps and damage retain their authored behavior. */
+static void smb_native_stomp_physics(Fighter* fp) {
+    if(!host_world||fp->player_idx)return;
+    unsigned sub=fp->is_sub_fighter?1:0;
+    __typeof__(stomp_flights[0])* f=&stomp_flights[sub];
+    if(!f->active||f->object!=fp->gobj)return;
+    if(fp->ground_or_air==GA_Ground||fp->motion_id<ftCo_MS_Fall||fp->motion_id>ftCo_MS_FallB||
+       fp->dmg.x195c_hitlag_frames>0||(fp->coll_data.env_flags&Collide_CeilingHug)){f->active=0;return;}
+    fp->self_vel.y=f->vertical;fp->fall_fast=false;
+    if(f->ticks++%2==1)f->vertical=fmaxf(-3.75f,f->vertical-.2f);
+}
 /* Apply buoyancy after the authored callback, before velocity integration.
  * No terminal-speed clamp is applied to specials: their launch stays useful. */
 void smb_native_water_physics(Fighter* fp) {
+    smb_native_stomp_physics(fp);
     float level;
     if(!host_world||!smb_native_actor_water(fp,&level)||fp->is_metal||
        (!fp->player_idx&&(host_environment.flags&SMB_ENV_HOSTED)))return;
@@ -192,10 +248,10 @@ void smb_native_water_physics(Fighter* fp) {
     if(swim_state[seat][sub].escaping&&(!jump_motion||fp->self_vel.y<=0))swim_state[seat][sub].escaping=0;
     int rising_jump=jump_motion&&fp->self_vel.y>.8f;
     if(fp->ground_or_air==GA_Air&&neutral&&!rising_jump&&!swim_state[seat][sub].escaping) {
-        /* Ordinary travel holds depth; L1/L2 explicitly rise or dive. Idle
-         * sinking and actual native jump impulses remain separate controls. */
+        /* Horizontal travel sinks at half the idle rate. Depth controls and
+         * actual native jump impulses remain separate. */
         int depth_held=depth||(!seat&&(host_environment.buttons&(SMB_SWIM_UP|SMB_SWIM_DOWN)));
-        float target=depth?depth*.8f:(mag>.05f||depth_held)?0:-.5f;
+        float target=depth?depth*.8f:depth_held?0:mag>.05f?-.25f:-.5f;
         fp->self_vel.y+=fp->co_attrs.gravity; /* Cancel native gravity before buoyancy. */
         fp->self_vel.y+=(target-fp->self_vel.y)*.12f;
         fp->self_vel.y=fmaxf(-.9f,fminf(.9f,fp->self_vel.y));
@@ -229,16 +285,16 @@ static void smb_native_hosted_pose(Fighter* fp,unsigned flags) {
     hosted_pose=pose;
     if(pose) {
         cannon_flight.active=0;
-        int motion=pose&SMB_ENV_WING?ftCo_MS_DamageFlyTop:ftCo_MS_SquatWait;
-        if(previous!=pose||fp->motion_id!=motion) {
+        int motion=pose&SMB_ENV_WING?ftCo_MS_Fall:ftCo_MS_SquatWait;
+        if(previous!=pose||fp->motion_id!=motion||!ftAnim_IsFramesRemaining(fp->gobj)) {
             if(pose&SMB_ENV_WING)ftCommon_8007D5D4(fp);
-            Fighter_ChangeMotionState(fp->gobj,motion,0,4,0,0,NULL);
+            Fighter_ChangeMotionState(fp->gobj,motion,0,0,1,0,NULL);
             ftAnim_8006EBA4(fp->gobj);
             fprintf(stderr,"SMB HOSTED POSE mode=%s kind=%d motion=%d\n",pose&SMB_ENV_WING?"wing":"shell",fp->kind,fp->motion_id);
         }
         /* Host travel owns input and collision. Keep the chosen retail pose
          * from returning to walk/fall when its own IASA sees SM64 controls. */
-        if(pose&SMB_ENV_WING)ftPartSetRotX(fp,ftParts_GetBoneIndex(fp,FtPart_XRotN),1.5707963268f);
+        if(pose&SMB_ENV_WING)ftPartSetRotX(fp,ftParts_GetBoneIndex(fp,FtPart_XRotN),0);
         fp->input_cb=NULL;fp->anim_cb=NULL;fp->coll_cb=NULL;
     } else if(previous) {ftCommon_8007D5D4(fp);ftCo_Fall_Enter(fp->gobj);}
 }

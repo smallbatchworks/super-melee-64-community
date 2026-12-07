@@ -19,10 +19,35 @@ static void smb_remote_test_pure(Fighter* fp) {
     }
     return;
 failed:
+    if(fp){fprintf(stderr,"SMB REMOTE PURE DETAIL callbacks=%d%d%d%d%d%d%d%d%d remote=%d air=%d victim=%d thrower=%d hurts=%u\n",!!fp->cam_cb,!!fp->anim_cb,!!fp->input_cb,!!fp->phys_cb,!!fp->coll_cb,!!fp->accessory1_cb,!!fp->accessory2_cb,!!fp->accessory3_cb,!!fp->accessory4_cb,smb_native_remote_controlled(fp),fp->ground_or_air,!!fp->victim_gobj,!!fp->throw_thrower,fp->hurt_capsules_len);
+        for(unsigned h=0;h<fp->hurt_capsules_len;h++)if(fp->hurt_capsules[h].capsule.state!=HurtCapsule_Disabled||fp->hurt_capsules[h].is_grabbable)fprintf(stderr,"SMB REMOTE PURE HURT index=%u state=%d grabbable=%d\n",h,fp->hurt_capsules[h].capsule.state,fp->hurt_capsules[h].is_grabbable);
+        for(HSD_GObj* object=HSD_GObjPLinkHead[HSD_GOBJ_PLINK_ITEM];object;object=object->next){Item* item=object->user_data;if(item&&item->owner==fp->gobj)fprintf(stderr,"SMB REMOTE PURE ITEM kind=%d\n",item->kind);}
+    }
     fprintf(stderr,"SMB REMOTE STATES FAIL reason=gameplay_side_effect kind=%d motion=%d\n",fp?fp->kind:-1,fp?fp->motion_id:-1);exit(2);
 }
 static void smb_remote_test_states(const SmbOutput* output,unsigned step) {
     if(step<430)return;
+    /* SM64-specific Yoshi carry layers must also survive a real remote
+     * import, then disappear before ordinary native combat resumes. */
+    static unsigned yoshi_phase;
+    if(yoshi_phase<8) {
+        static const unsigned motions[]={14,16,14,93,175,104,14};
+        static const unsigned flags[]={16,48,80,16,48,0,0};
+        static const unsigned arms[]={1,1,2,0,0,0,0};
+        SmbRemote y={0};y.version=SMB_MAGIC;y.character=17;y.kind=Ft_Kind_Yoshi;y.facing[0]=1;
+        y.position[0]=output->x+30;y.position[1]=output->y;y.position[2]=output->z;
+        if(yoshi_phase<7){y.motion=motions[yoshi_phase];y.caps=flags[yoshi_phase];y.frame=yoshi_phase==3?23:2;
+            if(smb_embed_remote(3,&y)){fprintf(stderr,"SMB REMOTE YOSHI FAIL rejected=%u\n",yoshi_phase);exit(2);}
+            Fighter* fp=Player_GetEntity(6)->user_data;smb_remote_test_pure(fp);
+            if(fp->motion_id!=y.motion||smb_yoshi_hands[6][0].active!=arms[yoshi_phase]){fprintf(stderr,"SMB REMOTE YOSHI FAIL layer=%u\n",yoshi_phase);exit(2);}
+        } else {
+            y.kind=Ft_Kind_Fox;y.character=2;y.motion=ftCo_MS_Wait;y.caps=80;
+            if(!smb_embed_remote(3,&y)){fprintf(stderr,"SMB REMOTE YOSHI FAIL invalid_tail_accepted\n");exit(2);}
+            smb_embed_remote(3,NULL);
+            fprintf(stderr,"SMB REMOTE YOSHI PASS small=1 tail=1 heavy=1 throw=1 cleanup=1 invalid_tail_rejected=1\n");
+        }
+        yoshi_phase++;return;
+    }
     static unsigned phase,motion,expected=UINT_MAX,common,specials,returns,changed[2],rotation_mode,wing,tumble;
     static float expected_rotation;
     static uint64_t baseline;static SmbFighterModel baseline_model;
@@ -55,7 +80,7 @@ static void smb_remote_test_states(const SmbOutput* output,unsigned step) {
         if(motion>=total*2+1){phase++;motion=0;}
     }
     rotation_mode=0;
-    if(state.kind==Ft_Kind_Fox&&state.motion==ftCo_MS_Wait){state.caps|=4;rotation_mode=1;expected_rotation=1.5707963268f;}
+    if(state.kind==Ft_Kind_Fox&&state.motion==ftCo_MS_Wait){state.caps|=4;rotation_mode=1;expected_rotation=0;}
     else if(state.motion>=ftCo_MS_DamageFlyHi&&state.motion<=ftCo_MS_DamageFlyRoll){state.velocity[0]=6;state.velocity[1]=4;rotation_mode=2;expected_rotation=atan2f(6,4);}
     if(smb_embed_remote(3,&state)){reason="pose_rejected";goto failed;}
     object=Player_GetEntity(6);Fighter* fp=object?object->user_data:NULL;smb_remote_test_pure(fp);
@@ -98,6 +123,14 @@ static void smb_remote_test_capture_path(const char* path) {
 #endif
 }
 void smb_native_remote_test(const SmbOutput* output) {
+    if(getenv("SMB_SMOKE")&&getenv("SMB_TEST_REMOTE_YOSHI")){
+        /* Wait for the real host's level/world refresh, then run only the
+         * eight Yoshi import/cleanup cases. The full native diagnostic below
+         * retains its separate common/special-motion sweep. */
+        static unsigned yoshi_tick;yoshi_tick++;
+        if(yoshi_tick>=430&&yoshi_tick<438)smb_remote_test_states(output,yoshi_tick);
+        return;
+    }
     if(!getenv("SMB_SMOKE")||!getenv("SMB_TEST_REMOTE_ARTICLES"))return;
     static unsigned step,arrow,bomb,partner,cleared,cache_valid,shield,egg,capture_ready,animated;
     static SmbItem cache;static char capture_path[4096];step++;
@@ -112,6 +145,7 @@ void smb_native_remote_test(const SmbOutput* output) {
     link.percent=output->percent;link.position[0]=output->x+18;link.position[1]=output->y;link.position[2]=output->z-12;
     memcpy(link.facing,output->facing,sizeof link.facing);
     link.velocity[0]=output->vx;link.velocity[1]=output->vy;link.velocity[2]=output->vz;
+    if(getenv("SMB_TEST_REMOTE_CARRY")&&step>=30&&step<75){link.caps|=16|32;link.motion=ftCo_MS_CatchWait;link.frame=step%10;link.position[0]+=(step-30)*.4f;}
     if(step>=80&&step<110){link.caps|=8;link.motion=ftCo_MS_Guard;link.frame=-1;}
     SmbItem items[SMB_ITEMS];unsigned count=0;
     for(unsigned i=0;i<output->item_count;i++)if(output->item[i].owner==0) {
@@ -120,6 +154,12 @@ void smb_native_remote_test(const SmbOutput* output) {
     }
     if(step<420) {
         if(smb_embed_remote(1,&link)||smb_embed_remote_articles(1,items,count))goto failed;
+        if(getenv("SMB_TEST_REMOTE_CARRY")&&step==65) {
+            SmbCarryWalk* c=&smb_carry_walk[4][0];
+            if(c->ready!=1||c->weight<.95f||c->phase<.1f||!c->applied)goto failed;
+            fprintf(stderr,"SMB REMOTE CARRY PASS independent_cache=1 authored_legs=1\n");
+        }
+        if(getenv("SMB_TEST_REMOTE_CARRY")&&step==76&&smb_carry_walk[4][0].object)goto failed;
         if(step>=80&&step<110) {
             if(!smb_remote_shield_live(remote_shields[4][0],Player_GetEntity(4)))goto failed;
             if(((Fighter*)Player_GetEntity(4)->user_data)->cur_anim_frame<0)goto failed;

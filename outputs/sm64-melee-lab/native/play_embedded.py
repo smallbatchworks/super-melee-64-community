@@ -665,7 +665,7 @@ if __name__=='__main__':
     p.add_argument('--new-game',action='store_true',help='Start a separate fresh playthrough with no unlocks')
     p.add_argument('--record',nargs='?',const='',metavar='MP4',help='Record game picture and audio; optionally choose an MP4 path (F9 toggles)')
     p.add_argument('--all-stars',action='store_true',help='Also unlock stars in smoke-test profiles')
-    p.add_argument('--speed',type=float,default=1.25,help='Native horizontal movement multiplier (default 1.25)')
+    p.add_argument('--speed',type=float,default=1,help='Native horizontal movement multiplier (default 1, original character values)')
     p.add_argument('--stair-ordinal',type=int,default=0)
     p.add_argument('--benchmark',action='store_true',help='Measure uninterrupted gameplay without the smoke pause probe')
     p.add_argument('--render-height',type=int,help='Whole-scene render height cap; 0 uses every drawable pixel')

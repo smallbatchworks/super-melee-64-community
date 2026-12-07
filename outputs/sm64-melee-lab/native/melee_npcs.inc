@@ -20,16 +20,10 @@ static void smb_native_npc_level(unsigned seat,unsigned level) {
     }
 }
 void smb_native_npc_levels(void) {
-    if(!smb_native_impossible())return;
-    for(unsigned seat=1;seat<4;seat++)for(unsigned sub=0;sub<2;sub++) {
-        HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(!object)continue;
-        Fighter* fighter=object->user_data;
-        if(fighter->cpu.level!=9) {
-            fprintf(stderr,"SMB IMPOSSIBLE LEVEL RESTORE seat=%u sub=%u previous=%d level=9\n",seat,sub,fighter->cpu.level);
-            smb_native_npc_level(seat,9);
-        }
-    }
+    /* The authoritative host configures each seat. Never overwrite its
+     * chosen 1-9 level from a local adventure-mode setting on a peer. */
 }
+
 int smb_embed_npc_wait(unsigned slot) {
     if(slot<1||slot>3)return -1;
     for(unsigned sub=0;sub<2;sub++) {
@@ -99,7 +93,7 @@ int smb_embed_npc_add(unsigned seat,unsigned character,unsigned costume,unsigned
     if(Player_GetEntity(seat))Player_80031EBC(seat);
     memset(npc_sleeping[seat],0,sizeof npc_sleeping[seat]);Player_InitOrResetPlayer(seat);
     smb_native_create_npc(seat,character,costume);
-    smb_native_npc_level(seat,smb_native_impossible()?9:level);
+    smb_native_npc_level(seat,level);
     gm_LoadAnnouncer();lbAudioAx_8002785C();
     SmbNpc state;return smb_embed_npc(seat,position,&state);
 }
@@ -143,7 +137,7 @@ void smb_native_ko_audio_tick(void) {
 }
 int smb_embed_npc_configure(unsigned seat,unsigned level,float attack) {
     if(seat<1||seat>3||level<1||level>9)return -1;
-    if(smb_native_impossible()){level=9;attack=1.f;}
+    if(smb_native_impossible())attack=1.f;
     smb_native_npc_level(seat,level);Player_SetAttackRatio(seat,attack);
     fprintf(stderr,"SMB NPC CONFIGURE seat=%u level=%u attack=%.2f impossible=%d\n",seat,level,attack,smb_native_impossible());
     return 0;

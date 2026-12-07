@@ -75,6 +75,12 @@ def safe_member(name):
     return path
 
 
+def safe_7z_member(name):
+    # 7-Zip lists ordinary Windows archive paths with backslashes. Normalize
+    # only its listing format, then apply the same traversal/device checks.
+    return safe_member(name.replace('\\', '/'))
+
+
 def unzip(archive, target):
     with zipfile.ZipFile(archive) as source:
         if sum(item.file_size for item in source.infolist()) > 3 * 1024**3:
@@ -112,7 +118,7 @@ def unpack(name, archive, tools, sevenzip, run=subprocess.run):
             for record in listing.split('----------\n')[-1].split('\n\n'):
                 fields = dict(line.split(' = ', 1) for line in record.splitlines() if ' = ' in line)
                 if 'Path' in fields:
-                    safe_member(fields['Path'])
+                    safe_7z_member(fields['Path'])
                 if any(key in fields for key in ('Symbolic Link', 'Hard Link', 'Reparse')):
                     raise ValueError('Linked Windows tool archive member')
             run([str(sevenzip), 'x', '-y', '-o' + str(staged), str(archive)], check=True)

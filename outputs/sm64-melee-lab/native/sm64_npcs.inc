@@ -1,7 +1,9 @@
+#include "sm64_cpu_settings.inc"
 /* SM64 owns safe rejoining; Melee owns pursuit and combat between transfers. */
 #ifdef SMB_COOP_CAMPAIGN
 static int smb_coop_campaign_authoritative(void);
 static int smb_coop_campaign_request_spawn(unsigned,unsigned,unsigned);
+static int smb_coop_campaign_request_cpu(unsigned,unsigned);
 static int smb_coop_campaign_request_round(void);
 static void smb_coop_campaign_round_base(unsigned*,unsigned*);
 static void smb_coop_campaign_spawned(void);
@@ -30,7 +32,7 @@ static int encounter_course=-1;
 static unsigned npc_launched[3],npc_deferred[3],npc_transition_ko[3],npc_sampled[3];
 static float npc_launch_origin[3][3],npc_previous[3][3];
 static int smb_course_enemies(void){return getenv("SMB_COURSE_ENEMIES")!=NULL;}
-static int smb_no_melee_enemies(void){const char* mode=getenv("SMB_DIFFICULTY");return !manual_npcs&&mode&&!strcmp(mode,"none");}
+static int smb_no_melee_enemies(void){const char* mode=getenv("SMB_DIFFICULTY");return !manual_npcs&&((mode&&!strcmp(mode,"none"))||smb_cpu_limit_count(3)==0);}
 static unsigned smb_npc_count(void) {
 #ifdef SMB_COOP_CAMPAIGN
     if(!smb_npc_authoritative())return encounter_count;
@@ -38,7 +40,7 @@ static unsigned smb_npc_count(void) {
     if(smb_no_melee_enemies())return 0;
     if(smb_course_enemies())return encounter_count;
     int n=getenv("SMB_CPU_COUNT")?atoi(getenv("SMB_CPU_COUNT")):0;
-    return n<0?0:n>3?3:(unsigned)n;
+    return smb_cpu_limit_count(n<0?0:n>3?3:(unsigned)n);
 }
 static void smb_host_npc_queue(unsigned reason) {
     for(unsigned i=0;i<smb_npc_count();i++) {
@@ -63,16 +65,16 @@ static int smb_npc_act(void) {
 #endif
 }
 static void smb_encounter_wave(void) {
-    encounter_count=encounter_sizes[encounter_wave];encounter_defeated=0;encounter_next_wave=0;
+    encounter_count=smb_cpu_limit_count(encounter_sizes[encounter_wave]);encounter_defeated=0;encounter_next_wave=0;
     uint32_t* roster=encounter_roster[encounter_wave];
     SmbEncounter plan={0};memcpy(plan.character,roster,sizeof plan.character);memcpy(plan.costume,encounter_costumes[encounter_wave],sizeof plan.costume);
     if(embedded_encounter&&embedded_encounter(encounter_count,&plan)){fprintf(stderr,"SMB HOST FAIL encounter roster\n");exit(2);}
-    for(unsigned i=0;i<encounter_count;i++)if(embedded_npc_configure)embedded_npc_configure(i+1,encounter_levels[encounter_wave][i],encounter_count>1&&!smb_impossible()?.7f:1.f);
+    for(unsigned i=0;i<encounter_count;i++)if(embedded_npc_configure)embedded_npc_configure(i+1,smb_cpu_level(encounter_levels[encounter_wave][i]),encounter_count>1&&!smb_impossible()?.7f:1.f);
     memset(npc_ready,0,sizeof npc_ready);memset(npc_pending,0,sizeof npc_pending);
     memset(npc_launched,0,sizeof npc_launched);memset(npc_deferred,0,sizeof npc_deferred);memset(npc_sampled,0,sizeof npc_sampled);memset(npc_transition_ko,0,sizeof npc_transition_ko);
     for(unsigned i=1;i<=3;i++)smb_npc_water_reset(i);
     npc_room=0;smb_host_npc_queue(1);
-    fprintf(stderr,"SMB ENCOUNTER WAVE course=%d key=%u mode=%s wave=%u/%u count=%u external=%u,%u,%u levels=%u,%u,%u\n",encounter_course,encounter_key,smb_impossible()?"impossible":"default",encounter_wave+1,encounter_waves,encounter_count,roster[0],roster[1],roster[2],encounter_levels[encounter_wave][0],encounter_levels[encounter_wave][1],encounter_levels[encounter_wave][2]);
+    fprintf(stderr,"SMB ENCOUNTER WAVE course=%d key=%u mode=%s wave=%u/%u count=%u external=%u,%u,%u levels=%u,%u,%u\n",encounter_course,encounter_key,smb_impossible()?"impossible":"default",encounter_wave+1,encounter_waves,encounter_count,roster[0],roster[1],roster[2],smb_cpu_level(encounter_levels[encounter_wave][0]),smb_cpu_level(encounter_levels[encounter_wave][1]),smb_cpu_level(encounter_levels[encounter_wave][2]));
 }
 /* Authored identities and CPU levels share a source with the recording guide. */
 typedef struct {unsigned waves,size[3],roster[3][3],costume[3][3],level[3][3];} SmbStagePlan;
@@ -112,8 +114,56 @@ static void smb_encounter_enter(int course) {
         memcpy(encounter_sizes,p->size,sizeof encounter_sizes);memcpy(encounter_roster,p->roster,sizeof encounter_roster);
         memcpy(encounter_levels,p->level,sizeof encounter_levels);memcpy(encounter_costumes,p->costume,sizeof encounter_costumes);
     }
+    /* Keep authored opponents first; fill requested extra seats distinctly. */
+    const unsigned extra[]={2,9,34};
+    for(unsigned w=0;w<encounter_waves;w++){
+        unsigned authored=encounter_sizes[w],wanted=course==COURSE_CAKE_END?0:smb_cpu_encounter_count(authored);
+        for(unsigned i=authored;i<wanted;i++){
+            unsigned candidate=0;
+            for(unsigned k=0;k<3;k++){
+                candidate=extra[(i+k)%3];unsigned j=0;for(;j<i;j++)if(encounter_roster[w][j]==candidate)break;
+                if(j==i)break;
+            }
+            encounter_roster[w][i]=candidate;encounter_costumes[w][i]=0;encounter_levels[w][i]=smb_cpu_level(3);
+        }
+        encounter_sizes[w]=wanted;
+    }
     smb_encounter_wave();
     fprintf(stderr,"SMB ENCOUNTER ENTER course=%d count=%u external=%u,%u,%u reset_defeated=1 mode=%s key=%u waves=%u\n",course,encounter_count,encounter_roster[0][0],encounter_roster[0][1],encounter_roster[0][2],smb_impossible()?"impossible":"default",encounter_key,encounter_waves);
+}
+int smb_host_cpu_settings(int count,int level) {
+    if(count<0||count>3||level<1||level>9||!embedded_encounter||!embedded_npc_configure||!gMarioState||!gCurrentArea||gCurrCourseNum==COURSE_CAKE_END)return -1;
+#ifdef SMB_COOP_CAMPAIGN
+    if(!smb_npc_authoritative()){
+        int result=smb_coop_campaign_request_cpu((unsigned)count,(unsigned)level);
+        if(!result){smb_cpu_settings_apply(count,level,1);setenv("SMB_CPU_RUNTIME_CONFIGURED","1",1);}
+        return result?result:1;
+    }
+#endif
+    unsigned previous=smb_npc_count(),serial=encounter_round_serial,wave=encounter_wave;
+#ifdef SMB_COOP_CAMPAIGN
+    smb_coop_campaign_round_base(&serial,&wave);
+#endif
+    if(serial==UINT32_MAX)return -2;
+    for(unsigned i=0;i<3;i++)if(npc_ko_serial[i]==UINT32_MAX)return -2;
+    smb_cpu_settings_apply(count,level,1);
+    setenv("SMB_CPU_RUNTIME_CONFIGURED","1",1);
+    const char* mode=getenv("SMB_DIFFICULTY");
+    if(count&&mode&&!strcmp(mode,"none"))setenv("SMB_DIFFICULTY","default",1);
+    if(!count)setenv("SMB_DIFFICULTY","none",1);
+    if(previous!=(unsigned)count||!count||encounter_defeated){
+        manual_npcs=0;smb_encounter_enter(gCurrCourseNum);
+        encounter_round_serial=serial+1;manual_npcs=1;
+        manual_course=gCurrCourseNum;manual_level=gCurrLevelNum;manual_act=smb_npc_act();
+        for(unsigned i=0;i<3;i++)npc_ko_serial[i]++;
+        npc_ko_star_mask=0;memset(npc_ko_position,0,sizeof npc_ko_position);
+    }else for(unsigned i=0;i<previous;i++)embedded_npc_configure(i+1,(unsigned)level,previous>1&&!smb_impossible()?.7f:1.f);
+    char value[16];snprintf(value,sizeof value,"%d",count);setenv("SMB_CPU_COUNT",value,1);
+#ifdef SMB_COOP_CAMPAIGN
+    smb_coop_campaign_spawned();
+#endif
+    fprintf(stderr,"SMB CPU SETTINGS APPLIED count=%u level=%d serial=%u authority=1\n",smb_npc_count(),level,encounter_round_serial);
+    return 0;
 }
 static int smb_npc_knocked_out(unsigned slot,const SmbNpc* npc,struct MarioState* m) {
     if(smb_npc_environment_dead(slot+1))return 1;
@@ -410,7 +460,7 @@ static int smb_host_spawn_round_at(struct MarioState* m) {
     smb_coop_campaign_round_base(&serial,&wave);
 #endif
     if(serial==UINT32_MAX||!plan->waves||plan->waves>3)return -4;
-    unsigned next=serial?(wave+1)%plan->waves:0,count=plan->size[next];
+    unsigned next=serial?(wave+1)%plan->waves:0,count=smb_cpu_limit_count(plan->size[next]);
     if(!count||count>3)return -1;
     for(unsigned i=0;i<3;i++)if(npc_ko_serial[i]==UINT32_MAX)return -4;
     struct Surface* under=NULL;float base=find_floor(m->pos[0],m->pos[1]+250,m->pos[2],&under);

@@ -47,4 +47,5 @@ def build():
     if os.environ.get('SMB_BUILD_TARGET')=='windows':
         source=ROOT/'work/sm64coopdx-melee/build-melee-windows/us_pc/sm64coopdx.exe';destination=ROOT/'work/SuperMelee64-Windows'
         destination.mkdir(exist_ok=True);shutil.copy2(source,destination/'SuperMelee64Coop.exe');shutil.copy2(runtime/'melee_embedded.dll',destination/'melee_embedded.dll');shutil.copy2(zlib/'libzlib1.dll',destination/'libzlib1.dll')
+        shutil.copytree(ROOT/'work/sm64coopdx-melee/lang',destination/'lang',dirs_exist_ok=True)
 if __name__=='__main__':build()

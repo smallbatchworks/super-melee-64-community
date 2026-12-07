@@ -10,6 +10,52 @@ import os,sys,shutil
 import json,subprocess
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[2]; OUT=Path(os.environ.get('SMB_RUNTIME_DIR',str(ROOT/'work/melee-embedded'))); ABI=OUT/'abi/aurora-lib'
+
+def device_synchronization_source(source):
+    # Keep WebGPU API validation and shader bounds robustness in release builds.
+    # The embedded compositor adds compute/readback commands to Aurora's device.
+    source=source.replace('        "skip_validation",\n','').replace('        "disable_robustness",\n','')
+    if 'SMB_DEVICE_SYNCHRONIZATION' in source:return source
+    at='      const auto feature = supportedFeatures.features[i];'
+    if source.count(at)!=1:raise ValueError('Native Dawn supported-feature boundary')
+    source=source.replace('    std::vector<wgpu::FeatureName> requiredFeatures;', '    g_smbDeviceSynchronizationRequested=false;\n    std::vector<wgpu::FeatureName> requiredFeatures;',1)
+    namespace='namespace aurora::webgpu {'
+    if source.count(namespace)!=1:raise ValueError('Native Dawn device namespace boundary')
+    source=source.replace(namespace,namespace+'\n// Set only when the required feature is passed to successful device creation.\nbool g_smbDeviceSynchronizationRequested=false;',1)
+    source=source.replace(at,at+"\n      // SMB_DEVICE_SYNCHRONIZATION: frame worker and region readback share a device.\n      if(feature==wgpu::FeatureName::ImplicitDeviceSynchronization){\n        requiredFeatures.push_back(feature);g_smbDeviceSynchronizationRequested=true;\n        continue;\n      }",1)
+    return source
+
+def refraction_shader_source(source):
+    """Export retail cloak's final, normal-map-distorted screen coordinates."""
+    if 'std::string smbRefractionUV;' in source:return source
+    marker='  for (int i = 0; i < config.tevStageCount; ++i) {\n    const auto& stage = config.tevStages[i];\n    const bool needsIndirectCoord'
+    assert source.count(marker)==1
+    source=source.replace(marker,'  std::string smbRefractionUV;\n'+marker)
+    marker='    // EFB copies (including projected fighter shadows)'
+    source=source.replace(marker,'''    if (i == 0 && config.tevStageCount == 1 && config.numIndStages == 1 &&
+        stage.texMapId == GX_TEXMAP1 && stage.texCoordId == GX_TEXCOORD1 &&
+        stage.indTexMtxId == GX_ITM_0) smbRefractionUV = uvIn;
+'''+marker)
+    marker='      fragReturn += "\\n    out_frag.normal = prev;";'
+    assert source.count(marker)==1
+    source=source.replace(marker,marker+'''
+      if (!smbRefractionUV.empty())
+        fragReturn += fmt::format("\\n    out_frag.color = vec4f({}, 0.0, -1.0);", smbRefractionUV);
+''')
+    return source
+
+def refraction_pipeline_source(source):
+    if '// SMB retail refraction coordinates' in source:return source
+    marker='  colorTargets[gfx::SceneColorAttachmentIndex].writeMask = to_write_mask(options.colorUpdate, options.alphaUpdate);'
+    assert source.count(marker)==1
+    return source.replace(marker,marker+'''
+  // SMB retail refraction coordinates use a signed marker in unused C alpha.
+  const auto& sc = config.shaderConfig;
+  if (layout.colorAttachmentCount == 2 && options.colorUpdate && sc.tevStageCount == 1 &&
+      sc.numIndStages == 1 && sc.tevStages[0].texMapId == GX_TEXMAP1 &&
+      sc.tevStages[0].texCoordId == GX_TEXCOORD1 && sc.tevStages[0].indTexMtxId == GX_ITM_0)
+    colorTargets[gfx::SceneColorAttachmentIndex].writeMask = wgpu::ColorWriteMask::All;
+''')
 def build():
     plan=json.loads((OUT/'cached-build-plan.json').read_text())
     def compile(relative,source,library):
@@ -46,7 +92,8 @@ void end_color_pass() {''')
       fragReturn += "\\n    out_frag.normal = prev;";
     }
 '''+s[end:]
-    compile('gx/shader.cpp',s,'libaurora_gx.a')
+    compile('gx/shader.cpp',refraction_shader_source(s),'libaurora_gx.a')
+    compile('webgpu/gpu.cpp',device_synchronization_source((ABI/'webgpu/gpu.cpp').read_text()),'libaurora_core.a')
     s=(ABI/'gx/pipeline.cpp').read_text()
     s=s.replace('if (config.alphaUpdate && config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {',
       'if (layout.colorAttachmentCount == 1 && config.alphaUpdate && config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {')
@@ -72,5 +119,5 @@ void end_color_pass() {''')
     colorTargets[1].writeMask=options.colorUpdate?wgpu::ColorWriteMask::All:wgpu::ColorWriteMask::None;
   }
 '''+needle)
-    compile('gx/gx.cpp',s,'libaurora_gx.a')
+    compile('gx/gx.cpp',refraction_pipeline_source(s),'libaurora_gx.a')
 if __name__=='__main__':build()

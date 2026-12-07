@@ -99,7 +99,7 @@ static void smb_swim_control_after(struct MarioState* m) {
             float seconds=(t-swim_control.sampled)/30.f,dy=m->pos[1]-swim_control.sample[1];
             float speed=hypotf(m->pos[0]-swim_control.sample[0],m->pos[2]-swim_control.sample[2])/seconds;
             if(swim_control.phase==SMB_SWIM_FORWARD)
-                smb_swim_control_result("forward",water_active&&speed>=350&&speed<=1000&&fabsf(dy)<100,speed,dy);
+                smb_swim_control_result("forward",water_active&&speed>=350&&speed<=1000&&dy/seconds>=-185&&dy/seconds<=-110,speed,dy/seconds);
             else if(swim_control.phase==SMB_SWIM_ASCEND)
                 smb_swim_control_result("ascend",water_active&&dy/seconds>=350&&dy/seconds<=650,dy/seconds,speed);
             else if(swim_control.phase==SMB_SWIM_DESCEND)

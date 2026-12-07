@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 import windows_curl
-from windows_dependencies import safe_member,unzip
+from windows_dependencies import safe_member,safe_7z_member,unzip
 from windows_setup import copy_sources,source_files,verify_tools
 from setup_diagnostics import diagnose
 from windows_extract import extract
@@ -105,7 +105,7 @@ class WindowsSetupTests(unittest.TestCase):
             legacy=source.parent/'WindowsLauncher.cpp'
             batch.write_text('@echo off\nchcp 65001 >nul\ncall "'+installation+'\\Common7\\Tools\\VsDevCmd.bat" -arch=x64 -host_arch=x64\nif errorlevel 1 exit /b 1\n'+
                 'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(source)+'" /Fe:"'+str(exe)+'" shell32.lib ole32.lib uuid.lib user32.lib gdi32.lib comctl32.lib comdlg32.lib /link /SUBSYSTEM:WINDOWS\nif errorlevel 1 exit /b 1\n'+
-                'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(legacy)+'" /Fe:"'+str(root/'legacy.exe')+'" shell32.lib ole32.lib uuid.lib user32.lib /link /SUBSYSTEM:WINDOWS\nif errorlevel 1 exit /b 1\n'+
+                'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(legacy)+'" /Fe:"'+str(root/'legacy.exe')+'" shell32.lib ole32.lib uuid.lib user32.lib gdi32.lib /link /SUBSYSTEM:WINDOWS\nif errorlevel 1 exit /b 1\n'+
                 'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(fixture)+'" /Fe:"'+str(root/'fixture.exe')+'" /link /SUBSYSTEM:WINDOWS\nexit /b %ERRORLEVEL%\n',encoding='utf-8')
             result=subprocess.run(['cmd.exe','/c',str(batch)],cwd=root,capture_output=True,text=True,errors='replace',timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -150,6 +150,12 @@ class WindowsSetupTests(unittest.TestCase):
             with zipfile.ZipFile(archive,'w') as z:z.writestr('../escape',b'x')
             with self.assertRaises(ValueError):unzip(archive,root/'out')
             self.assertFalse((root/'escape').exists())
+    def test_7z_windows_separators_still_enforce_archive_boundaries(self):
+        self.assertEqual(safe_7z_member(r'mingw64\bin\gcc.exe').as_posix(),'mingw64/bin/gcc.exe')
+        for name in (r'..\escape',r'mingw64\..\escape',r'mingw64\sub/..\escape',
+                     r'\rooted',r'\\server\share',r'C:\escape',r'mingw64\NUL.txt',
+                     r'mingw64\name. ',r'mingw64\name:stream'):
+            with self.subTest(name=name),self.assertRaises(ValueError):safe_7z_member(name)
     def test_https_options_cannot_disable_tls_or_run_commands(self):
         for args in (['-k','https://example.test','-o','x'],['http://example.test','-o','x'],['--proto','=all','https://example.test','-o','x']):
             with self.assertRaises(ValueError):windows_curl.options(args)

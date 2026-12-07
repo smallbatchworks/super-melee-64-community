@@ -5,7 +5,34 @@
 #include <melee/it/kinds/itlinkhookshot.h>
 #include <melee/it/kinds/itsamusgrapple.h>
 #include <melee/ft/kinds/ftLink/ftlinkspecialn.h>
-static struct {Item* item;HSD_GObj* object;unsigned id;} smb_items[128];
+#include <melee/ft/kinds/ftKirby/forward.h>
+#include <melee/ft/kinds/ftKoopa/forward.h>
+#include <melee/ft/kinds/ftYoshi/forward.h>
+static struct {Item* item;HSD_GObj* object;unsigned id,terrain;} smb_items[128];
+static struct {float position[3];unsigned kind;} smb_scenery_impacts[16];
+static unsigned smb_scenery_impact_count;
+
+void smb_native_item_scenery(Item* item,const Vec3* point,unsigned contact) {
+    if(item->kind!=It_Kind_Fox_Laser&&item->kind!=It_Kind_Falco_Laser&&
+       item->kind!=It_Kind_Samus_Charge&&item->kind!=253&&item->kind!=258)return;
+    if(item->xDC8_word.flags.x13)return;
+    for(unsigned i=0;i<128;i++)if(smb_items[i].item==item) {
+        if(contact&&!smb_items[i].terrain&&smb_scenery_impact_count<16) {
+            unsigned event=smb_scenery_impact_count++;
+            memcpy(smb_scenery_impacts[event].position,point,12);
+            smb_scenery_impacts[event].kind=item->kind;
+        }
+        smb_items[i].terrain=contact;
+        return;
+    }
+}
+
+int smb_embed_scenery_impact(float* point) {
+    if(!smb_scenery_impact_count)return 0;
+    unsigned i=--smb_scenery_impact_count;
+    memcpy(point,smb_scenery_impacts[i].position,12);
+    return smb_scenery_impacts[i].kind;
+}
 static unsigned smb_next_item=1,smb_attack[2]={1,1},smb_previous_hits[2],smb_previous_motion[2];
 extern void m3d_ItemInit_original(Item*,HSD_GObj*);
 extern void m3d_ItemForget_original(Item*);
@@ -67,6 +94,11 @@ static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
         unsigned move=fp->x2068_attackID;
         int down=move==FtMoveId_AttackLw3||move==FtMoveId_AttackLw4||move==FtMoveId_AttackAirLw;
         if(!n&&down&&fp->motion_id>=ftCo_MS_Attack11&&fp->motion_id<=ftCo_MS_AttackAirLw)out->abilities|=SMB_DOWN_ATTACK;
+        int motion=fp->motion_id;
+        if(!n&&((fp->kind==Ft_Kind_Kirby&&(motion==ftKb_MS_SpecialLw||motion==ftKb_MS_SpecialAirLw))||
+           (fp->kind==Ft_Kind_Koopa&&(motion==ftKp_MS_SpecialAirLw||motion==ftKp_MS_SpecialLwLanding))||
+           (fp->kind==Ft_Kind_Yoshi&&(motion==ftYs_MS_SpecialAirLw||motion==ftYs_MS_SpecialLwLanding))))
+            out->abilities|=SMB_HEAVY_BOX_IMPACT;
         smb_previous_hits[n]=hits;smb_previous_motion[n]=fp->motion_id;
         for(unsigned i=0;i<4;i++) {
             HitCapsule* hit=&fp->x914[i];unsigned flags=(hit->element==HitElement_Catch?16:0)|(down?32:0);
@@ -161,6 +193,7 @@ int smb_embed_impact(unsigned source,unsigned index,const float* position) {
 /* Once SM64 takes ownership of a carried object, close a tether and retain
  * the fighter's native holding pose. Simulation resets normally on return. */
 #include <melee/ft/fighter.h>
+#include <melee/ft/ftanim.h>
 #include <melee/it/kinds/itlinkhookshot.h>
 #include <melee/it/kinds/itsamusgrapple.h>
 int smb_embed_hold(void) {
@@ -170,6 +203,6 @@ int smb_embed_hold(void) {
      * callbacks together. Deleting only the item leaves a dangling tether. */
     if(fp->kind==Ft_Kind_Link||fp->kind==Ft_Kind_CLink)it_802A7AAC(object);
     else if(fp->kind==Ft_Kind_Samus)it_802BAC3C(object);
-    Fighter_ChangeMotionState(object,ftCo_MS_CatchWait,Ft_MF_None,0,1,0,NULL);
-    fprintf(stderr,"SMB HOLD POSE native_catch_wait=1\n");return 0;
+    Fighter_ChangeMotionState(object,fp->kind==Ft_Kind_Yoshi?ftCo_MS_Wait:ftCo_MS_CatchWait,Ft_MF_None,0,1,0,NULL);
+    fprintf(stderr,"SMB HOLD POSE native_catch_wait=%d hand_item=%d\n",fp->kind!=Ft_Kind_Yoshi,fp->kind==Ft_Kind_Yoshi);return 0;
 }

@@ -18,17 +18,43 @@ typedef struct {uint32_t source,kind,flags,index;float start[3],end[3],radius,da
  * reserves with encounter authority. Version 10 introduced independent partners,
  * article presentation, authored combat, model selection and sound data. Network packets serialize bounded
  * chunks of these fields. */
+/* Only actual locomotion/crouching may receive host-supplied slide travel. */
+static inline int smb_slide_locomotion(unsigned motion) {
+    return (motion>=14&&motion<24)||(motion>=39&&motion<=43);
+}
 #define SMB_SWIM_UP 0x10000u
 #define SMB_SWIM_DOWN 0x20000u
 #define SMB_PAD_BUTTONS 0xffffu
 #define SMB_DOWN_ATTACK 1u
 #define SMB_WALL_KICK 2u
+#define SMB_INHALE_ACTIVE 16u
+#define SMB_INHALE_RELEASE 32u
+#define SMB_INHALE_CAUGHT 64u
+#define SMB_INHALE_SWALLOWED 128u
+#define SMB_INHALE_OCCUPIED 256u
+#define SMB_HEAVY_BOX_IMPACT 512u
+#define SMB_ENV_INHALE_SMALL 0x4000u
+#define SMB_ENV_INHALE_KOOPA 0x8000u
+#define SMB_ENV_INHALE_MASK (SMB_ENV_INHALE_SMALL|SMB_ENV_INHALE_KOOPA)
+#define SMB_ENV_INHALE_SPIT_ONLY SMB_ENV_INHALE_MASK
+#define SMB_ENV_POLE_EXIT 0x08000000u
+#define SMB_ENV_POLE_ATTACK 0x04000000u
+#define SMB_ENV_POLE_DROP 0x02000000u
+#define SMB_ENV_HARD_LANDING 0x01000000u
+#define SMB_ENV_DIALOG_SUPPORT 0x00800000u
+#define SMB_ENV_WING_EXIT 0x00400000u
+#define SMB_ENV_BOUNCE 0x20000000u
+#define SMB_ENV_RESUME_FACING 0x10000000u /* platform_yaw holds one-shot world yaw on flag-4 resume. */
+#define SMB_ENV_NO_LEDGE 0x40000000u
 #define SMB_ENV_WATER 512u
 #define SMB_ENV_SHELL 1024u
 #define SMB_ENV_WING 2048u
 #define SMB_ENV_METAL 4096u
 #define SMB_ENV_CAP_MANAGED 8192u
 #define SMB_ENV_HOSTED (SMB_ENV_SHELL|SMB_ENV_WING)
+/* Existing triangle flag: solid/standable, but never a native cliff target. */
+#define SMB_SURFACE_NO_LEDGE 4u
+#define SMB_SURFACE_VANISH 16u
 typedef struct {
     uint32_t magic, sequence, buttons, flags;
     float stick_x, stick_y, camera_yaw, x, y, z, platform_yaw;
@@ -84,8 +110,25 @@ typedef struct {
 typedef struct {
     float vertices[9],normal[3];uint32_t type,flags;
 } SmbSurface;
+#define SMB_RENDER_PLATFORM_ROOT (1u<<4)
 typedef struct {
     uint32_t width,height;
     float view[12],projection[16],position[3],yaw;uint32_t flags;
 } SmbRender;
+/* Optional mapped-frame API; the caller releases it after uploading pixels.
+ * Existing render requests and the float API retain their original layout. */
+typedef struct {
+    uint32_t size,magic,width,height,color_pitch,plane_pitch;
+    const void* color;
+    const float* depth;
+    const unsigned char* transmission;
+} SmbMappedFrame;
+/* Optional region API. Coordinates are pixels in the full native render target. */
+typedef struct {uint32_t x,y,width,height,atlas_x,atlas_y,uniform,padding;} SmbTransferTile;
+typedef struct {
+    uint32_t size,magic,width,height,color_pitch,plane_pitch;
+    const void* color;const float* depth;const unsigned char* transmission;
+    uint32_t surface_width,surface_height,x,y;
+    uint32_t tile_size,tile_count,tiles_per_row;const SmbTransferTile* tiles;
+} SmbRegionFrame;
 #endif

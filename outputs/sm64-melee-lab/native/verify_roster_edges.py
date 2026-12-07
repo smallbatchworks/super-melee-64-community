@@ -7,8 +7,8 @@ ROOT=HERE.parents[2]
 def main():
     run=ROOT/'work/roster-edge-suites'/str(time.time_ns());run.mkdir(parents=True)
     profile=ROOT/'work/unlocked-profile'
-    cases=[('unlocked-profile','mario','basic',180,['--save-profile',str(profile),'--all-stars']),
-        ('unlocked-reload','mario','basic',180,['--save-profile',str(profile),'--all-stars']),
+    cases=[('unlocked-profile','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
+        ('unlocked-reload','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
         ('mario-original-speed','mario','basic',180,['--speed','1']),
         ('zelda-to-sheik','zelda','transform',180,[]),('sheik-to-zelda','sheik','transform',180,[]),
         ('climbers-castle-entry','iceclimbers','doors',180,[]),

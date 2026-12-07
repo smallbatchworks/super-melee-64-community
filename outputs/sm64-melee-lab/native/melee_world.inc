@@ -1,14 +1,62 @@
 /* Included inside the isolated Delfino adapter: live SM64 geometry. */
 #include "bridge_protocol.h"
+#include <melee/ft/ft_0892.h>
+#include <melee/ft/ftcommon.h>
 #include <time.h>
 static unsigned host_revision;
+unsigned smb_native_world_revision(void) { return host_revision; }
 static unsigned long long host_geometry_hash;
+static float smb_refraction_projection[3][4];
+void smb_native_refraction_set(const float* p) {
+    for(int k=0;k<4;k++){
+        smb_refraction_projection[0][k]=.5f*(p[k]+p[12+k]);
+        smb_refraction_projection[1][k]=.5f*(-p[4+k]+p[12+k]);
+        smb_refraction_projection[2][k]=p[12+k];
+    }
+}
+int smb_native_refraction_matrix(float out[3][4]) {
+    if(!host_world)return 0;memcpy(out,smb_refraction_projection,sizeof smb_refraction_projection);return 1;
+}
 #include "melee_terrain.inc"
+void smb_native_vanish_scope(void* owner) {
+    smb_vanish_current=0;if(!host_world)return;
+    for(unsigned seat=0;seat<19;seat++)for(unsigned sub=0;sub<2;sub++){
+        HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);
+        if(object&&object->user_data==owner){smb_vanish_current=((Fighter*)owner)->x2226_b4!=0;return;}
+    }
+}
 #include "melee_damage_events.inc"
 /* Fighter attributes retain the disc's scalar byte order. Read these in the
  * GCC-compiled adapter rather than the Clang coroutine boundary. */
 float smb_native_weight(Fighter* fp) {return fp->co_attrs.weight;}
 void smb_native_attributes(Fighter* fp) {
+    static struct {HSD_GObj* object;unsigned spawn;} tails_tuned[19][2];
+    if(fp->kind==39&&fp->player_idx<19&&!(getenv("SMB_SMOKE")&&getenv("SMB_TAIL_SPEED_BASELINE"))){
+        __typeof__(tails_tuned[0][0])* state=&tails_tuned[fp->player_idx][fp->is_sub_fighter?1:0];
+        if(state->object!=fp->gobj||state->spawn!=fp->x8_spawnNum){
+            state->object=fp->gobj;state->spawn=fp->x8_spawnNum;
+            fp->co_attrs.walk_max_vel*=1.1f;
+            fp->co_attrs.slow_walk_max*=1.1f;fp->co_attrs.mid_walk_point*=1.1f;fp->co_attrs.fast_walk_min*=1.1f;
+            fp->co_attrs.walk_accel_mul*=1.1f;fp->co_attrs.walk_accel_base*=1.1f;
+            fp->co_attrs.dash_initial_velocity*=1.1f;fp->co_attrs.dash_max_velocity*=1.1f;
+            fp->co_attrs.dash_accel_mul*=1.1f;fp->co_attrs.dash_accel_base*=1.1f;
+            fp->co_attrs.jump_h_initial_velocity*=1.1f;fp->co_attrs.jump_h_max_velocity*=1.1f;
+            fp->co_attrs.air_drift_stick_mul*=1.1f;fp->co_attrs.aerial_drift_base*=1.1f;fp->co_attrs.air_drift_max*=1.1f;
+        }
+    }
+    /* Adventure Luigi: a small ground-speed lead over Mario, while retaining
+     * Luigi's authored jump, air drift, gravity, traction, weight and attacks. */
+    static struct {HSD_GObj* object;unsigned spawn;} tuned[19][2];
+    unsigned seat=fp->player_idx,sub=fp->is_sub_fighter?1:0;
+    if(fp->kind==Ft_Kind_Luigi&&seat<19&&!(getenv("SMB_SMOKE")&&getenv("SMB_LUIGI_BASELINE"))&&
+       (tuned[seat][sub].object!=fp->gobj||tuned[seat][sub].spawn!=fp->x8_spawnNum)) {
+        tuned[seat][sub].object=fp->gobj;tuned[seat][sub].spawn=fp->x8_spawnNum;
+        fp->co_attrs.walk_max_vel=1.155f;
+        fp->co_attrs.slow_walk_max*=1.05f;fp->co_attrs.mid_walk_point*=1.05f;fp->co_attrs.fast_walk_min*=1.05f;
+        fp->co_attrs.walk_accel_mul*=1.05f;fp->co_attrs.walk_accel_base*=1.05f;
+        fp->co_attrs.dash_initial_velocity=1.5f;fp->co_attrs.dash_max_velocity=1.575f;
+        fp->co_attrs.dash_accel_mul*=1.1753731f;fp->co_attrs.dash_accel_base*=1.1753731f;
+    }
     fprintf(stderr,"SMB ATTR kind=%d walk=%.6f dash_initial=%.6f run=%.6f jump_squat=%.6f jump_h=%.6f jump_v=%.6f hop_v=%.6f air_h=%.6f gravity=%.6f terminal=%.6f jumps=%d weight=%.3f walljump=%u\n",fp->kind,fp->co_attrs.walk_max_vel,fp->co_attrs.dash_initial_velocity,fp->co_attrs.dash_max_velocity,fp->co_attrs.jump_startup_time,fp->co_attrs.jump_h_max_velocity,fp->co_attrs.jump_v_initial_velocity,fp->co_attrs.hop_v_initial_velocity,fp->co_attrs.air_drift_max,fp->co_attrs.gravity,fp->co_attrs.terminal_velocity,fp->co_attrs.max_jumps,fp->co_attrs.weight,fp->can_walljump);
 }
 /* Some SM64 tread triangles overlap at their endpoints. Native 2D line
@@ -31,6 +79,51 @@ int smb_native_step_down(Fighter* fp) {
     fp->coll_data.env_flags=(fp->coll_data.env_flags&~(Collide_Edge|Collide_LeftEdge|Collide_RightEdge))|Collide_FloorMask;
     static unsigned logged;if(logged++<20)fprintf(stderr,"SMB STAIR STEP DOWN drop=%.3f line=%d\n",drop,line);
     return 1;
+}
+/* A replacement actor starts with a fresh ECB and no valid ground line.
+ * Bind it to a nearby real floor for the grounded character-menu handoff. */
+void smb_native_switch_support(Fighter* fp) {
+    if(!host_world||!m3d_LocalBegin(fp)){
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SWITCH SUPPORT no_active_slice\n");
+        return;
+    }
+    CollData* coll=&fp->coll_data;
+    /* The first ECB still describes the fighter's staging pose. Its
+     * bottom is stale until the ground pose is evaluated at this root. */
+    float x=fp->cur_pos.x;
+    float y=fp->cur_pos.y;
+    Vec3 hit={x,y-2.5f,0},normal;
+    int line=-1;
+    CollVtx* vertices=mpGetGroundCollVtx();
+    for(int i=0;i<live_count;i++) {
+        int index=live_lines[i];
+        MapLine* floor=&map_lines[index];
+        if(floor->hi_flags!=1||tris[triangle_for_line[index]].n.y<DL_WALKABLE)continue;
+        Vec2 a=vertices[floor->v0_idx].pos,b=vertices[floor->v1_idx].pos;
+        if(x<a.x||x>b.x||b.x-a.x<.001f)continue;
+        float height=a.y+(b.y-a.y)*(x-a.x)/(b.x-a.x);
+        if(height>y+.5f||height<hit.y)continue;
+        hit.y=height;line=index;
+    }
+    if(line>=0) {
+        u32 flags=mpLineGetFlags(line);
+        mpLineGetNormal(line,&normal);
+        fp->cur_pos.y=hit.y+.0001f;
+        coll->ecb.bottom=coll->prev_ecb.bottom=(Vec2){0};
+        fp->self_vel.y=0;
+        coll->cur_pos=coll->prev_pos=coll->last_pos=fp->cur_pos;
+        coll->floor=(SurfaceData){line,flags,normal};
+        coll->contact=hit;
+        coll->env_flags=Collide_FloorMask;
+        ftCommon_8007D7FC(fp);
+        ft_8008A2BC(fp->gobj);
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SWITCH SUPPORT floor=%d y=%.4f\n",line,hit.y);
+    } else if(getenv("SMB_SMOKE")) {
+        fprintf(stderr,"SMB SWITCH SUPPORT no_nearby_floor position=%.3f,%.3f lines=%d\n",x,y,live_count);
+    }
+    m3d_LocalEnd(fp,true);
+    fp->prev_pos=fp->cur_pos;
+    HSD_JObjSetTranslate(fp->gobj->hsd_obj,&fp->cur_pos);
 }
 static void host_bounds(void) {
     map_min=(Vec3){1e20f,1e20f,1e20f};map_max=(Vec3){-1e20f,-1e20f,-1e20f};
@@ -105,6 +198,11 @@ int smb_native_world(const SmbSurface* surfaces,unsigned count,unsigned revision
         for(unsigned i=0;i<DL_SLICE_CACHE;i++){free(slice_cache[i].segments);free(slice_cache[i].next_line);memset(&slice_cache[i],0,sizeof slice_cache[i]);}
     }
     memcpy(tris,surfaces,count*sizeof(*tris));host_bounds();active=true;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_FLOOR_COVERAGE_CHECK")){
+        unsigned checked=0;for(unsigned i=0;i<count;i++)if(!(surfaces[i].flags&3)&&surfaces[i].normal[1]>.05f){checked++;if(memcmp(tris[i].p,surfaces[i].vertices,9*sizeof(float))){fprintf(stderr,"SMB HOST FAIL altered host floor polygon id=%u\n",i);abort();}}
+        static unsigned logged;if(logged++<3)fprintf(stderr,"SMB FLOOR COVERAGE original_polygons=%u exact=1\n",checked);
+    }
+
     if(rebuild) {
         /* Native scoped slices supply the islands; discard the original
          * static island lists and reuse the fixed native collision arrays. */
@@ -123,6 +221,27 @@ int smb_native_world(const SmbSurface* surfaces,unsigned count,unsigned revision
 #include "melee_victory.inc"
 #include "melee_player_select.inc"
 #include "melee_powerups.inc"
+/* Read-only collision probes in an explicitly isolated smoke process. */
+int smb_embed_vanish_probe(void) {
+    if(!host_world||!getenv("SMB_SMOKE"))return -1;
+    HSD_GObj* object=Player_GetEntity(0);if(!object)return -1;Fighter* fp=object->user_data;
+    int saved=fp->x2226_b4;
+    for(unsigned i=0;i<triangle_count;i++){
+        DlTriangle* t=&tris[i];if(!(t->flags&SMB_SURFACE_VANISH)||fabsf(t->n.y)>.01f)continue;
+        Vec3 center={(t->p[0].x+t->p[1].x+t->p[2].x)/3,(t->p[0].y+t->p[1].y+t->p[2].y)/3,(t->p[0].z+t->p[1].z+t->p[2].z)/3};
+        int result[3]={0};
+        for(int test=0;test<3;test++){
+            fp->x2226_b4=test==1;
+            Vec3 from={center.x+t->n.x*2,center.y,center.z+t->n.z*2},to={center.x-t->n.x*2,center.y,center.z-t->n.z*2},hit;int line;u32 flags;
+            if(!m3d_MapBegin(fp,&center,t->n.x,t->n.z)){fp->x2226_b4=saved;return -2;}
+            m3d_MapToLocal(&from);m3d_MapToLocal(&to);
+            result[test]=mpCheckAll(&hit,&line,&flags,NULL,-1,-1,from.x,from.y,to.x,to.y);
+            m3d_MapEnd(fp);
+        }
+        if(result[0]&&!result[1]&&result[2]){fp->x2226_b4=saved;fprintf(stderr,"SMB VANISH WALL native_slice=1 blocked=1 cloaked_clear=1 restored_blocked=1 triangle=%u\n",i);return 1;}
+    }
+    fp->x2226_b4=saved;return 0;
+}
 
 #include "melee_remote.inc"
 #include "melee_network_grab.inc"

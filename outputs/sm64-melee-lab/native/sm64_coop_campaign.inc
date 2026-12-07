@@ -229,6 +229,10 @@ static void smb_coop_campaign_mode(unsigned mode) {
 }
 static void smb_coop_campaign_present(const SmbCampaign* state,int effects) {
     smb_coop_campaign_mode(state->mode);
+    unsigned received_level=state->count&&state->cpu_level[0]>=1&&state->cpu_level[0]<=9?state->cpu_level[0]:smb_cpu_level(3);
+    smb_cpu_settings_apply((int)state->count,(int)received_level,0);
+    static unsigned next_cpu_trace;int trace_cpu=getenv("SMB_CPU_TRACE")&&frames>=next_cpu_trace;
+    if(trace_cpu)next_cpu_trace=frames+30;
     for(unsigned i=0;i<3;i++) {
         if(effects&&state->ko_serial[i]!=npc_ko_serial[i]&&(state->defeated_mask&(1u<<i))&&embedded_npc_ko)
             embedded_npc_ko(i+1,state->ko_position[i],(state->ko_star_mask>>i)&1);
@@ -239,6 +243,7 @@ static void smb_coop_campaign_present(const SmbCampaign* state,int effects) {
                 embedded_npc_configure(i+1,state->cpu_level[i],state->count>1&&state->mode!=1?.7f:1.f);
         }
         npc_ready[i]=(state->active_mask>>i)&1;
+        if(trace_cpu){SmbNpc cpu={0};int result=embedded_npc(i+1,NULL,&cpu);fprintf(stderr,"SMB COOP CPU LIVE slot=%u result=%d level=%u count=%u authority=0\n",i+1,result,cpu.level,state->count);}
     }
     encounter_count=state->count;encounter_defeated=state->defeated_mask;
     encounter_wave=state->wave;encounter_waves=state->waves;
@@ -329,9 +334,11 @@ static void smb_coop_campaign_promote_stage(const SmbCampaign* progress) {
 static int smb_coop_campaign_spawn_valid(const uint32_t request[3]) {
     if(!request)return 0;
     if(request[0]==UINT32_MAX)return !request[1]&&!request[2];
+    if(request[0]==UINT32_MAX-1)return request[1]<=3&&request[2]>=1&&request[2]<=9;
     return request[0]<=63&&request[1]<=31&&request[2]>=1&&request[2]<=9;
 }
 static int smb_coop_campaign_spawn_dispatch(unsigned sender,const uint32_t request[3]) {
+    if(request[0]==UINT32_MAX-1)return smb_host_cpu_settings((int)request[1],(int)request[2]);
     if(request[0]==UINT32_MAX)return smb_host_spawn_round_at(&gMarioStates[sender]);
     return smb_host_spawn_enemy(request[0],request[1],request[2]);
 }
@@ -365,6 +372,10 @@ static void smb_coop_campaign_update(void) {
             for(unsigned i=1;i<=3;i++)embedded_campaign_remote(i,NULL);
             encounter_count=0;memset(npc_ready,0,sizeof npc_ready);
         }
+        /* A return to a cached area must not restore the CPU count/level that
+         * preceded an explicit castle-menu change. A new epoch reconciles it. */
+        if(authoritative&&getenv("SMB_CPU_RUNTIME_CONFIGURED")&&gCurrCourseNum!=COURSE_CAKE_END)
+            smb_host_cpu_settings(smb_cpu_value("SMB_CPU_LIMIT",0,0,3),smb_cpu_value("SMB_CPU_LEVEL",3,1,9));
         fprintf(stderr,"SMB COOP CAMPAIGN ROLE owner=%u local=%u authority=%d level=%d area=%d act=%d\n",
             owner,gNetworkPlayerLocal?gNetworkPlayerLocal->globalIndex:~0u,authoritative,gCurrLevelNum,gCurrAreaIndex,gCurrActStarNum);
     }
@@ -411,6 +422,11 @@ static int smb_coop_campaign_request_round(void) {
     unsigned owner=smb_coop_campaign_owner_for(gCurrLevelNum,gCurrAreaIndex,gCurrActStarNum);
     for(unsigned i=0;i<16;i++)if(gNetworkPlayers[i].connected&&gNetworkPlayers[i].globalIndex==owner&&!smb_coop_campaign_same_scene(&gNetworkPlayers[i]))return -2;
     return smb_coop_campaign_request_spawn(UINT32_MAX,0,0);
+}
+static int smb_coop_campaign_request_cpu(unsigned count,unsigned level) {
+    unsigned owner=smb_coop_campaign_owner_for(gCurrLevelNum,gCurrAreaIndex,gCurrActStarNum);
+    for(unsigned i=0;i<16;i++)if(gNetworkPlayers[i].connected&&gNetworkPlayers[i].globalIndex==owner&&!smb_coop_campaign_same_scene(&gNetworkPlayers[i]))return -2;
+    return smb_coop_campaign_request_spawn(UINT32_MAX-1,count,level);
 }
 int smb_coop_campaign_take_spawn(uint32_t out[3]) {
     if(!coop_campaign_spawn_pending)return 0;

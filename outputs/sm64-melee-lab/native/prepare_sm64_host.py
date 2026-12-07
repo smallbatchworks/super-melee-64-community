@@ -7,12 +7,44 @@ from build_host import copy_build_source
 HERE=Path(__file__).resolve().parent
 ROOT=project_root(__file__)
 SOURCE=Path(os.environ.get('SMB_HOST_SOURCE_DIR',str(ROOT/'work/sm64ex-source')))
-for name in ('sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
+def controller_hotplug_cleanup(source):
+    before='''        SDL_HapticClose(sdl_haptic);
+        SDL_GameControllerClose(sdl_cntrl);
+        sdl_cntrl = NULL;
+        sdl_haptic = NULL;'''
+    after='''        if(sdl_haptic)SDL_HapticClose(sdl_haptic);
+        SDL_GameControllerClose(sdl_cntrl);
+        sdl_cntrl = NULL;
+        sdl_haptic = NULL;
+        /* A removed controller must not leave held buttons in the bind state. */
+        memset(joy_buttons,0,sizeof joy_buttons);last_joybutton=VK_INVALID;'''
+    if after not in source:
+        if source.count(before)!=1:raise ValueError('Classic controller disconnect boundary')
+        source=source.replace(before,after)
+    if '#include "../sm64_platform.h"' not in source:source='#include "../sm64_platform.h"\n'+source
+    source=source.replace('    SDL_GameControllerUpdate();','    smb_controller_prepare();SDL_GameControllerUpdate();') if 'smb_controller_prepare();SDL_GameControllerUpdate();' not in source else source
+    before_detach='    if (sdl_cntrl != NULL && !SDL_GameControllerGetAttached(sdl_cntrl)) {'
+    if before_detach in source:
+        source=source.replace(before_detach,'    int preferred=smb_controller_choose(0);\n    int switch_preferred=sdl_cntrl&&preferred>=0&&smb_controller_preferred(preferred)&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_cntrl))!=SDL_JoystickGetDeviceInstanceID(preferred);\n    if (sdl_cntrl != NULL && (!SDL_GameControllerGetAttached(sdl_cntrl)||switch_preferred)) {')
+    old='for (int i = 0; i < SDL_NumJoysticks(); i++) {'
+    if old in source:source=source.replace(old,'for (int i = smb_controller_choose(0); i >= 0; i = -1) {')
+    # Native camera input is sampled after the current shoulder modifier.
+    source=source.replace('    smb_host_controller_look(rightx/32768.f,-righty/32768.f);\n','')
+    state='    smb_host_controller_state(native_buttons,ltrig/32768.f,rtrig/32768.f,1);'
+    source=source.replace(state,state+'\n    smb_host_controller_look(rightx/32768.f,-righty/32768.f);')
+    block='    if (rightx < -0x4000) pad->button |= L_CBUTTONS;\n    if (rightx > 0x4000) pad->button |= R_CBUTTONS;\n    if (righty < -0x4000) pad->button |= U_CBUTTONS;\n    if (righty > 0x4000) pad->button |= D_CBUTTONS;'
+    if '/* Native right stick is C attacks; camera uses LB. */' not in source:
+        source=source.replace(block,'    if(!getenv("SM64_MELEE_LIBRARY")) { /* Native right stick is C attacks; camera uses LB. */\n'+block+'\n    }')
+    return source
+
+for name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
     copy_build_source(HERE/name,SOURCE/'src/pc'/name)
 
 def edit(path,before,after):
     p=SOURCE/path;s=p.read_text()
     if after in s:return
+    # The optional hidden smoke window rewrites this flag inside the same line.
+    if 'SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE' in before and 'SDL_WINDOW_ALLOW_HIGHDPI' in s:return
     if s.count(before)!=1:raise ValueError('Unexpected source boundary: '+str(path))
     p.write_text(s.replace(before,after))
 
@@ -20,8 +52,19 @@ edit(Path('src/game/mario.c'),'s32 execute_mario_action(UNUSED struct Object *o)
      'int smb_host_frame(struct MarioState* m);\ns32 execute_mario_action(UNUSED struct Object *o) {')
 edit(Path('src/game/mario.c'),'        mario_process_interactions(gMarioState);',
      '        if (smb_host_frame(gMarioState)) inLoop = FALSE;\n        mario_process_interactions(gMarioState);')
-edit(Path('src/game/rendering_graph_node.c'),'static void geo_process_object(struct Object *node) {',
-     'Gfx* smb_host_display_list(void);\nstatic void geo_process_object(struct Object *node) {')
+rendering_path=SOURCE/'src/game/rendering_graph_node.c'
+rendering=rendering_path.read_text()
+if 'static Gfx* smb_held_transform(' in rendering:
+    if 'void smb_host_held_offset(s16*);' not in rendering:
+        rendering=rendering.replace('void geo_process_held_object(struct GraphNodeHeldObject*);','void geo_process_held_object(struct GraphNodeHeldObject*);\nvoid smb_host_held_offset(s16*);')
+    if 'smb_host_held_offset(held.translation);' not in rendering:
+        rendering=rendering.replace('geo_process_held_object(&held);','smb_host_held_offset(held.translation);geo_process_held_object(&held);')
+    # Older repeated prepares could add a redundant declaration here.
+    rendering=rendering.replace('Gfx* smb_host_display_list(void);\nstatic void geo_process_object','static void geo_process_object')
+rendering_path.write_text(rendering)
+if 'Gfx* smb_host_display_list(void);' not in rendering:
+    edit(Path('src/game/rendering_graph_node.c'),'static void geo_process_object(struct Object *node) {',
+         'Gfx* smb_host_display_list(void);\nstatic void geo_process_object(struct Object *node) {')
 edit(Path('src/game/rendering_graph_node.c'),'#include "rendering_graph_node.h"',
      '#include "rendering_graph_node.h"\n#include "object_list_processor.h"')
 edit(Path('src/game/rendering_graph_node.c'),'            if (node->header.gfx.sharedChild != NULL) {',
@@ -223,7 +266,7 @@ edit(Path('src/audio/external.c'),'void play_sound(s32 soundBits, f32 *pos) {',
 # Replacing Mario's mesh bypasses his hand node. Render held SM64 objects
 # through the real held-object path, including HOLP updates used when throwing.
 edit(Path('src/game/rendering_graph_node.c'),'Gfx* smb_host_display_list(void);',
-     'Gfx* smb_host_display_list(void);\nvoid geo_process_held_object(struct GraphNodeHeldObject*);\nstatic Gfx* smb_held_transform(s32 context,struct GraphNode* node,void* matrix) {\n    if(context==GEO_CONTEXT_HELD_OBJ)get_pos_from_transform_mtx(gMarioState->marioBodyState->heldObjLastPosition,matrix,*gCurGraphNodeCamera->matrixPtr);\n    return NULL;\n}')
+     'Gfx* smb_host_display_list(void);\nvoid geo_process_held_object(struct GraphNodeHeldObject*);\nvoid smb_host_held_offset(s16*);\nstatic Gfx* smb_held_transform(s32 context,struct GraphNode* node,void* matrix) {\n    if(context==GEO_CONTEXT_HELD_OBJ)get_pos_from_transform_mtx(gMarioState->marioBodyState->heldObjLastPosition,matrix,*gCurGraphNodeCamera->matrixPtr);\n    return NULL;\n}')
 edit(Path('src/game/rendering_graph_node.c'),'#include "object_list_processor.h"', '#include "object_list_processor.h"\n#include "level_update.h"')
 
 # Normalize the full replacement block, so evolving held-object support cannot
@@ -242,14 +285,15 @@ s=s[:a]+"""            if (fighterMesh != NULL) {
                     struct GraphNodeHeldObject held={0};held.objNode=gMarioState->heldObj;
                     held.fnNode.func=smb_held_transform;
                     held.translation[1]=240;held.translation[2]=gMarioState->marioBodyState->grabPos==GRAB_POS_BOWSER?1260:300;
-                    geo_process_held_object(&held);
+                    smb_host_held_offset(held.translation);geo_process_held_object(&held);
                 }
                 gCurGraphNodeObject=oldOwner;gCurAnimEnabled=oldAnim;
             }
 """+s[b:]
 p.write_text(s)
-edit(Path('src/game/hud.c'),'    print_text(GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(22), HUD_TOP_Y, ",");',
-     '    if(smb_host_damage_percent()<0)print_text(GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(22), HUD_TOP_Y, ",");')
+if '    print_text(GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(22), HUD_TOP_Y, ",");' in (SOURCE/'src/game/hud.c').read_text():
+    edit(Path('src/game/hud.c'),'    print_text(GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(22), HUD_TOP_Y, ",");',
+         '    if(smb_host_damage_percent()<0)print_text(GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(22), HUD_TOP_Y, ",");')
 edit(Path('src/game/hud.c'),'void render_hud_mario_lives(void) {','int smb_host_damage_percent(void);\nvoid render_hud_mario_lives(void) {')
 
 # Record the actual SM64 throw after its state and release position are set.
@@ -475,3 +519,78 @@ p=SOURCE/'src/game/interaction.c';s=p.read_text()
 if 'int smb_host_shell_mount(void);' not in s:s='int smb_host_shell_mount(void);\n'+s
 s=s.replace('|| m->action == ACT_HOLD_WALKING) {', '|| m->action == ACT_HOLD_WALKING || smb_host_shell_mount()) {')
 p.write_text(s)
+
+# Preserve late controller discovery and clear state across reconnection.
+p=SOURCE/"src/pc/controller/controller_sdl2.c"
+p.write_text(controller_hotplug_cleanup(p.read_text()))
+
+from prepare_coop_host import camera_feedback_source
+p=SOURCE/"src/game/camera.c"
+p.write_text(camera_feedback_source(p.read_text()))
+
+from prepare_coop_host import menu_audio_source
+p=SOURCE/"src/pc/audio/audio_sdl2.c"
+p.write_text(menu_audio_source(p.read_text()))
+
+# Native stock icon replaces only the SM64 head, in both host implementations.
+from prepare_coop_host import lives_icon_source
+p=SOURCE/"src/game/hud.c";p.write_text(lives_icon_source(p.read_text()))
+from prepare_coop_host import player_damage_visibility_source
+p=SOURCE/"src/game/mario.c";p.write_text(player_damage_visibility_source(p.read_text()))
+p=SOURCE/"src/pc/gfx/gfx_pc.c";s=p.read_text()
+if 'case 0xC3:' not in s:
+    s=s.replace('void smb_host_render_native(', 'void smb_host_render_hud_at(unsigned,unsigned);\nvoid smb_host_render_native(',1)
+    s=s.replace('            case 0xC1:', '            case 0xC3:\n                gfx_flush();smb_host_render_hud_at(gfx_current_dimensions.width,gfx_current_dimensions.height);break;\n            case 0xC1:')
+p.write_text(s)
+
+p=SOURCE/"src/pc/gfx/gfx_sdl2.c";s=p.read_text()
+s=s.replace('SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE','SDL_WINDOW_OPENGL | ((getenv("SMB_SMOKE")&&getenv("SMB_TEST_HIDDEN"))?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN) | SDL_WINDOW_RESIZABLE')
+s=s.replace('SDL_RaiseWindow(wnd);','if(!getenv("SMB_TEST_HIDDEN"))SDL_RaiseWindow(wnd);').replace('SDL_SetWindowInputFocus(wnd);','if(!getenv("SMB_TEST_HIDDEN"))SDL_SetWindowInputFocus(wnd);')
+p.write_text(s)
+
+# Accessible Melee attacks retain each SM64 puzzle's original completion logic.
+for relative,signature,gate in (
+ ('src/game/object_helpers.c','s32 cur_obj_is_mario_ground_pounding_platform(void) {','    if(smb_host_pound_object(gCurrentObject))return TRUE;'),
+ ('src/game/behaviors/chain_chomp.inc.c','void bhv_wooden_post_update(void) {','    smb_host_wooden_feedback(o);'),
+):
+ p=SOURCE/relative;t=p.read_text()
+ if gate not in t:
+  if t.count(signature)!=1:raise ValueError('Classic pound boundary '+relative)
+  t='struct Object;\nint smb_host_pound_object(struct Object*);\nvoid smb_host_wooden_feedback(struct Object*);\n'+t.replace(signature,signature+'\n'+gate);p.write_text(t)
+p=SOURCE/'src/game/behaviors/thi_top.inc.c';t=p.read_text()
+if 'smb_host_pound_object' not in t:
+ before='gMarioStates->action == ACT_GROUND_POUND_LAND'
+ if before not in t:raise ValueError('Classic THI pound boundary')
+ t='struct Object;\nint smb_host_pound_object(struct Object*);\n'+t.replace(before,'(gMarioStates->action == ACT_GROUND_POUND_LAND||smb_host_pound_object(o))');p.write_text(t)
+
+# Castle music audio-only: do not advance gameplay while this room is open.
+p=SOURCE/'src/pc/pc_main.c';t=p.read_text()
+if 'void smb_host_menu_music_tick(void)' not in t:
+ begin=t.index('    int samples_left = audio_api->buffered();')
+ end=t.index('    gfx_end_frame();',begin)
+ audio=t[begin:end]
+ t=t[:begin]+'    smb_host_menu_music_tick();\n\n'+t[end:]
+ at=t.index('void produce_one_frame(void) {')
+ t=t[:at]+'void smb_host_menu_music_tick(void) {\n'+audio+'}\n\n'+t[at:]
+ p.write_text(t)
+
+# Live castle overlay shares the original frame presentation and world/audio loop.
+p=SOURCE/'src/pc/gfx/gfx_sdl2.c';t=p.read_text()
+if 'void smb_host_castle_draw(void);' not in t:t='void smb_host_castle_draw(void);\n'+t
+if '    smb_host_castle_draw();' not in t:t=t.replace('    SDL_GL_SwapWindow(wnd);','    smb_host_castle_draw();\n    SDL_GL_SwapWindow(wnd);')
+p.write_text(t)
+
+# The running world must not consume the active castle menu's input events.
+p=SOURCE/'src/pc/gfx/gfx_sdl2.c';t=p.read_text()
+if 'int smb_host_castle_event(' not in t:t='union SDL_Event;\nint smb_host_castle_event(const union SDL_Event*);\n'+t
+if 'if(smb_host_castle_event(&event))continue;' not in t:t=t.replace('    while (SDL_PollEvent(&event)) {','    while (SDL_PollEvent(&event)) {\n        if(smb_host_castle_event(&event))continue;')
+p.write_text(t)
+
+# Preserve authored fighter presentation even when SM64 freezes Mario itself.
+p=SOURCE/'src/game/object_list_processor.c';t=p.read_text()
+if '    smb_host_frozen_presentation();' not in t:
+ if '    gPrevFrameObjectCount = gObjectCounter;' not in t:raise ValueError('Frozen presentation boundary')
+ t='void smb_host_frozen_presentation(void);\n'+t.replace('    gPrevFrameObjectCount = gObjectCounter;','    smb_host_frozen_presentation();\n    gPrevFrameObjectCount = gObjectCounter;');p.write_text(t)
+
+from prepare_world_repairs import world_repair_sources
+for name,text in world_repair_sources(lambda name:(SOURCE/name).read_text()).items():(SOURCE/name).write_text(text)

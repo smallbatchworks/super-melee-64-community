@@ -32,6 +32,38 @@
 #include <melee/mp/mpcoll.h>
 #include <melee/ef/eflib.h>
 #include <math.h>
+#include "melee_inhale.inc"
+
+/* The DLL is loaded early to reserve guest memory, before the picker changes
+ * launch settings. Its static CRT must then refresh its own environment. */
+int smb_embed_sync_environment(void) {
+#ifdef _WIN32
+    LPCH block=GetEnvironmentStringsA();if(!block)return -1;
+    static const char* prefixes[]={"SMB_","SM64_MELEE_","MELEE_","MELEE3D_"};
+    char** previous=_environ;size_t count=0;
+    for(char** row=previous;row&&*row;row++)count++;
+    char** names=calloc(count,sizeof(char*));if(count&&!names){FreeEnvironmentStringsA(block);return -1;}
+    size_t used=0;int result=0;
+    for(char** row=previous;row&&*row;row++) {
+        int relevant=0;for(unsigned i=0;i<4;i++)if(!strncmp(*row,prefixes[i],strlen(prefixes[i])))relevant=1;
+        const char* equals=strchr(*row,'=');if(!relevant||!equals)continue;
+        size_t length=equals-*row;names[used]=malloc(length+1);
+        if(!names[used]){result=-1;break;}
+        memcpy(names[used],*row,length);names[used++][length]=0;
+    }
+    /* Remove stale picker flags too; copying only present values leaves old
+     * stage/save choices active after the host has explicitly unset them. */
+    for(size_t i=0;i<used;i++){if(_putenv_s(names[i],""))result=-1;free(names[i]);}free(names);
+    for(char* row=block;*row;row+=strlen(row)+1) {
+        int relevant=0;for(unsigned i=0;i<4;i++)if(!strncmp(row,prefixes[i],strlen(prefixes[i])))relevant=1;
+        char* equals=strchr(row,'=');if(!relevant||!equals)continue;
+        *equals=0;if(_putenv_s(row,equals+1))result=-1;*equals='=';
+    }
+    FreeEnvironmentStringsA(block);return result;
+#else
+    return 0;
+#endif
+}
 
 #ifdef _WIN32
 static void *host_context,*melee_context;
@@ -42,15 +74,36 @@ static ucontext_t host_context,melee_context;
 #endif
 static SmbInput input;
 static SmbOutput output;
+extern int smb_native_crush_pose(void);
 static int initialized, ready, failed;
+static int audio_live;
+int smb_embed_audio_live(void){return __atomic_load_n(&audio_live,__ATOMIC_ACQUIRE);}
+extern void smb_audio_discard_boot_voices(void);
+extern void smb_native_stomp_start(HSD_GObj*,const float*);
+extern void smb_native_pole_exit(HSD_GObj*,const SmbInput*);
 static unsigned ticks, previous_buttons,cannon_grace,cannon_held;
+static unsigned hard_landing_ticks;
+extern int smb_native_hard_landing(Fighter*);
 static HSD_PadStatus command_pad;
 static unsigned switch_character,switch_costume;static int switch_pending;
 extern unsigned smb_embed_costumes(unsigned);
 extern int smb_native_replace_player(unsigned,unsigned);
+extern void smb_native_switch_support(Fighter*);
 int smb_embed_switch(unsigned character,unsigned costume) {
     if(!ready||!smb_embed_costumes(character)||costume>=smb_embed_costumes(character))return -1;
     switch_character=character;switch_costume=costume;switch_pending=1;return 0;
+}
+/* Query standing collision width once per spawn, before slide poses alter it. */
+int smb_embed_slide_profile(float* weight,float* width) {
+    HSD_GObj* g=Player_GetEntity(0);if(!g||!weight||!width)return -1;
+    Fighter* fp=g->user_data;
+    static HSD_GObj* cached;static unsigned spawn;static int kind=-1;static float span;
+    if(cached!=g||spawn!=fp->x8_spawnNum||kind!=fp->kind){
+        span=fabsf(fp->coll_data.ecb.right.x-fp->coll_data.ecb.left.x);
+        if(!isfinite(span)||span<2||span>100)span=12;
+        cached=g;spawn=fp->x8_spawnNum;kind=fp->kind;
+    }
+    *weight=fp->co_attrs.weight;*width=span;return 0;
 }
 static OSTime virtual_time;
 static const char* disc_path;
@@ -87,6 +140,7 @@ extern int smb_native_remote_controlled(Fighter*);
 extern void smb_native_powerups(void);
 extern void smb_native_cap_render(HSD_GObj*,int);
 extern int smb_native_cap_translucent(HSD_GObj*);
+extern void smb_native_refraction_set(const float*);
 extern int smb_native_wall_flight(Fighter*);
 extern void smb_native_encounter_test(void);
 extern void smb_native_ko_audio_tick(void);
@@ -103,12 +157,24 @@ extern void m3d_lab_tick_original(void);
 extern void m3d_lab_pad_original(void);
 
 int smb_embed_active(void) { return ready; }
+#ifdef _WIN32
+/* The Windows Adventure host owns controller polling and supplies the
+ * native pad each tick. Its second SDL instance needs no gamepad worker. */
+extern void __real_pc_input_poll_init(void);
+void __wrap_pc_input_poll_init(void) {
+    if(!getenv("SM64_MELEE_LIBRARY"))__real_pc_input_poll_init();
+}
+#endif
+
 int smb_embed_hud_all(void) { return getenv("SM64_MELEE_LIBRARY")!=NULL; }
 OSTime OSGetTime(void) { return ready ? virtual_time : smb_real_OSGetTime(); }
 void smb_embed_alarm_progress(void) { virtual_time+=OSMillisecondsToTicks(1); }
 void m3d_lab_tick(void) { m3d_lab_tick_original();ticks++; }
 
 #include "melee_items.inc"
+#include <melee/ft/kinds/ftMario/forward.h>
+#include <melee/ft/kinds/ftGameWatch/forward.h>
+#include <melee/lb/lb_00B0.h>
 
 static void bones(HSD_JObj* joint,SmbOutput* out,uintptr_t root_id,int hidden) {
     for(;joint;joint=joint->next) {
@@ -128,6 +194,8 @@ static void bones(HSD_JObj* joint,SmbOutput* out,uintptr_t root_id,int hidden) {
     }
 }
 
+#include "melee_pose_interp.inc"
+#include "melee_effect_interp.inc"
 /* Runs after GObj physics, animation, and collision have all completed. */
 void smb_embed_after_tick(void) {
     if(ticks<180)return;
@@ -147,6 +215,7 @@ void smb_embed_after_tick(void) {
         smb_native_trails();
         smb_native_encounter_test();
         smb_native_grab_after_tick();
+        if(hard_landing_ticks){if(smb_native_hard_landing(fp))hard_landing_ticks=0;else if(!--hard_landing_ticks)fprintf(stderr,"SMB HOST FAIL hard landing missing floor\n");}
         if(!smb_native_remote_controlled(fp)&&!smb_native_grab_borrowed(0,0))smb_native_constrain(fp,&tick_origin);
         HSD_GObj* partner=smb_partner();
         if(partner&&partner==tick_partner&&!smb_native_remote_controlled(partner->user_data)&&!smb_native_grab_borrowed(0,1))smb_native_constrain(partner->user_data,&partner_origin);
@@ -170,6 +239,7 @@ void smb_embed_after_tick(void) {
         out.vx=fp->cur_pos.x-tick_origin.x;out.vy=fp->cur_pos.y-tick_origin.y;out.vz=fp->cur_pos.z-tick_origin.z;
         if(getenv("SMB_SCENARIO")&&!strcmp(getenv("SMB_SCENARIO"),"slope"))fprintf(stderr,"SMB NATIVE FOOT seq=%u root=%.4f bottom=%.4f foot=%.4f\n",input.sequence,fp->cur_pos.y,fp->coll_data.ecb.bottom.y,fp->cur_pos.y+fp->coll_data.ecb.bottom.y);
         if(smb_native_wall_flight(fp))out.abilities|=SMB_WALL_KICK;
+        out.abilities|=smb_native_inhale_events(object);
         if(fp->fall_fast)out.abilities|=4;
         out.shielding=ftLib_IsShielding(object)||fp->motion_id==ftCo_MS_GuardReflect;
         float lx=1,lz=0;m3d_GetLane(fp,&lx,&lz);
@@ -182,6 +252,7 @@ void smb_embed_after_tick(void) {
         smb_collect_items(&out,fp);
         smb_native_remote_test(&out);
         HSD_JObj* root=object->hsd_obj;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_ROOT_DIAGNOSTIC"))fprintf(stderr,"SMB ROOT DIAG tick=%u motion=%d physical=%.5f translate=%.5f matrix=%.5f\n",ticks,fp->motion_id,fp->cur_pos.y,root->translate.y,root->mtx[1][3]);
         /* Part masks are normally applied immediately before native drawing,
          * after this simulation callback. Apply that same normal render group
          * before taking the snapshot, so unused weapons/alternate hands stay
@@ -191,9 +262,12 @@ void smb_embed_after_tick(void) {
         smb_native_remote_model(fp,&out.model);
         bones(root,&out,root->id,0);
         *destination=out;
+        smb_pose_capture();
+        smb_effect_capture();
     }
     if(swapcontext(&melee_context,&host_context))abort();
     if(input.magic!=SMB_MAGIC)abort();
+    int replaced=switch_pending;
     if(switch_pending) {
         /* Locals across swapcontext refer to the previous fighter. Reacquire
          * them before processing this tick or any native callbacks. */
@@ -243,12 +317,17 @@ void smb_embed_after_tick(void) {
         fp->self_vel=(Vec3){0};fp->gr_vel=0;
         HSD_JObjSetTranslate(object->hsd_obj,&fp->cur_pos);
         if(input.flags&4) {
+            /* A host-owned entry/interaction has just returned control.
+             * Do not interpolate through its reset-to-Fall collision probe. */
+            for(unsigned sub=0;sub<2;sub++)smb_pose_history[sub].valid=0;
             fp->facing_dir=1;fp->x2064_ledgeCooldown=0;fp->x213C=-1;
             fp->x8c_kb_vel=(Vec3){0};fp->xF0_ground_kb_vel=0;
             mpColl_80043680(&fp->coll_data,&fp->cur_pos);
             fp->coll_data.floor.index=-1;fp->coll_data.env_flags=0;
             ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);fp->self_vel.y=-.1f;
-            m3d_SetLane(fp,-sinf(input.camera_yaw),-cosf(input.camera_yaw));
+            if(input.flags&SMB_ENV_RESUME_FACING)m3d_SetLane(fp,sinf(input.platform_yaw),cosf(input.platform_yaw));
+            else m3d_SetLane(fp,-sinf(input.camera_yaw),-cosf(input.camera_yaw));
+            if(replaced||(input.flags&SMB_ENV_DIALOG_SUPPORT))smb_native_switch_support(fp);
             if(input.flags&8)fp->self_vel.x=2.5f;
         }
     } else if(input.flags&2) {
@@ -266,6 +345,9 @@ void smb_embed_after_tick(void) {
     if(partner&&(input.flags&3)) {
         Vec3 delta={fp->cur_pos.x-old_position.x,fp->cur_pos.y-old_position.y,fp->cur_pos.z-old_position.z};
         smb_translate(partner,delta,(input.flags&1)!=0);
+        if((input.flags&(4|SMB_ENV_RESUME_FACING))==(4|SMB_ENV_RESUME_FACING)){
+            Fighter* p=partner->user_data;p->facing_dir=1;m3d_SetLane(p,sinf(input.platform_yaw),cosf(input.platform_yaw));
+        }
         if(input.flags&16){float lx,lz;if(m3d_GetLane(partner->user_data,&lx,&lz)){float c=cosf(input.platform_yaw),s=sinf(input.platform_yaw);m3d_SetLane(partner->user_data,lx*c+lz*s,-lx*s+lz*c);}}
     }
     if(input.flags&64) {
@@ -276,9 +358,31 @@ void smb_embed_after_tick(void) {
         smb_native_begin_launch(object,input.slope_velocity,(input.flags&256)!=0);
         if(partner)smb_native_begin_launch(partner,input.slope_velocity,(input.flags&256)!=0);
     }
+    if(input.flags&SMB_ENV_POLE_EXIT) {
+        smb_native_pole_exit(object,&input);
+        if(partner)smb_native_pole_exit(partner,&input);
+    }
+    if(input.flags&SMB_ENV_BOUNCE) {
+        smb_native_stomp_start(object,input.slope_velocity);
+        /* Nana bounces only after her own collision, not her partner's. */
+    }
     smb_native_environment(&input,fp);
+    smb_native_inhale_start(object,input.flags);
+    if(input.flags&SMB_ENV_WING_EXIT) {
+        /* A cap timeout returns to ordinary Melee falling with the last
+         * SM64 flight velocity instead of restarting from rest. */
+        for(unsigned sub=0;sub<2;sub++) {
+            HSD_GObj* actor=sub?partner:object;
+            if(!actor)continue;
+            Fighter* rider=actor->user_data;
+            float x=sinf(input.platform_yaw),z=cosf(input.platform_yaw);
+            rider->self_vel=(Vec3){input.slope_velocity[0]*x+input.slope_velocity[2]*z,input.slope_velocity[1],0};
+            rider->x8c_kb_vel=(Vec3){0};
+        }
+    }
     tick_partner=partner;if(partner)partner_origin=((Fighter*)partner->user_data)->cur_pos;
     smb_native_grab_before_tick();
+    if(input.flags&SMB_ENV_HARD_LANDING){hard_landing_ticks=12;for(unsigned sub=0;sub<2;sub++)smb_pose_history[sub].valid=0;}
     tick_origin=fp->cur_pos;
     for(unsigned seat=0;seat<3;seat++)for(unsigned sub=0;sub<2;sub++) {
         HSD_GObj* npc=Player_GetEntityAtIndex(seat+1,sub);tick_npc[seat][sub]=npc;
@@ -327,6 +431,10 @@ int smb_embed_init(uint32_t abi,const char* disc,void* stack,size_t size) {
 }
 int smb_embed_step(const SmbInput* command,SmbOutput* result) {
     if(!ready||failed||!command||!result||command->magic!=SMB_MAGIC)return -1;
+    if(!smb_embed_audio_live()) {
+        smb_audio_discard_boot_voices();
+        __atomic_store_n(&audio_live,1,__ATOMIC_RELEASE);
+    }
     input=*command;
     if(swapcontext(&host_context,&melee_context)||failed)return -2;
     *result=output;
@@ -337,6 +445,7 @@ int smb_embed_step(const SmbInput* command,SmbOutput* result) {
  * platform shutdown's existing once flag and does no second destruction. */
 extern void pc_shutdown_once(void);
 void smb_embed_shutdown(void) {
+    __atomic_store_n(&audio_live,0,__ATOMIC_RELEASE);
     smb_embed_audio_enabled(0);
     if(initialized)pc_shutdown_once();
 }
@@ -415,9 +524,31 @@ static void smb_render_hud(const SmbRender* request) {
     }
     smb_draw_lives_icon((float)request->width/request->height);HSD_GObj_804D7814=previous;
 }
+static void smb_render_world_article(HSD_GObj* object,int pass,int native_pass) {
+    int flat=0;
+    if(object->p_link==9) {
+        Item* item=object->user_data;
+        if(smb_native_victory_item_hidden(item->owner))return;
+        /* Retail draws Game & Watch articles in the same separate
+         * outline/material camera pass as the flat fighter. */
+        flat=item->xDCF_flag.x0.b3;
+    }
+    HSD_GObj_804D7814=object;
+    if(flat)Camera_80031074(1);
+    object->render_cb(object,pass);
+    if(object->p_link==9&&pass==1&&!smb_native_effect_depth&&getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE")) {
+        Item* item=object->user_data;
+        HSD_JObj* root=object->hsd_obj;
+        fprintf(stderr,"SMB ARTICLE DRAW tick=%u kind=%d age=%.2f vis=%u flat=%d pos=%.3f,%.3f,%.3f root=%x scale=%.3f\n",
+                ticks,item->kind,item->xD44_lifeTimer,item->xDAA.xDAA_flag.x0.b7,flat,item->pos.x,item->pos.y,item->pos.z,
+                root?root->flags:0,root?root->scale.x:0.f);
+    }
+    if(flat)Camera_80031074(native_pass);
+}
 int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned char* transmission) {
     if(!ready||!request||!color||!depth)return -1;
     smb_native_powerups();
+    extern void smb_gpu_target_bank(unsigned);smb_gpu_target_bank((request->flags&2)?1:0);
     if(smb_gpu_begin(request->width,request->height))return -2;
     smb_native_rendering=1;
     if(request->flags&2) {
@@ -436,7 +567,7 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     HSD_StartRender(HSD_RP_SCREEN);HSD_CObjSetCurrent(camera);
     GXSetViewport(0,0,640,480,0,1);GXSetScissor(0,0,640,480);
     Mtx44 projection;memcpy(projection,request->projection,sizeof projection);
-    GXSetProjection(projection,GX_PERSPECTIVE);
+    GXSetProjection(projection,GX_PERSPECTIVE);smb_native_refraction_set(request->projection);
     HSD_StateInvalidate(-1);HSD_StateInitTev();
     GXSetPixelFmt(GX_PF_RGBA6_Z24,GX_ZC_LINEAR);
     GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
@@ -458,6 +589,19 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     HSD_GObj* fighter=smb_native_celebrant(0);
     HSD_GObj* partner=fighter?smb_native_celebrant(1):smb_partner();
     if(!fighter)fighter=Player_GetEntity(0);
+    struct {Fighter* fp;HSD_JObj* root;Vec3 position,translation,scale;} render_roots[2]={0};
+    for(unsigned i=0;i<2;i++){
+        HSD_GObj* object=i?partner:fighter;if(!object)continue;
+        Fighter* fp=object->user_data;HSD_JObj* root=object->hsd_obj;
+        render_roots[i].fp=fp;render_roots[i].root=root;render_roots[i].position=fp->cur_pos;render_roots[i].translation=root->translate;render_roots[i].scale=root->scale;
+        int crush=smb_native_crush_pose();
+        if(crush){
+            Vec3 scale=root->scale;
+            if(crush==22)scale.y*=.38f;
+            else {scale.x*=.56f;scale.z*=.56f;}
+            HSD_JObjSetScale(root,&scale);
+        }
+    }
     if(fighter) {
         Fighter* fp=fighter->user_data;
         Vec3 delta={request->position[0]-fp->cur_pos.x,request->position[1]-fp->cur_pos.y,request->position[2]-fp->cur_pos.z};
@@ -490,6 +634,17 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
             float side=fp->facing_dir*(lx*request->view[0]+lz*request->view[2]);
             float yaw=atan2f(-request->view[10],request->view[8])+(side<-.05f?3.14159265f:0);
             HSD_JObjSetRotationY(model,yaw);
+            if((fp->motion_id==ftGw_MS_SpecialN||fp->motion_id==ftGw_MS_SpecialAirN)&&fabsf(side)>.04f) {
+                HSD_JObj* thumb=fp->parts[ftParts_GetBoneIndex(fp,FtPart_LThumbNb)].joint;
+                if(thumb){
+                    Vec3 pan,offset={2.5f,6.5f,0};
+                    lb_8000B1CC(thumb,&offset,&pan);
+                    float projected=(pan.x-fp->cur_pos.x)*request->view[0]+(pan.z-fp->cur_pos.z)*request->view[2];
+                    if(projected*side<0){
+                        yaw+=3.14159265f;HSD_JObjSetRotationY(model,yaw);
+                    }
+                }
+            }
             static uint64_t logged;if(!(logged&(UINT64_C(1)<<seat))){logged|=UINT64_C(1)<<seat;fprintf(stderr,"SMB FLAT FIGHTER seat=%u original_yaw=%.4f render_yaw=%.4f view_right=%.4f,%.4f view_back=%.4f,%.4f\n",seat,flat_yaws[seat],yaw,request->view[0],request->view[2],request->view[8],request->view[10]);}
         }
     }
@@ -502,6 +657,18 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         ftParts_800750C8(fp,2,0);ftParts_800750C8(fp,4,0);
     }
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],1);
+    unsigned char vitamin_overlay[GM_MAX_PLAYERS*2]={0};
+    for(unsigned i=0;i<fighter_count;i++)if(fighters[i]) {
+        Fighter* fp=fighters[i]->user_data;
+        GXColor flash=fp->x610_color_rgba[1];
+        if(fp->kind==Ft_Kind_DrMario&&!fp->x2226_b4&&fp->x2223_b2&&
+           (fp->motion_id==ftMr_MS_SpecialN||fp->motion_id==ftMr_MS_SpecialAirN)&&
+           flash.r>=230&&flash.g>=230&&flash.b>=230) {
+            vitamin_overlay[i]=1;fp->x2223_b2=false;
+        }
+    }
+    if(request->flags&8)for(unsigned i=0;i<fighter_count;i++)
+        smb_pose_apply(fighters[i],request->yaw,i==0&&(request->flags&SMB_RENDER_PLATFORM_ROOT)?request->position:NULL);
     int native_pass=Camera_80031060();
     for(int i=0;i<fighter_count;i++)if(fighters[i]&&((Fighter*)fighters[i]->user_data)->x5AC.xC[4]) {
         Camera_80031074(1);HSD_GObj_804D7814=fighters[i];
@@ -519,6 +686,8 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     }
     smb_native_effect_depth=0;HSD_StateInvalidate(-1);GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],0);
+    for(unsigned i=0;i<fighter_count;i++)if(vitamin_overlay[i])
+        ((Fighter*)fighters[i]->user_data)->x2223_b2=true;
     extern void smb_native_model_probe(HSD_GObj*);
     if(getenv("SMB_MODEL_TRACE"))for(unsigned i=0;i<fighter_count;i++)smb_native_model_probe(fighters[i]);
     for(unsigned seat=0;seat<fighter_count;seat++)if(flat_models[seat])HSD_JObjSetRotationY(flat_models[seat],flat_yaws[seat]);
@@ -532,8 +701,10 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     for(HSD_GObj* object=HSD_GObjPLinkHead[9];object;object=object->next)if(object->render_cb)items_drawn++;
     if(items_drawn!=previous_items){previous_items=items_drawn;fprintf(stderr,"SMB ITEM RENDER count=%u\n",items_drawn);}
     const int links[]={6,7,8};
+    int interpolate_effects=(request->flags&8)&&!(request->flags&4);
+    if(interpolate_effects)smb_effect_apply(request->yaw);
     for(int pass=0;pass<3;pass++)for(unsigned i=0;i<3;i++)for(HSD_GObj* object=HSD_GObjGXLinkHead[links[i]];object;object=object->next_gx) {
-        if(!(request->flags&4)&&object->render_cb&&!(object->p_link==9&&smb_native_victory_item_hidden(((Item*)object->user_data)->owner))){HSD_GObj_804D7814=object;object->render_cb(object,pass);}
+        if(!(request->flags&4)&&object->render_cb)smb_render_world_article(object,pass,native_pass);
     }
     /* Transparent GX particles often disable depth writes. Retain their
      * colour pass, then record coverage depth without changing that colour.
@@ -542,8 +713,9 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     smb_native_effect_depth=1;
     HSD_StateInvalidate(-1);GXSetColorUpdate(GX_DISABLE);GXSetAlphaUpdate(GX_DISABLE);
     if(!getenv("SMB_EFFECT_DEPTH_OFF"))for(int pass=1;pass<3;pass++)for(unsigned i=0;i<3;i++)for(HSD_GObj* object=HSD_GObjGXLinkHead[links[i]];object;object=object->next_gx) {
-        if(!(request->flags&4)&&object->render_cb&&!(object->p_link==9&&smb_native_victory_item_hidden(((Item*)object->user_data)->owner))){HSD_GObj_804D7814=object;object->render_cb(object,pass);}
+        if(!(request->flags&4)&&object->render_cb)smb_render_world_article(object,pass,native_pass);
     }
+    if(interpolate_effects)smb_effect_finish();
     for(int pass=1;pass<3;pass++)for(int i=0;i<fighter_count;i++)if(fighters[i]) {
         Fighter* p=fighters[i]->user_data;
         if(p->x20A0_accessory){HSD_GObj_804D7814=fighters[i];HSD_JObjDispAll(p->x20A0_accessory,NULL,HSD_GObj_80390EB8(pass),0);}
@@ -554,6 +726,14 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     HSD_CObjEndCurrent();HSD_GObj_804D7814=previous;
     if(getenv("SMB_RENDER_DIAGNOSTIC"))smb_draw_composite_probe();
     int status=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;
+    smb_pose_finish();
+    /* A render request may interpolate a hosted shell/carry position. It
+     * must never rewind gameplay coordinates or accumulate a partner offset. */
+    for(unsigned i=0;i<2;i++)if(render_roots[i].fp){
+        render_roots[i].fp->cur_pos=render_roots[i].position;
+        HSD_JObjSetTranslate(render_roots[i].root,&render_roots[i].translation);HSD_JObjSetScale(render_roots[i].root,&render_roots[i].scale);
+    }
+    if(getenv("SMB_SMOKE")&&getenv("SMB_ROOT_TRACE"))fprintf(stderr,"SMB RENDER ROOT restored=1 flags=%u x=%.4f y=%.4f z=%.4f\n",request->flags,request->position[0],request->position[1],request->position[2]);
     static unsigned frames;
     if(getenv("SMB_RENDER_DIAGNOSTIC")&&frames==90)smb_check_composite_probe(request,color,transmission);
     if(getenv("SMB_EFFECT_PROBE")&&frames%15==0&&fighter) {
@@ -575,6 +755,43 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
 }
 
 extern int smb_native_world(const SmbSurface*,unsigned,unsigned);
+/* Optional lossless transfer API. RGB remains signed RGBA16F; destination
+ * transmittance carries coverage. The original float API stays unchanged. */
+extern void smb_gpu_half_output(int);
+extern int smb_gpu_mapped_frame(SmbMappedFrame*);
+extern void smb_gpu_release_mapped(void);
+int smb_embed_render_mapped(const SmbRender* request,SmbMappedFrame* frame) {
+    if(!frame||frame->size!=sizeof(*frame)||getenv("SMB_RENDER_DIAGNOSTIC")||getenv("SMB_EFFECT_PROBE"))return -1;
+    float unused_color=0,unused_depth=0;unsigned char unused_transmission=0;
+    smb_gpu_half_output(2);
+    int result=smb_embed_render(request,&unused_color,&unused_depth,&unused_transmission);
+    smb_gpu_half_output(0);
+    if(!result)result=smb_gpu_mapped_frame(frame);
+    if(result)smb_gpu_release_mapped();
+    return result;
+}
+int smb_embed_render_region(const SmbRender* request,SmbRegionFrame* frame) {
+#ifndef _WIN32
+    return -1;
+#else
+    if(!frame||frame->size!=sizeof(*frame)||!request||(request->flags&2)||request->width>8192||request->height>8192||request->width*request->height<1920u*1080u||getenv("SMB_GPU_FULL_FRAME")||getenv("SMB_RENDER_DIAGNOSTIC")||getenv("SMB_EFFECT_PROBE"))return -1;
+    extern int smb_gpu_region_frame(SmbRegionFrame*);
+    float unused_color=0,unused_depth=0;unsigned char unused_transmission=0;
+    smb_gpu_half_output(3);
+    int result=smb_embed_render(request,&unused_color,&unused_depth,&unused_transmission);
+    smb_gpu_half_output(0);
+    if(!result)result=smb_gpu_region_frame(frame);
+    if(result)smb_gpu_release_mapped();
+    return result;
+#endif
+}
+void smb_embed_release_mapped(void){smb_gpu_release_mapped();}
+int smb_embed_render_f16(const SmbRender* request,void* color,float* depth,unsigned char* transmission) {
+    smb_gpu_half_output(1);
+    int result=smb_embed_render(request,(float*)color,depth,transmission);
+    smb_gpu_half_output(0);
+    return result;
+}
 int smb_embed_world(const SmbSurface* surfaces,unsigned count,unsigned revision) {
     if(!ready)return -1;
     return smb_native_world(surfaces,count,revision);

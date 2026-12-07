@@ -16,6 +16,7 @@ static void smb_platform_tick(void) {
     object->collisionData=smb_platform_collision;object->oCollisionDistance=6000;object->oDrawingDistance=6000;object->oDistanceToMario=1000;
     object->oVelX=2;object->oVelZ=1;object->oAngleVelYaw=0x100;
     object->oPosX+=2;object->oPosZ+=1;object->oFaceAngleYaw+=0x100;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_PLATFORM_VERTICAL")){object->oVelY=3*sins(gGlobalTimer*0x200);object->oPosY+=object->oVelY;}
     load_object_collision_model();
 }
 static const BehaviorScript smb_platform_behavior[]={

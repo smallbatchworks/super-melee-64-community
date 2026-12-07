@@ -73,19 +73,20 @@ def preflight(target):
 
 def windows_environment():
     """Portable settings: tokens expand inside the native local launcher."""
-    env=dict(SM64_MELEE_LIBRARY='${ROOT}/work/SuperMelee64-Windows/melee_embedded.dll',
+    env=dict(SMB_RENDER_ENGINE='smooth',SMB_PRESENT_FPS='60',SMB_RENDER_HEIGHT='720',SMB_RENDER_MAX_HEIGHT='0',SMB_FULLSCREEN='0',
+        SM64_MELEE_LIBRARY='${ROOT}/work/SuperMelee64-Windows/melee_embedded.dll',
         SM64_MELEE_RESOURCES='${ROOT}/work/melee-embedded/resources',
         SM64_MELEE_PROFILE='${SUPPORT}/Native',SM64_MELEE_DISC='${ROOT}/work/game-inputs/Melee.iso',
         SMB_SM64_ROM='${ROOT}/work/sm64ex-source/baserom.us.z64',SMB_COOP_EXECUTABLE='${ROOT}/work/SuperMelee64-Windows/SuperMelee64Coop.exe',
         SMB_PROFILE_COOP='${SUPPORT}/Coop',SMB_PROFILE_UNLOCKED='${SUPPORT}/Unlocked',SMB_PROFILE_CONTINUE='${CONTINUE_PROFILE}',
         SMB_PROFILE_NEW='${NEW_PROFILE}',SMB_PROFILE_RECOMMENDED='${SUPPORT}/Recommended',
         SMB_PLAYTHROUGH_LATEST='${SUPPORT}/Playthroughs/latest.txt',
-        SMB_OPTIONS_PATH='${SUPPORT}/Gameplay.options',SMB_RECORD_DIR='${MOVIES}/Super Melee 64',
+        SMB_OPTIONS_PATH='${SUPPORT}/Gameplay.options',SMB_RECORD_DIR='${MOVIES}/Super Melee 64 Community',
         SMB_QUICK_START='1',SMB_CHARACTER_SELECT='1',SMB_SELECTION_ART='${ROOT}/work/melee-selection-course/selection.bin',
         SMB_LOGO='${ROOT}/outputs/sm64-melee-lab/branding/logo.rgba',SMB_CAMERA='sm64',SMB_CPU_COUNT='3',
         SMB_CPU_CHARACTERS='fox,marth,wolf',SMB_COURSE_ENEMIES='1',SMB_DIFFICULTY='default',SMB_ALL_STARS='1',SMB_SAVE_MODE='unlocked',
         MELEE_BOOT_SCENE='vs',MELEE_DEBUG_VS_STAGE='32',MELEE3D_NATIVE_LAB='4',MELEE3D_NATIVE_ROSTER='akaneia',
-        MELEE3D_NATIVE_LINEUP='6,2,9,34',MELEE3D_NATIVE_MOVE_SPEED='1.25',MELEE3D_NATIVE_GRAVITY='1',
+        MELEE3D_NATIVE_LINEUP='6,2,9,34',MELEE3D_NATIVE_MOVE_SPEED='1',MELEE3D_NATIVE_GRAVITY='1',
         MELEE3D_NATIVE_HUMAN='1',MELEE3D_NATIVE_CHARACTER='link',MELEE_FILES_DIR='${ROOT}/work/melee-embedded/assets',
         MELEE3D_AKANEIA_FILES='${ROOT}/work/melee-embedded/assets',MELEE3D_NATIVE_AKANEIA='1',MELEE3D_NATIVE_3D='1',
         MELEE3D_NATIVE_INPUTS='spatial',MELEE3D_NATIVE_CAMERA='combat',MELEE3D_NATIVE_CAMERA_TURN='snap',
@@ -101,8 +102,21 @@ def create_windows_launcher():
     target=ROOT/'Super Melee 64.exe'
     from build_host import windows_resource
     run(['x86_64-w64-mingw32-g++','-std=c++17','-O2','-municode','-mwindows','-static',
-         Path(__file__).parent/'WindowsLauncher.cpp',windows_resource(),'-o',target,'-lshell32','-lole32','-luuid'])
+         Path(__file__).parent/'WindowsLauncher.cpp',windows_resource(),'-o',target,'-lshell32','-lole32','-luuid','-lgdi32'])
     env=windows_environment()
+    settings=ROOT/'SuperMelee64.ini'
+    if settings.is_file():
+        import configparser
+        previous=configparser.ConfigParser(interpolation=None);previous.optionxform=str
+        previous.read(settings,encoding='utf-16')
+        allowed={'SMB_RENDER_ENGINE':{'smooth','classic'},'SMB_PRESENT_FPS':{'30','60','120'},
+                 'SMB_RENDER_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},
+                 'SMB_RENDER_MAX_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},'SMB_FULLSCREEN':{'0','1'}}
+        for name,values in allowed.items():
+            value=previous.get('Environment',name,fallback=None)
+            if value in values:env[name]=value
+        controller_guid=previous.get('Environment','SMB_CONTROLLER_GUID',fallback='')
+        if len(controller_guid)==32 and all(c in '0123456789abcdefABCDEF' for c in controller_guid):env['SMB_CONTROLLER_GUID']=controller_guid
     (ROOT/'SuperMelee64.ini').write_text('[Environment]\n'+''.join(k+'='+v+'\n' for k,v in env.items()),encoding='utf-16')
     return target
 

@@ -238,6 +238,10 @@ int smb_embed_remote_sounds(unsigned peer,const SmbSound* events,unsigned count)
     extern void smb_audio_orig_##name(Fighter*,int,u8,u8); \
     void name(Fighter* fp,int sound,u8 volume,u8 pan) { \
         if(smb_audio_proxy(fp)&&(unsigned)sound!=SMB_SOUND_STOP&&(unsigned)sound!=SMB_SOUND_NONE)return; \
+        if(fp&&fp->kind==Ft_Kind_Pichu&&type==SMB_SOUND_ONESHOT&&fp->motion_id>=ftCo_MS_Dash&&fp->motion_id<=ftCo_MS_RunBrake) { \
+            if(getenv("SMB_SMOKE")&&getenv("SMB_PICHU_TRACE"))fprintf(stderr,"SMB PICHU RUN motion=%d sound=%d authored=%u mixed=%u\n",fp->motion_id,sound,volume,volume*3/5); \
+            volume=volume*3/5; \
+        } \
         smb_audio_fighter(fp,type,sound,volume,pan);smb_audio_depth++; \
         smb_audio_orig_##name(fp,sound,volume,pan);smb_audio_depth--; \
     }
@@ -275,6 +279,13 @@ void ft_80088C5C(Fighter_GObj* object) {
     extern void smb_audio_orig_##name(Item*,enum_t,u8,u8); \
     void name(Item* item,enum_t sound,u8 volume,u8 pan) { \
         if(smb_audio_proxy(smb_audio_item_owner(item))&&(unsigned)sound!=SMB_SOUND_STOP&&(unsigned)sound!=SMB_SOUND_NONE)return; \
+        /* A Jolt can retrigger its terrain callback repeatedly at the same
+         * seam. Keep its existing voice until the article actually stops. */ \
+        if(type==SMB_SOUND_ITEM_LOOP1&&item&&(sound==0x382B6||sound==0x3A9CF)) { \
+            int running=item->sfx_unk1!=SFX_NONE; \
+            if(getenv("SMB_SMOKE")&&getenv("SMB_PICHU_TRACE"))fprintf(stderr,"SMB THUNDER JOLT sound=%x source=%u restart_blocked=%d\n",sound,(unsigned)item->x1C,running); \
+            if(running)return; \
+        } \
         smb_audio_item(item,type,sound,volume,pan);smb_audio_depth++; \
         smb_audio_orig_##name(item,sound,volume,pan);smb_audio_depth--; \
     }

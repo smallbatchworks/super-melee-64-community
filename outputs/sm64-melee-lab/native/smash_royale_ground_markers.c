@@ -283,6 +283,8 @@ static void ground_markers(void)
 {
     HSD_GObj* gobj;
     int i;
+    static unsigned frames;
+    int trace=getenv("SMB_GPU_TIMING")&&++frames%120==0;
     for (i=0;i < GM_MAX_PLAYERS;i++) marker_alpha[i]=0;
     GXSetNumTexGens(0);
     GXSetNumTevStages(1);
@@ -295,7 +297,7 @@ static void ground_markers(void)
     for (gobj=HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER];gobj;gobj=gobj->next) {
         Fighter* fp=gobj->user_data;
         Vec3 center, query=fp->cur_pos;
-        float height, radius=3.0f;
+        float height, radius;
         int alpha;
         Vec3 rim[24];
         bool supported[24];
@@ -304,9 +306,15 @@ static void ground_markers(void)
         if (!m3d_GroundBelow(&query,&center)) continue;
         height=fp->cur_pos.y-center.y;
         if (height<0) height=0;
-        if (height>150) height=150;
-        alpha=130-(int)(height*98/150);
+        /* Match the host's 100-unit diameter / 0xB4 player shadow. Native
+         * coordinates are one tenth of host units; stock height fading caps
+         * at 600 host units, with half diameter and solidity 120. The rule is
+         * shared by every CPU/remote fighter, independent of character kind. */
+        if (height>60) height=60;
+        radius=5.0f*(1.0f-0.5f*height/60.0f);
+        alpha=(int)(180.0f-height);
         marker_alpha[fp->player_idx]=alpha;
+        if(trace&&fp->player_idx)fprintf(stderr,"SMB OPPONENT SHADOW slot=%u kind=%u height=%.3f radius=%.3f alpha=%d\n",fp->player_idx,fp->kind,height,radius,alpha);
         for (i=0;i<24;i++) {
             float a=i*6.2831853f/24;
             Vec3 p=fp->cur_pos;
@@ -318,11 +326,17 @@ static void ground_markers(void)
             Vec3 u,v;
             if(!supported[i] || !supported[(i+1)%24])continue;
             u=rim[i];v=rim[(i+1)%24];
-            GXBegin(GX_TRIANGLES,GX_VTXFMT0,3);
-            GXPosition3f32(center.x,center.y+0.04f,center.z);
-            GXColor4u8(0,0,0,alpha);
-            GXPosition3f32(u.x,u.y+0.04f,u.z); GXColor4u8(0,0,0,0);
-            GXPosition3f32(v.x,v.y+0.04f,v.z); GXColor4u8(0,0,0,0);
+            /* A soft outer rim with a full-density core. Fading from a single
+             * central vertex made almost the entire old blob too faint. */
+            Vec3 inner_u={center.x+.78f*(u.x-center.x),center.y+.78f*(u.y-center.y),center.z+.78f*(u.z-center.z)};
+            Vec3 inner_v={center.x+.78f*(v.x-center.x),center.y+.78f*(v.y-center.y),center.z+.78f*(v.z-center.z)};
+            Vec3 points[9]={center,inner_u,inner_v,inner_u,u,v,inner_u,v,inner_v};
+            int density[9]={alpha,alpha,alpha,alpha,0,0,alpha,0,alpha};
+            GXBegin(GX_TRIANGLES,GX_VTXFMT0,9);
+            for(int vertex=0;vertex<9;vertex++) {
+                GXPosition3f32(points[vertex].x,points[vertex].y+0.04f,points[vertex].z);
+                GXColor4u8(0,0,0,density[vertex]);
+            }
             GXEnd();
         }
     }

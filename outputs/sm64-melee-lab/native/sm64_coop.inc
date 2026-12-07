@@ -20,7 +20,24 @@ void smb_coop_send(SmbRemote* state) {
     for(unsigned k=0;k<3;k++)state->position[k]=gMarioStates[0].pos[k]*.1f;
     memcpy(state->facing,snapshot.facing,sizeof state->facing);
     state->velocity[0]=snapshot.vx;state->velocity[1]=snapshot.vy;state->velocity[2]=snapshot.vz;
-    state->caps=((gMarioStates[0].flags&MARIO_METAL_CAP)?1:0)|((gMarioStates[0].flags&MARIO_VANISH_CAP)?2:0)|(gMarioStates[0].action==ACT_FLYING?4:0)|(snapshot.shielding?8:0);
+    unsigned carry_caps=0;
+    if(!active&&embedded_actor_state) {
+        /* Host-owned interactions animate the real native bones without a
+         * gameplay step. Export that current pose, not the last combat tick. */
+        SmbFighterState pose;
+        if(!embedded_actor_state(0,0,&pose)) {
+            state->kind=pose.kind;state->motion=pose.motion;state->frame=pose.frame;
+            state->grounded=pose.grounded;state->percent=pose.percent;state->model=pose.model;
+            carry_caps=pose.caps&240; /* carry context and first idle fidget */
+            memset(state->velocity,0,sizeof state->velocity);
+        }
+        if(state->partner_active&&!embedded_actor_state(0,1,&pose))state->partner=pose;
+        float yaw;smb_host_presentation_transform(state->position,&yaw);
+        state->facing[0]=sinf(yaw);state->facing[1]=0;state->facing[2]=cosf(yaw);
+        if(gMarioStates[0].action==ACT_SHOT_FROM_CANNON)for(unsigned k=0;k<3;k++)state->velocity[k]=gMarioStates[0].vel[k]*.05f;
+        if(state->partner_active)memcpy(state->partner.facing,state->facing,sizeof state->facing);
+    }
+    state->caps=((gMarioStates[0].flags&MARIO_METAL_CAP)?1:0)|((gMarioStates[0].flags&MARIO_VANISH_CAP)?2:0)|(gMarioStates[0].action==ACT_FLYING?4:0)|(active&&snapshot.shielding?8:0)|carry_caps;
     if(state->partner_active&&(state->caps&4))state->partner.caps|=4;
     if(gMarioStates[0].action==ACT_FLYING||(gMarioStates[0].action&ACT_FLAG_RIDING_SHELL)){state->facing[0]=sins(gMarioStates[0].faceAngle[1]);state->facing[1]=0;state->facing[2]=coss(gMarioStates[0].faceAngle[1]);}
 }

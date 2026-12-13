@@ -4,6 +4,7 @@ This unofficial community fork builds on [Memelees’ Super Melee 64 Beta 9](htt
 
 ## Character Select and Castle Fighter Room
 
+- **Zelda and Sheik** share one slot. Click the right stick or press Z before or after placing your token. The icon, portrait and five costume previews change together. Browse other fighters and return to find your chosen form and color still selected.
 - A random fighter greets you at startup. Continue stays selected when an adventure save is available.
 - Both menus put shortcuts beside their settings. Hold D-pad left or right on Character Select to scroll through starting locations, or use the mouse wheel over a setting.
 - Light LT and RT presses cycle modes once per squeeze. In the Castle Fighter Room they change CPU level.

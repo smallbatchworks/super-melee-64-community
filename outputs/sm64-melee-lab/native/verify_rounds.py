@@ -177,6 +177,18 @@ static struct Controller first={99,99},third={99,99},*gPlayer1Controller=&first,
 
 INPUT_TEST = r'''
 int main(void) {
+    /* Dropping, browsing away and returning must preserve the shared form
+     * without substituting Sheik for Link or mixing player costumes. */
+    int cell=19, outfit=3, saved=0;
+    smb_select_pick(&cell,19,&outfit,&saved);
+    assert(smb_select_row(cell,1)==32&&outfit==3);
+    smb_select_pick(&cell,20,&outfit,&saved);
+    assert(smb_select_row(cell,1)==20&&outfit==0);
+    outfit=2;
+    smb_select_pick(&cell,19,&outfit,&saved);
+    assert(smb_select_row(cell,1)==32&&smb_select_row(cell,0)==19&&outfit==3);
+    smb_select_pick(&cell,12,NULL,&saved);
+    assert(smb_select_row(cell,1)==12&&saved==3);
     /* The picker owns its SDL event loop. Its F8 keydown never reaches the
      * normal host callback; closing the picker must sample the physical key. */
     physical_keys[SDL_SCANCODE_F8]=1;host_keys[SDL_SCANCODE_F8]=0;
@@ -223,7 +235,9 @@ def main():
     close = bridge[bridge.index("void smb_host_change_menu_closed(void)"):bridge.index("int smb_host_change_character(")]
     cpu = (HERE / "sm64_cpu_settings.inc").read_text()
     cpu_rules = cpu[cpu.index("static int smb_cpu_value("):cpu.index("static unsigned smb_cpu_encounter_count(")]
-    input_source = INPUT_PREFIX + ready + key + close + INPUT_TEST
+    selector = (HERE / "sm64_character_select.inc").read_text(encoding="utf-8")
+    form = selector[selector.index("enum { SMB_ZELDA_CELL"):selector.index("static void smb_select_named(")]
+    input_source = INPUT_PREFIX + ready + key + close + form + INPUT_TEST
     with tempfile.TemporaryDirectory(prefix="sm64-round-test-") as folder:
         folder = Path(folder)
         test, binary = folder / "rounds.c", folder / "rounds"

@@ -111,9 +111,23 @@ static void smb_select_ui(GLuint ui,float x,float y,float w,float h,float sx,flo
     /* Half a physical texel inset keeps bilinear filtering inside this tile. */
     smb_select_sprite(ui,x,y,w,h,sx+.25f,sy+.25f,w-.5f,h-.5f,1024,2048);
 }
+/* The shared cell remembers its form independently for each token. Resolve
+ * that preference only on this cell, never on the next fighter hovered. */
+enum { SMB_ZELDA_CELL=19, SMB_SHEIK_ROW=32 };
+static int smb_select_row(int cell,int sheik) {
+    return cell==SMB_ZELDA_CELL&&sheik?SMB_SHEIK_ROW:cell;
+}
+static void smb_select_pick(int* pick,int cell,int* costume,int* form_costume) {
+    if(*pick==cell)return;
+    if(costume){
+        if(*pick==SMB_ZELDA_CELL)*form_costume=*costume;
+        *costume=cell==SMB_ZELDA_CELL?*form_costume:0;
+    }
+    *pick=cell;
+}
 static void smb_select_named(SmbSelectCell* cells,const char* name,int* pick,int* sheik) {
     if(!name)return;
-    if(!strcmp(name,"sheik")){*pick=19;*sheik=1;return;}
+    if(!strcmp(name,"sheik")){*pick=SMB_ZELDA_CELL;*sheik=1;return;}
     for(int i=0;i<32;i++)if(!strcmp(cells[i].name,name)){*pick=i;*sheik=0;return;}
 }
 int smb_host_change_menu_ready(void);
@@ -411,8 +425,11 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     if(route< -1||route>=27)route=-1;
     if(!runtime&&!save_mode&&route<0&&smb_select_can_continue())save_mode=1;
     if(runtime)smb_gl_menu_begin();
-    FILE* f=fopen(getenv("SMB_SELECTION_ART"),"rb");unsigned header[6];SmbSelectCell cells[32];
-    if(!f||fread(header,4,6,f)!=6||memcmp(header,"SSC5",4)||header[1]!=960||header[2]!=720||header[5]!=32||fread(cells,sizeof cells,1,f)!=1){fprintf(stderr,"SMB SELECT FAIL artwork\n");exit(2);}
+    FILE* f=fopen(getenv("SMB_SELECTION_ART"),"rb");unsigned header[6];SmbSelectCell cells[33];
+    if(!f||fread(header,4,6,f)!=6||memcmp(header,"SSC5",4)||header[1]!=960||header[2]!=720||header[5]!=32||fread(cells,sizeof *cells,32,f)!=32){fprintf(stderr,"SMB SELECT FAIL artwork\n");exit(2);}
+    cells[SMB_SHEIK_ROW]=cells[SMB_ZELDA_CELL];
+    cells[SMB_SHEIK_ROW].character=19;
+    strcpy(cells[SMB_SHEIK_ROW].name,"sheik");
     GLuint bg=smb_select_texture(960,720,f),atlas=smb_select_texture(512,4096,f),portraits=smb_select_texture(952,6204,f),ui=0;
     unsigned style[3];
     if(fread(style,4,3,f)!=3||memcmp(style,"SUI2",4)||style[1]!=2048||style[2]!=4096){
@@ -431,6 +448,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     smb_select_named(cells,getenv("MELEE3D_NATIVE_CHARACTER"),&pick[0],&sheik[0]);
     char configured[128];snprintf(configured,sizeof configured,"%s",getenv("SMB_CPU_CHARACTERS")?getenv("SMB_CPU_CHARACTERS"):"fox,marth,wolf");
     char* token=strtok(configured,",");for(int i=1;i<4&&token;i++,token=strtok(NULL,","))smb_select_named(cells,token,&pick[i],&sheik[i]);
+    int form_costume=0;
     int costume=getenv("SMB_PLAYER_COSTUME")?atoi(getenv("SMB_PLAYER_COSTUME")):0;
     if(costume<0||costume>=cells[pick[0]].costumes)costume=0;
     if(runtime&&getenv("SMB_SWITCH_TEST_NAME")) {
@@ -529,9 +547,9 @@ static void smb_host_select(SDL_Window* window,int runtime) {
                     puck->placed=0;puck->recalling=0;smb_select_audio_play(&menu_audio,2);
                 }else if(activate&&!puck->placed&&!puck->recalling&&hit.setting==CSS_NONE){
                     int cell=smb_select_token_place(puck,cells);
-                    if(slot==0&&pick[slot]!=cell)costume=0;
-                    pick[slot]=cell;sheik[slot]=0;smb_select_audio_play(&menu_audio,3);
-                    fprintf(stderr,"SMB SELECT TOKEN cell=%d character=%s position=%.2f,%.2f\n",cell,cells[cell].name,puck->x,puck->y);
+                    smb_select_pick(&pick[slot],cell,slot==0?&costume:NULL,&form_costume);
+                    smb_select_audio_play(&menu_audio,3);
+                    fprintf(stderr,"SMB SELECT TOKEN cell=%d character=%s position=%.2f,%.2f\n",cell,cells[smb_select_row(cell,sheik[slot])].name,puck->x,puck->y);
                 }else switch(hit.setting){
                     case CSS_SAVE:save_mode=wheel?(save_mode+3+step)%3:hit.choice;route=-1;break;
                     case CSS_RECORD:if(activate)record=!record;break;
@@ -590,7 +608,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
             puck=&pucks[slot];
             if(move){
                 SmbSelectCell* prev=&cells[pick[slot]];float rx=fmaxf(0,fminf(.999f,(puck->last_x-prev->x)/prev->w)),ry=fmaxf(0,fminf(.999f,(puck->last_y-prev->y)/prev->h));
-                if(slot==0)costume=0;pick[slot]=(pick[slot]+move)%32;sheik[slot]=0;
+                smb_select_pick(&pick[slot],(pick[slot]+move)%32,slot==0?&costume:NULL,&form_costume);
                 SmbSelectCell* next=&cells[pick[slot]];puck->x=next->x+next->w*rx;puck->y=next->y+next->h*ry;smb_select_token_place(puck,cells);
                 cursor_x=next->x+next->w*.5f;cursor_y=next->y+next->h*.5f;
             }
@@ -623,7 +641,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         if(!puck->placed&&!puck->recalling&&token_hover>=0&&token_hover!=last_token_hover)smb_select_audio_play(&menu_audio,1);
         if(!puck->placed&&!puck->recalling&&token_hover>=0){
             smb_select_token_remember(puck,cells);
-            if(pick[slot]!=token_hover){if(slot==0)costume=0;pick[slot]=token_hover;sheik[slot]=0;}
+            smb_select_pick(&pick[slot],token_hover,slot==0?&costume:NULL,&form_costume);
         }
         last_token_hover=token_hover;
         if(done&&!quit&&!cancel&&puck->placed)smb_select_audio_play(&menu_audio,runtime?3:5);
@@ -653,13 +671,17 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         SmbSelectCell* c=&cells[pick[slot]];
         if(puck->placed||(!puck->recalling&&token_hover>=0))smb_select_rect(c->x-3,c->y-3,c->w+6,c->h+6,1,.75f,.2f,puck->placed?.95f:.50f);
         smb_select_sprite(bg,c->x,c->y,c->w,c->h,c->x,c->y,c->w,c->h,960,720);
+        if(sheik[slot]){
+            SmbSelectCell* tile=&cells[SMB_ZELDA_CELL];
+            smb_select_sprite(atlas,tile->x,tile->y,tile->w,tile->h,0,3900,80,70,512,4096);
+        }
         for(int i=0;i<(course?1:4);i++) {
             int x=40+i*226;
             smb_select_ui(ui,x-2,372,216,268,0,128);
             smb_select_ui(ui,x+10,374,200,28,0,403+(runtime==2?4:i)*30);
             if(!course&&i==slot)smb_select_rect(x,402,212,3,1,.75f,.2f,1);
             if(i<=cpus){
-                unsigned row=sheik[i]?32:pick[i],outfit=i?0:costume;
+                unsigned row=smb_select_row(pick[i],sheik[i]),outfit=i?0:costume;
                 smb_select_portrait(portraits,x+32,406,148,204,outfit,row);
                 smb_select_rect(x,610,210,26,.03f,.045f,.095f,.91f);
                 smb_select_ui(ui,x+2,609,208,28,224,128+row*32);
@@ -685,7 +707,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
                 int chosen=k==(unsigned)costume;
                 if(chosen)smb_select_round_gradient(left-3,top-3,cw+6,ch+6,4,1,.79f,.28f);
                 smb_select_rect(left,top,cw,ch,.12f,.16f,.25f,1);
-                smb_select_portrait(portraits,left,top,cw,ch,k,sheik[0]?32:pick[0]);
+                smb_select_portrait(portraits,left,top,cw,ch,k,smb_select_row(pick[0],sheik[0]));
                 if(!chosen)smb_select_hover(cursor_x,cursor_y,left,top,cw,ch,3,.18f);
             }
         }
@@ -741,9 +763,9 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     if(runtime) {
         if(automated&&getenv("SMB_SWITCH_TEST_CANCEL")&&atoi(getenv("SMB_SWITCH_TEST_CANCEL")))cancel=1;
         if(!cancel) {
-            SmbSelectCell* c=&cells[pick[0]];
-            if(runtime==2){if(smb_host_spawn_enemy(sheik[0]?19:c->character,costume,(unsigned)cpu_level))fprintf(stderr,"SMB SPAWN FAILED\n");}
-            else if(smb_host_change_character(sheik[0]?19:c->character,costume,sheik[0]?"sheik":c->name))fprintf(stderr,"SMB SWITCH FAILED\n");
+            SmbSelectCell* c=&cells[smb_select_row(pick[0],sheik[0])];
+            if(runtime==2){if(smb_host_spawn_enemy(c->character,costume,(unsigned)cpu_level))fprintf(stderr,"SMB SPAWN FAILED\n");}
+            else if(smb_host_change_character(c->character,costume,c->name))fprintf(stderr,"SMB SWITCH FAILED\n");
         } else fprintf(stderr,"SMB SWITCH CANCEL unchanged=1\n");
         goto cleanup;
     }
@@ -756,14 +778,14 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     if(course){setenv("SMB_DIFFICULTY",encounter_modes[encounter_mode],1);cpus=encounter_mode==2?0:cpu_limit;fprintf(stderr,"SMB SELECT MODE name=%s\n",encounter_modes[encounter_mode]);}
     char text[64],lineup[64]={0},enemies[128]={0};
     for(int i=0;i<=cpus;i++) {
-        SmbSelectCell* c=&cells[pick[i]];const char* name=sheik[i]?"sheik":c->name;unsigned character=sheik[i]?19:c->character;
+        SmbSelectCell* c=&cells[smb_select_row(pick[i],sheik[i])];const char* name=c->name;unsigned character=c->character;
         snprintf(text,sizeof text,"%s%u",i?",":"",character);strcat(lineup,text);
         if(i){if(i>1)strcat(enemies,",");strcat(enemies,name);}else setenv("MELEE3D_NATIVE_CHARACTER",name,1);
         fprintf(stderr,"SMB SELECT SLOT slot=%d character=%s external=%u\n",i,name,character);
     }
     snprintf(text,sizeof text,"%d",cpus);setenv("SMB_CPU_COUNT",text,1);setenv("SMB_CPU_CHARACTERS",enemies,1);
     snprintf(text,sizeof text,"%d",cpus+1);setenv("MELEE3D_NATIVE_LAB",text,1);setenv("MELEE3D_NATIVE_LINEUP",lineup,1);
-    fprintf(stderr,"SMB SELECT CONFIRM character=%s external=%u cpus=%d limit=%d difficulty=%d enemies=%s\n",getenv("MELEE3D_NATIVE_CHARACTER"),sheik[0]?19:cells[pick[0]].character,cpus,cpu_limit,cpu_level,enemies);
+    fprintf(stderr,"SMB SELECT CONFIRM character=%s external=%u cpus=%d limit=%d difficulty=%d enemies=%s\n",getenv("MELEE3D_NATIVE_CHARACTER"),cells[smb_select_row(pick[0],sheik[0])].character,cpus,cpu_limit,cpu_level,enemies);
 cleanup:
     if(!quit&&!cancel)smb_select_audio_finish_confirm(&menu_audio);
     smb_select_audio_stop(&menu_audio);if(runtime){smb_host_menu_native_audio(0);smb_host_world_audio_pause(0);}

@@ -17,6 +17,7 @@ Both downloads build locally from your own **US Super Mario 64 ROM** and **USA R
 ## What's new since Beta 1
 
 - **Character Select** opens on a random fighter. Light trigger presses change modes, holding the D-pad scrolls through stages and the mouse wheel adjusts settings.
+- **Zelda and Sheik** share one slot. Click the right stick or press Z before or after placing your token. The icon, portrait and five costume previews change together. Browse other fighters and return to find your chosen form and color still selected.
 - **Castle Fighter Room** puts fighters and costumes beside CPU controls and the Sunlight Tower portal. Find it on the sun tile in Peach’s Castle.
 - **Bowser battles** give the three bosses 110, 180 and 285 HP. Mine hits count and the original throws still work.
 - **Pause camera** lets you inspect the action from any angle. Press Z to switch pause screens or Start to resume.

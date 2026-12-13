@@ -436,6 +436,150 @@ def original_menu_ui(names,stage_labels):
 
 
 
+def sheik_textures(archive):
+    # Use the in-game costume materials with the equivalent trophy UVs.
+    u=archive.u32
+    obj=u(next(v for k,v in archive.public.items() if k.endswith('_Share_joint'))+16)
+    textures={}
+    while obj:
+        tex=u(u(obj+8)+8)
+        desc=u(tex+76)
+        if u(desc) not in textures:
+            start,w,h,fmt=struct.unpack_from('>IHHI',archive.data,desc)
+            if fmt==9:start=archive.image(tex).load()
+            textures[u(desc)]=(start,w,h,fmt,u(tex+52),u(tex+56))
+        obj=u(obj+4)
+    return list(textures.values())
+
+
+def sheik_mesh(archive):
+    # The trophy is a single posed mesh under the first five transform joints.
+    d=archive.data
+    u=archive.u32
+    joint=archive.public['ToySeakRModel_TopN_joint']
+    for _ in range(5):joint=u(joint+8)
+    obj=u(joint+16)
+    # Trophy materials in encounter order mapped to PlSk costume materials.
+    mapping=(0,1,2,23,3,4,5,6,7,8,9,10,11,12,13,15,16,17,18,19,20,21,22)
+    materials={}
+    while obj:
+        tex=u(u(obj+8)+8)
+        image=u(tex+76)
+        texture=mapping[materials.setdefault(u(image),len(materials))]
+        poly=u(obj+12)
+        while poly:
+            desc=u(poly+8)
+            normal,uv=u(desc+44),u(desc+68)
+            indices=struct.Struct('>4H' if u(desc+72)==14 else '>3H')
+            cursor=u(poly+16)
+            end=cursor+(u(poly+12)&65535)*32
+            while cursor<end and d[cursor]:
+                op,count=struct.unpack_from('>BH',d,cursor)
+                cursor+=3
+                verts=[]
+                for _ in range(count):
+                    pos,n,t=indices.unpack_from(d,cursor)[:3]
+                    cursor+=indices.size
+                    verts.append(struct.unpack_from('>3h',d,6*pos)+struct.unpack_from('>3h',d,normal+6*n)+struct.unpack_from('>2h',d,uv+4*t))
+                if op==0x98:
+                    for i in range(count-2):yield texture,verts[i:i+3]
+                elif op==0x90:
+                    for i in range(0,count,3):yield texture,verts[i:i+3]
+                elif op==0x80:
+                    for i in range(0,count,4):
+                        yield texture,verts[i:i+3]
+                        yield texture,[verts[i],verts[i+2],verts[i+3]]
+                else:raise ValueError('Unexpected Sheik trophy primitive')
+            poly=u(poly+4)
+        obj=u(obj+4)
+
+
+def sheik_view(archive,costume,angle,pitch,size,cx,top,scale):
+    textures=sheik_textures(costume)
+    cp,sp=math.cos(math.radians(pitch)),math.sin(math.radians(pitch))
+    sine,cosine=math.sin(math.radians(angle)),math.cos(math.radians(angle))
+    def project(v):
+        x,y,z,nx,ny,nz,s,t=v
+        # GX shorts have 11, 14 and 13 fractional bits respectively.
+        forward=z*cosine+x*sine
+        facing=nz*cosine+nx*sine
+        ny,facing=ny*cp+facing*sp,facing*cp-ny*sp
+        y,depth=(y-22000)*cp+forward*sp+22000,forward*cp-(y-22000)*sp
+        light=(ny*.55+facing*.8-(nx*cosine-nz*sine)*.24)/16384
+        return ((x*cosine-z*sine-cx)*scale,(top-y)*scale,depth,light,s/8192,t/8192)
+    w,h=size
+    depth=[-float('inf')]*(w*h)
+    result=Image.new('RGBA',size)
+    pix=result.load()
+    for tex,triangle in sheik_mesh(archive):
+        a,b,c=map(project,triangle)
+        x0,y0=a[:2];x1,y1=b[:2];x2,y2=c[:2]
+        det=(x1-x0)*(y2-y0)-(x2-x0)*(y1-y0)
+        if abs(det)<1e-6:continue
+        for y in range(max(0,math.ceil(min(y0,y1,y2))),min(h,1+int(max(y0,y1,y2)))):
+            for x in range(max(0,math.ceil(min(x0,x1,x2))),min(w,1+int(max(x0,x1,x2)))):
+                q=((x-x0)*(y2-y0)-(x2-x0)*(y-y0))/det
+                r=((x1-x0)*(y-y0)-(x-x0)*(y1-y0))/det
+                p=1-q-r
+                if min(p,q,r)<-1e-7:continue
+                z=p*a[2]+q*b[2]+r*c[2]
+                if z<=depth[w*y+x]:continue
+                light=p*a[3]+q*b[3]+r*c[3]
+                u=p*a[4]+q*b[4]+r*c[4]
+                v=p*a[5]+q*b[5]+r*c[5]
+                red,green,blue,alpha=sheik_sample(costume.data,textures[tex],u,v)
+                if alpha<128:continue
+                level=.67+.63*light
+                pix[x,y]=(round(red*level),round(green*level),round(blue*level),255)
+                depth[w*y+x]=z
+    return result
+
+
+def sheik_sample(d,tex,s,t):
+    start,w,h,fmt,wrap_s,wrap_t=tex
+    x=math.floor(s*w)%w if wrap_s else max(0,min(w-1,int(s*w)))
+    y=math.floor(t*h)%h if wrap_t else max(0,min(h-1,int(t*h)))
+    if fmt==9:return start[x,y]
+    # GX CMPR stores four DXT1 sub-blocks in each 8x8 tile.
+    if fmt==14:
+        at=start+32*((y//8)*((w+7)//8)+x//8)+8*(2*(y//4%2)+x//4%2)
+        c0,c1=struct.unpack_from('>HH',d,at)
+        k=d[at+4+y%4]>>(6-2*(x%4))&3
+        if k==3 and c0<=c1:return 0,0,0,0
+        if k<2:c=c0 if k==0 else c1
+        else:
+            r,g,b=sheik_rgb(c0);a,e,f=sheik_rgb(c1)
+            z=.5 if c0<=c1 else (k-1)/3
+            return round(r+(a-r)*z),round(g+(e-g)*z),round(b+(f-b)*z),255
+    else:raise ValueError(fmt)
+    return *sheik_rgb(c),255
+
+
+def sheik_rgb(c):
+    return (c>>11)*255//31,((c>>5)&63)*255//63,(c&31)*255//31
+
+def sheik_art(files,portraits):
+    # Both external IDs in the source CSS point at Zelda. Pose Sheik once
+    # per registered costume from the local disc, at 3x for clean edges.
+    model=Archive(files[0])
+    looks=[]
+    for path in files[1:]:
+        pose=sheik_view(model,Archive(path),-14,17,(408,564),-5470,27800,408/12500)
+        if not looks:
+            head=pose.crop((90,53,350,225)).resize((60,40),Image.Resampling.LANCZOS)
+        looks.append(pose.resize((136,188),Image.Resampling.LANCZOS))
+    if len({im.tobytes() for im in looks})!=len(looks):
+        raise ValueError('Duplicate Sheik costume previews')
+    # Keep the native silver frame and use the matching roster glyphs.
+    tile=portraits[19].copy()
+    tile.paste((10,14,25,255),(2,2,62,41))
+    tile.alpha_composite(head,(2,2))
+    tile.paste((27,3,4,255),(3,42,61,52))
+    for src,left,width,x in [(8,5,9,7),(4,48,10,17),(4,16,10,28),(5,52,6,39),(16,7,10,47)]:
+        tile.paste(portraits[src].crop((left,42,left+width,52)),(x,42))
+    return looks,tile
+
+
 def build(course_enemies=False):
     assets=ROOT/'work/melee-embedded/assets';cache=ROOT/('work/melee-selection-course' if course_enemies else 'work/melee-selection');cache.mkdir(exist_ok=True)
     abi=ROOT/'work/melee-embedded/abi/src'
@@ -448,6 +592,8 @@ def build(course_enemies=False):
     added=(abi/'pc/m3d_roster_tables.inc').read_text()
     counts.update({int(k):int(n) for k,n in re.findall(r'CostumeListsForeachCharacter\[(\d+)\].numCostumes=(\d+)',added)})
     sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png',assets/'MnSlChr.dat',assets/'audio/menu02.hps',assets/'audio/main.ssm',assets/'audio/smash2.sem']
+    sheik_files=[assets/'TySeakR.dat']+[assets/('PlSk'+code+'.dat') for code in ('Nr','Re','Bu','Gr','Wh')]
+    sources.extend(sheik_files)
     digest=hashlib.sha256(bytes([course_enemies])+json.dumps(counts,sort_keys=True).encode()+b''.join(p.read_bytes() for p in sources)).hexdigest()
     manifest=cache/'art.json';output=cache/'selection.bin'
     if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:
@@ -489,11 +635,18 @@ def build(course_enemies=False):
                 if not byte&128:break
             frames.extend([value]*wait)
     images=css.u32(texanim+12);palettes=css.u32(texanim+16)
+    if characters[19][0]!='zelda' or counts[19]!=counts[7] or counts[7]!=len(sheik_files)-1:
+        raise ValueError('Unexpected Zelda / Sheik roster or costume order')
+    sheik_looks,sheik_tile=sheik_art(sheik_files,portraits)
     large=Image.new('RGBA',(7*136,33*188));preview_ids=[]
     for row,character in enumerate(characters+[next(r for r in PLAYERS if r[0]=='sheik')]):
         name,external,kind=character
         native_external=external-8 if external>=34 else external
         for costume in range(counts[kind]):
+            if name=='sheik':
+                large.paste(sheik_looks[costume],(costume*136,row*188))
+                preview_ids.append((name,costume,sheik_files[1+costume].stem))
+                continue
             image=frames[native_external+costume*stride]
             portrait=css.image_desc(css.u32(images+image*4),css.u32(palettes+image*4))
             assert portrait.size==(136,188)
@@ -516,7 +669,8 @@ def build(course_enemies=False):
     for i,(portrait,row) in enumerate(zip(portraits,characters)):
         name=names.get(row[0],row[0].upper());y=i*48
         atlas.alpha_composite(portrait.resize((46,40),Image.Resampling.LANCZOS),(0,y));ad.text((56,y+7),name,font=font(24 if len(name)<17 else 20),fill='white')
-    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(portraits[19].resize((46,40)),(0,32*48))
+    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(sheik_tile.resize((46,40)),(0,32*48))
+    atlas.paste(sheik_tile.resize((80,70),Image.Resampling.LANCZOS),(0,3900))
     ad.text((0,1590),'Story-style duels, weaker teams, and waves.',font=font(20),fill=(220,226,240))
     ad.text((0,1628),'Yoshi outside; Peach guards the castle interior.',font=font(19),fill=(220,226,240))
     ad.text((0,1710),'Opening: Yoshi + Peach + Bowser.',font=font(19),fill=(255,218,158))

@@ -124,7 +124,19 @@ def gameplay_hooks():
     source=source.replace('gInteractionInvulnerable = (m->action & ACT_FLAG_INVULNERABLE) || m->invincTimer != 0;', 'gInteractionInvulnerable = (m->action & ACT_FLAG_INVULNERABLE) || m->invincTimer != 0 || (!m->playerIndex&&smb_host_shielded());')
     source=source.replace('u32 interact_player(struct MarioState* m, UNUSED u32 interactType, struct Object* o) {','u32 interact_player(struct MarioState* m, UNUSED u32 interactType, struct Object* o) {\n    if(smb_host_owns_collision())return FALSE;')
     source=source.replace('u32 interact_player_pvp(struct MarioState* attacker, struct MarioState* victim) {','u32 interact_player_pvp(struct MarioState* attacker, struct MarioState* victim) {\n    if(smb_host_owns_collision())return FALSE;')
-    save('src/game/interaction.c',source)
+    save('src/game/interaction.c',bowser_fire_source(cap_pickup_source(source)))
+    source=original('src/game/behaviors/recovery_heart.inc.c')
+    source=('int smb_host_recovery_heart(struct MarioState*,int);\n'
+            '#define oSpinningHeartLocalContact OBJECT_FIELD_S32(0x1D)\n'+source)
+    source=replace(source,'    if (collided) {',
+        '    int touched = gMarioStates[0].marioObj && gMarioStates[0].visibleToObjects &&\n'
+        '        obj_check_if_collided_with_object(o, gMarioStates[0].marioObj);\n'
+        '    int melee = smb_host_recovery_heart(&gMarioStates[0], touched && !o->oSpinningHeartLocalContact);\n'
+        '    o->oSpinningHeartLocalContact = touched;\n'
+        '    if (collided) {')
+    source=replace(source,'            if (&gMarioStates[i] == nearestInteractingState) {',
+        '            if (&gMarioStates[i] == nearestInteractingState && (!melee || i != 0)) {')
+    save('src/game/behaviors/recovery_heart.inc.c',source)
     source=original('src/game/mario_actions_automatic.c')
     source='struct MarioState;\nvoid smb_host_cannon_fired(struct MarioState*);\n'+source
     source=replace(source,'                set_mario_action(m, ACT_SHOT_FROM_CANNON, 0);','                set_mario_action(m, ACT_SHOT_FROM_CANNON, 0);\n                if(m->playerIndex==0)smb_host_cannon_fired(m);')
@@ -175,6 +187,52 @@ def pound_compatibility_sources(read):
     result[name]='struct Object;\nint smb_host_pound_object(struct Object*);\n'+text.replace(before,'(mario_is_ground_pound_landing(marioState)||smb_host_pound_object(o))')
     return result
 
+def bowser_fire_source(source):
+    if 'smb_host_bowser_fire_contact(m, o)' in source:return source
+    source=replace(source,'            m->marioObj->oMarioBurnTimer = 0;',
+                   '            if (smb_host_bowser_fire_contact(m, o)) return TRUE;\n'
+                   '            m->marioObj->oMarioBurnTimer = 0;')
+    return ('struct MarioState;\nstruct Object;\n'
+            'int smb_host_bowser_fire_contact(struct MarioState*, struct Object*);\n'+source)
+
+
+def cap_pickup_source(source):
+    if 'smb_host_pickup_metal' in source:
+        return source.replace('smb_host_pickup_metal','smb_host_pickup_cap')
+    if 'smb_host_pickup_cap' in source:
+        return source
+    before='        if ((m->action & ACT_FLAG_IDLE) || m->action == ACT_WALKING) {\n            m->flags |= MARIO_CAP_IN_HAND;'
+    after=('        if (smb_host_pickup_cap(m, capFlag)) {\n'
+           '            m->flags |= MARIO_CAP_ON_HEAD;\n'
+           '        } else if ((m->action & ACT_FLAG_IDLE) || m->action == ACT_WALKING) {\n'
+           '            m->flags |= MARIO_CAP_IN_HAND;')
+    return ('struct MarioState;\nint smb_host_pickup_cap(struct MarioState*,unsigned);\n'
+            +replace(source,before,after))
+
+def metal_switch_sources(read,coop):
+    purple='src/game/behaviors/purple_switch.inc.c'
+    blue='src/game/behaviors/blue_coin.inc.c'
+    prefix='struct Object;\nint smb_host_metal_switch(struct Object*);\n'
+    source=read(purple)
+    if 'smb_host_metal_switch' not in source:
+        stock=('gMarioObject && gMarioObject->platform == o && !(gMarioStates[0].action & MARIO_UNKNOWN_13)'
+               if coop else 'gMarioObject->platform == o && !(gMarioStates->action & MARIO_UNKNOWN_13)')
+        source=prefix+replace(source,'if ('+stock+') {',
+                              'if (('+stock+') || smb_host_metal_switch(o)) {')
+    coin_source=read(blue)
+    if 'smb_host_metal_switch' not in coin_source:
+        if coop:
+            stock='obj_is_mario_ground_pounding_platform(&gMarioStates[0], o)'
+            coin_source=replace(coin_source,'if ('+stock+') {',
+                                'if ('+stock+' || smb_host_metal_switch(o)) {')
+        else:
+            before='            if (gMarioObject->platform == o) {\n                if (gMarioStates->action == ACT_GROUND_POUND_LAND) {'
+            after=('            if (gMarioObject->platform == o || smb_host_metal_switch(o)) {\n'
+                   '                if (gMarioStates->action == ACT_GROUND_POUND_LAND || smb_host_metal_switch(o)) {')
+            coin_source=replace(coin_source,before,after)
+        coin_source=prefix+coin_source
+    return {purple:source,blue:coin_source}
+
 def prepare():
     # CSS changes the active write profile after fs_init mounted the initial
     # unlocked folder. EEPROM must never search those old asset mounts.
@@ -208,7 +266,7 @@ endif
 '''
     save('Makefile',make)
     for path in HERE.iterdir():
-        if path.name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','bridge_protocol.h','sm64_platform.h','sm64_gl_composite.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_combat.inc','sm64_inhale.inc','sm64_options.inc','sm64_coop.inc','sm64_coop_transport.inc','sm64_coop_grabs.inc','sm64_coop_campaign.inc','sm64_launch_coop.inc','sm64_record_capture.inc','sm64_recording.m','sm64_recording_windows.cpp','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_interaction_scenarios.inc'):
+        if path.name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','bridge_protocol.h','sm64_platform.h','sm64_gl_composite.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_options.inc','sm64_coop.inc','sm64_coop_transport.inc','sm64_coop_grabs.inc','sm64_coop_campaign.inc','sm64_launch_coop.inc','sm64_record_capture.inc','sm64_recording.m','sm64_recording_windows.cpp','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_interaction_scenarios.inc'):
             copy_build_source(path,SOURCE/'src/pc'/path.name)
     source=(HERE/'sm64_host_bridge.c').read_text()
     source='#define SMB_COOP_CAMPAIGN 1\n#include "game/object_helpers.h"\n#include "behavior_data.h"\n#include "model_ids.h"\n'+source
@@ -265,6 +323,9 @@ int smb_djui_playerlist_probe(int action) {
     source=original('src/pc/djui/djui.c')
     source='void smb_djui_playerlist_gate(void);\n'+source
     source=replace(source,'void djui_render(void) {','void djui_render(void) {\n    smb_djui_playerlist_gate();')
+    source='#include "pc/sm64_pause.h"\n'+source
+    source=replace(source,'&& !gDjuiPanelPauseCreated) {',
+                   '&& !gDjuiPanelPauseCreated && !smb_host_pause_overlay()) {')
     save('src/pc/djui/djui.c',source)
     save('src/pc/djui/djui_text.c','#include <ctype.h>\n'+original('src/pc/djui/djui_text.c'))
     # SDL can report an already-held controller button before the first area
@@ -397,7 +458,7 @@ void controller_mouse_read_window(void) {''')
                 geo_append_display_list(meleeMesh,LAYER_OPAQUE);
                 /* The interpolation pass keeps the shadow node pointer after
                  * this frame's graph traversal returns. */
-                static struct GraphNodeShadow shadow={.shadowScale=100,.shadowSolidity=0xB4,.shadowType=SHADOW_CIRCLE_PLAYER};
+                static struct GraphNodeShadow shadow={.shadowScale=100,.shadowSolidity=0xB4,.shadowType=SHADOW_CIRCLE_FIGHTER};
                 struct GraphNodeObject* previous=gCurGraphNodeObject;u8 animation=gCurAnimEnabled;
                 gCurGraphNodeObject=(struct GraphNodeObject*)node;gCurAnimEnabled=0;geo_process_shadow(&shadow);
                 gCurGraphNodeObject=previous;gCurAnimEnabled=animation;
@@ -476,9 +537,14 @@ static Gfx* smb_held_transform(s32 context,struct GraphNode* node,void* matrix) 
     save('src/pc/audio/audio_sdl.c',menu_audio_source(original('src/pc/audio/audio_sdl.c')))
     gameplay_hooks()
     for name,text in pound_compatibility_sources(original).items():save(name,text)
+    for name,text in metal_switch_sources(original,coop=True).items():save(name,text)
     for name,source in patched_sources(original).items():save(name,source)
     from prepare_world_repairs import world_repair_sources
-    for name,source in world_repair_sources(lambda name:(SOURCE/name).read_text()).items():save(name,source)
+    def world_source(name):
+        if name=='src/game/behaviors/bowser.inc.c':
+            return original(name)
+        return (SOURCE/name).read_text()
+    for name,source in world_repair_sources(world_source).items():save(name,source)
 
     # Preserve all packet validation above. Offline play has no socket, peer
     # admission or network I/O; the existing host flow owns saves/level changes.
@@ -505,4 +571,8 @@ static struct NetworkSystem smb_offline_system={
 '''
     source=replace(source,'void network_set_system(enum NetworkSystemType nsType) {',offline+'\nvoid network_set_system(enum NetworkSystemType nsType) {\n    if(smb_singleplayer_offline){gNetworkSystem=&smb_offline_system;return;}')
     save(path,source)
+    from prepare_pause import pause_sources
+    for name, pause_source in pause_sources(lambda name: (SOURCE/name).read_text()).items():
+        save(name, pause_source)
+
 if __name__=='__main__':prepare()

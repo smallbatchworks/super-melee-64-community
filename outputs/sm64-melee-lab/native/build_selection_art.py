@@ -290,142 +290,150 @@ def original_menu_audio(assets):
 
 
 def original_menu_ui(names,stage_labels):
-    """Original Super Melee 64 interface artwork; no borrowed menu sprites.
+    """SUI2. Tile coordinates are logical pixels, sampled at twice menu density."""
+    scale=2
+    im=Image.new('RGBA',(2048,4096))
+    d=ImageDraw.Draw(im)
+    white='#f7faff'
+    steel='#c6d5ec'
+    gold='#ffdb76'
+    ink='#1a1420'
 
-    Two pixels per logical UI unit keeps type crisp at 4K. Character portraits,
-    the approved glove and puck remain in their separate original textures.
-    """
-    scale=2;im=Image.new('RGBA',(2048,4096));d=ImageDraw.Draw(im)
-    gold=(174,187,201);white=(226,234,243);muted=(158,171,187);cyan=(151,174,191)
-    def face(size,body=False):
-        return menu_face(size,body,scale)
-    def text(x,y,label,size=22,color=white,width=None,body=False):
-        body=body or size<=13
-        f=face(size,body)
-        if width:
-            while d.textbbox((0,0),label,font=f)[2]>width*scale and size>9:size-=.5;f=face(size,body)
-        x=round(x*scale);y=round(y*scale)
-        # Tight optical top alignment; dark edge stays outside the glyph fill.
-        box=d.textbbox((0,0),label,font=f);y-=box[1]
-        d.text((x+scale,y+scale),label,font=f,fill=(0,0,0,180),stroke_width=0 if body else scale,stroke_fill=(0,0,0,150))
-        d.text((x,y),label,font=f,fill=color,stroke_width=0 if body else max(1,round(scale*.5)),stroke_fill=(0,0,0,240))
-    def line(points,fill,width=1):d.line([(round(x*scale),round(y*scale)) for x,y in points],fill=fill,width=round(width*scale),joint='curve')
-    def chip(x,y,label,width=36):
-        box=(round(x*scale),round(y*scale),round((x+width)*scale),round((y+17)*scale))
-        d.rounded_rectangle(box,radius=4*scale,fill=(24,37,55),outline=(100,115,132),width=scale)
-        f=face(11);bb=d.textbbox((0,0),label,font=f);text(x+(width-(bb[2]-bb[0])/scale)/2,y+3,label,11,white)
-    def icon(x,y,kind):
-        if kind=='save':
-            line([(x,y+2),(x+13,y+2),(x+16,y+5),(x+16,y+17),(x,y+17),(x,y+2)],cyan,1.4);line([(x+4,y+2),(x+4,y+8),(x+11,y+8),(x+11,y+2)],cyan,1.2);line([(x+4,y+13),(x+12,y+13)],white)
-        elif kind=='star':
-            points=[(x+9,y),(x+12,y+6),(x+19,y+7),(x+14,y+12),(x+15,y+19),(x+9,y+16),(x+3,y+19),(x+4,y+12),(x-1,y+7),(x+6,y+6),(x+9,y)];line(points,gold,1.4)
-        elif kind=='record':d.ellipse((x*scale,(y+2)*scale,(x+14)*scale,(y+16)*scale),outline=gold,width=2*scale)
-    def wordmark(x,y,w,h,label,size,accent=gold):
-        # Original slanted, metallic lettering with an ink extrusion and keyline.
-        f=face(size)
-        while d.textbbox((0,0),label,font=f)[2]>(w-24)*scale:size-=.5;f=face(size)
-        mask=Image.new('L',(round(w*scale),round(h*scale)));md=ImageDraw.Draw(mask)
-        box=md.textbbox((0,0),label,font=f);tx=(w*scale-box[2])//2;ty=(h*scale-(box[3]-box[1]))//2-box[1]-scale
-        md.text((tx,ty),label,font=f,fill=255)
-        mask=mask.transform(mask.size,Image.Transform.AFFINE,(1,.12,-h*scale*.06,0,1,0),resample=Image.Resampling.BICUBIC)
-        edge=mask.filter(ImageFilter.MaxFilter(3));outline=mask.filter(ImageFilter.MaxFilter(9))
-        tile=Image.new('RGBA',mask.size)
-        shadow=Image.new('RGBA',mask.size,(0,0,0,0));shadow.putalpha(outline.point(lambda v:v*210//255));tile.alpha_composite(shadow,(scale,2*scale))
-        black=Image.new('RGBA',mask.size,(0,0,0,0));black.putalpha(outline);tile.alpha_composite(black)
-        rim=Image.new('RGBA',mask.size,(*accent,0));rim.putalpha(edge);tile.alpha_composite(rim)
-        ink=Image.new('RGBA',mask.size,(0,0,0,0));idraw=ImageDraw.Draw(ink)
-        for yy in range(mask.height):
-            t=yy/max(1,mask.height-1);rgb=tuple(round((226 if k<2 else 236)*(1-t)+accent[k]*t) for k in range(3));idraw.line((0,yy,mask.width,yy),fill=rgb+(255,))
-        ink.putalpha(mask);tile.alpha_composite(ink);im.alpha_composite(tile,(round(x*scale),round(y*scale)))
-    def header_graphic():
-        x,y=512,640
-        line([(x+2,y+7),(x+12,y+1),(x+21,y+7),(x+12,y+13),(x+2,y+7)],gold,1.5)
-        line([(x+12,y+1),(x+12,y+13)],gold,1)
-        line([(x+32,y+12),(x+105,y+12),(x+112,y+15),(x+417,y+15)],(135,69,57),1)
-        text(x+32,y,'SUPER MELEE 64  /  CHARACTER SELECT',12,muted,body=True)
-        for k in range(3):
-            q=x+26+k*9;d.polygon([(int(q*scale),int((y+23)*scale)),(int((q+4)*scale),int((y+23)*scale)),(int((q-3)*scale),int((y+46)*scale)),(int((q-7)*scale),int((y+46)*scale))],fill=(122,30,46,190))
-        wordmark(x+22,y+15,398,40,'SELECT YOUR FIGHTER',30)
-        caption='BUILD YOUR OWN ADVENTURE';cw=d.textbbox((0,0),caption,font=face(14,True))[2]/scale
-        text(512+(430-cw)/2,706,caption,14,gold,body=True)
-        line([(x+6,714),(x+70,714)],(101,126,150),1);line([(x+358,714),(x+406,714),(x+418,704)],(101,126,150),1)
-    # Source rectangles use logical coordinates in a 1024x2048 atlas.
-    for i,label in enumerate(('UNLOCKED','CONTINUE','NEW PLAYTHROUGH','RECORD: OFF','RECORD: ON','STAGE PROGRESS')):text(0,i*32,label,16,gold if i<3 or i==5 else white,width=148 if i<3 or i==5 else 180)
-    text(0,220,'ADVENTURE MODE',26,gold)
-    for i,label in enumerate(('DEFAULT','IMPOSSIBLE','NO MELEE ENEMIES')):text(0,256+i*32,label,18,white,width=196)
-    for i,label in enumerate(stage_labels):
-        # A glyph's outline can extend above its nominal text origin. Render
-        # each stage label separately so it never contaminates the prior row.
-        tile=Image.new('RGBA',(512*scale,24*scale));td=ImageDraw.Draw(tile);size=20;f=face(size)
-        while td.textbbox((0,0),label,font=f)[2]>506*scale:size-=.5;f=face(size)
-        bb=td.textbbox((0,0),label,font=f);ty=2*scale-bb[1]
-        td.text((scale,ty+scale),label,font=f,fill=(0,0,0,180),stroke_width=scale,stroke_fill=(0,0,0,150))
-        td.text((0,ty),label,font=f,fill=white,stroke_width=scale//2,stroke_fill=(0,0,0,240))
-        tile.paste((0,0,0,0),(0,22*scale,512*scale,24*scale))
-        im.alpha_composite(tile,(0,(400+i*24)*scale))
-    text(700,500,'P1 / YOU',18,white)
-    for i in range(1,4):text(700,500+i*26,f'CPU {i} / LEVEL 9',18,white)
-    text(0,1190,'OFF',29,muted);text(90,1190,'ADD FIGHTER',18,muted)
-    # Separate padded name tiles: linear filtering cannot sample the next
-    # fighter's glyphs at the bottom of this label.
-    for i,label in enumerate(names):
-        text(802,1026+i*30,label,19,white,width=196)
-        im.paste((0,0,0,0),(800*scale,(1026+i*30+22)*scale,1000*scale,(1026+i*30+28)*scale))
-    # Wide, original action-bar typography and a separate small caption.
-    action='READY TO ADVENTURE';action_font=face(32);action_width=d.textbbox((0,0),action,font=action_font)[2]/scale
-    text((580-action_width)/2,184,action,32,white,width=575)
-    text(610,184,'ADVENTURE',10,gold);text(610,201,'SUPER MELEE 64',11,white)
-    text(0,352,'SELECT YOUR FIGHTER',27,white,width=390)
-    text(0,385,'BUILD YOUR OWN ADVENTURE',11,muted)
-    # Controller cues are drawn from geometric key caps, not console art.
-    for x,label,caption in [(0,'LB / RB','SAVE'),(200,'LT / RT','MODE'),(400,'X / Y','COLOR')]:
-        chip(x,1168,label,64);text(x+76,1170,caption,12,muted)
-    for x,label,caption in [(0,'D-PAD','STAGE'),(200,'VIEW','RECORD'),(400,'RS','ZELDA / SHEIK')]:
-        chip(x,1220,label,64);text(x+76,1222,caption,12,muted)
-    for column,(label,width,caption) in enumerate([('START',64,'BEGIN'),('A',28,'PLACE / PICK UP'),('B',28,'RECALL')]):
-        cap_width=d.textbbox((0,0),caption,font=face(12,True))[2]/scale
-        x=column*200+(200-width-9-cap_width)/2
-        chip(x,1124,label,width);text(x+width+9,1126,caption,12,muted)
-    # Header utility titles and original icon geometry.
-    text(700,0,'SAVE',12,muted);icon(700,30,'save');icon(733,30,'star');icon(768,30,'record')
-    icon(800,30,'record')
-    d.ellipse((803.5*scale,35.5*scale,810.5*scale,42.5*scale),fill=(210,46,61))
-    text(700,70,'READY TO FIGHT',25,white,width=300)
-    text(700,110,'SPAWN ENEMY',25,white,width=300)
-    label='START: CONFIRM    VIEW: BACK';lw=d.textbbox((0,0),label,font=face(12,True))[2]/scale;text(512+(480-lw)/2,352,label,12,muted,width=480)
-    label='X / Y: COLOR     RS: ZELDA / SHEIK';lw=d.textbbox((0,0),label,font=face(12,True))[2]/scale;text(512+(480-lw)/2,377,label,12,muted,width=480)
-    # Original display treatments share a cut-line/compass language.
-    im.paste((0,0,0,0),(0,184*scale,580*scale,219*scale))
-    wordmark(0,184,580,35,'READY TO ADVENTURE',30)
-    im.paste((0,0,0,0),(700*scale,70*scale,1000*scale,140*scale))
-    wordmark(700,70,300,30,'READY TO FIGHT',24)
-    wordmark(700,110,300,30,'SPAWN ENEMY',24)
-    header_graphic()
-    wordmark(512,736,430,32,'ADVENTURE MODE',25)
-    text(700,850,'CHARACTER / COSTUME',23,gold,width=300)
-    qb=d.textbbox((0,0),'QUIT',font=face(20))
-    text(800+(60-(qb[2]-qb[0])/scale)/2,920+(24-(qb[3]-qb[1])/scale)/2,'QUIT',20,white,width=60)
-    # Combined save badge: the icon and optical text center share one baseline.
-    icon(512,801,'save');text(535,806,'SAVE',12,muted)
-    # Original 64 route badge replaces the small plain action-bar caption.
-    im.paste((0,0,0,0),(610*scale,184*scale,740*scale,216*scale))
-    line([(612,190),(626,184),(641,190),(641,208),(626,215),(612,208),(612,190)],gold,1.4)
-    text(618,192,'64',16,white)
-    badge_label='ADVENTURE';badge_width=d.textbbox((0,0),badge_label,font=face(11,True))[2]/scale
-    text(650+(72-badge_width)/2,196,badge_label,11,gold);line([(650,209),(722,209),(731,200)],gold,1)
-    # CPU controls occupy their own right-column atlas tiles.
-    for i in range(4):
-        label='CPUs: OFF' if i==0 else f'CPUs: {i} MAX'
-        text(522,1322+i*28,label,17,white,width=160);chip(699,1323+i*28,'D-UP',44)
-    for i in range(9):
-        text(522,1452+i*28,f'CPU LEVEL: {i+1}',17,white,width=160);chip(699,1453+i*28,'D-DN',44)
-    # Neighbouring icon strokes may cross their nominal atlas origin by a
-    # fraction of a pixel. Keep the stage-column sampling gutters empty.
-    for i in range(len(stage_labels)):
-        y=400+i*24
-        im.paste((0,0,0,0),(0,(y+22)*scale,512*scale,(y+24)*scale))
-    im.paste((0,0,0,0),(510*scale,400*scale,512*scale,(400+len(stage_labels)*24)*scale))
+    def box(x,y,w,h):
+        return (2*x,2*y,2*(x+w)-1,2*(y+h)-1)
+    def poly(points,color):
+        d.polygon([(2*x,2*y) for x,y in points],fill=color)
+    def line(points,color,width=1):
+        d.line([(2*x,2*y) for x,y in points],fill=color,width=round(width*2))
+    def panel(x,y,w,h,top,bottom,edge=None,cut=7,slant=False):
+        # Cut opposing corners on panels, lean the smaller switches forward.
+        pts=([(cut,0),(w-1,0),(w-cut-1,h-1),(0,h-1)] if slant else
+             [(cut,0),(w-1,0),(w-1,h-cut-1),(w-cut-1,h-1),(0,h-1),(0,cut)])
+        pts=[(2*a,2*b) for a,b in pts]
+        mask=Image.new('L',(2*w,2*h))
+        ImageDraw.Draw(mask).polygon(pts,fill=255)
+        strip=Image.new('RGBA',(1,2))
+        strip.putpixel((0,0),top);strip.putpixel((0,1),bottom)
+        tile=strip.resize(mask.size,Image.Resampling.BILINEAR)
+        tile.putalpha(mask)
+        if edge:ImageDraw.Draw(tile).line(pts+[pts[0]],fill=edge,width=2)
+        im.alpha_composite(tile,(2*x,2*y))
+    def label(x,y,w,h,value,size,color=white,body=False,lean=False,align='center'):
+        font=menu_face(size,body)
+        while font.getlength(value)>(w-6)*2 and size>9:
+            size-=.5
+            font=menu_face(size,body)
+        l,t,r,b=font.getbbox(value)
+        u={'center':w-(l+r)//2,'left':4-l,'right':2*w-5-r}[align]
+        tile=Image.new('RGBA',(2*w,2*h))
+        ImageDraw.Draw(tile).text((u,h-(b+t)//2),value,font=font,fill=color)
+        if lean:tile=tile.transform(tile.size,Image.Transform.AFFINE,(1,.14,-.14*h,0,1,0),resample=Image.Resampling.BICUBIC)
+        if lean and size>=30 and color==white:
+            # Silver face with a fine dark edge against the luminous banners.
+            mask=tile.getchannel('A')
+            for j in range(2*h):
+                t=max(0,j/h-1)
+                ImageDraw.Draw(tile).line((0,j,w*2,j),fill=(255-round(72*t),255-round(49*t),255-round(24*t)))
+            tile.putalpha(mask)
+            shadow=Image.new('RGBA',tile.size,(0,0,0,0))
+            shadow.putalpha(mask.filter(ImageFilter.MaxFilter(3)).point(lambda v:v*160//255))
+            im.alpha_composite(shadow,(2*x+1,2*y+2))
+        im.alpha_composite(tile,(2*x,2*y))
+    def key(x,y,w,value):
+        d.rounded_rectangle(box(x,y+1,w,18),radius=8,fill='#0a1020')
+        d.rounded_rectangle(box(x,y,w,18),radius=8,fill='#243450',outline='#879cb9',width=2)
+        label(x,y,w,18,value,11,white,True)
+    def dpad(x,y,axes):
+        for direction,(dx,dy) in enumerate(((-7,0),(7,0),(0,-7),(0,7),(0,0))):
+            d.rectangle(box(x+dx,y+dy,7,7),fill=gold if direction in axes else '#536888')
+    def streaks(x,y,h,n=3):
+        for i in range(n):
+            u=x+i*9
+            poly([(u+7,y),(u+13,y),(u+6,y+h),(u,y+h)],['#78213d','#bd203c','#ff4052'][i])
+
+    # Header, with the same centered title on every display ratio.
+    label(0,0,500,54,'SELECT YOUR FIGHTER',43,white,lean=True)
+    streaks(12,14,27)
+    streaks(457,14,27)
+    for i,value in enumerate(('A D V E N T U R E   M O D E','C H A N G E   F I G H T E R','S P A W N   E N E M Y','F I G H T E R   L I N E U P')):
+        y=56+i*17
+        label(0,y,500,16,value,11,gold,True)
+        for a,b in [(55,153),(347,445)]:line([(a,y+8),(b,y+8)],'#657fa2')
+    panel(520,0,100,34,(46,54,79),(17,23,41),'#667893')
+    line([(536,12),(546,22)],'#ff6378',2)
+    line([(536,22),(546,12)],'#ff6378',2)
+    label(548,0,62,34,'QUIT',17)
+    for i,value in enumerate(('UNLOCKED','CONTINUE','NEW PLAYTHROUGH','STAGE PROGRESS')):
+        for active in range(2):
+            x=512+active*166;y=38+i*32
+            if active:panel(x,y,164,30,(255,229,131),(237,156,40),'#ffeca1',7,True)
+            else:panel(x,y,164,30,(42,57,86),(19,28,48),'#526585',7,True)
+            label(x,y,164,30,value,16,ink if active else steel,lean=True)
+    for i in range(2):
+        y=38+i*32
+        panel(848,y,168,30,(97,26,47) if i else (38,49,73),(42,16,35) if i else (17,24,42),'#e85769' if i else '#526585')
+        d.ellipse(box(861,y+10,10,10),fill='#ff4256' if i else None,outline='#ff8690' if i else steel,width=3)
+        label(873,y,90,30,'RECORD '+('ON' if i else 'OFF'),14)
+    key(898,105,42,'VIEW');key(898,128,42,'R')
+    key(630,5,58,'LB / RB');key(694,5,58,'P')
+    label(756,0,50,28,'SAVE',14,steel)
+
+    # The frame stops behind the portrait. The nameplate is drawn last.
+    panel(0,128,216,268,(81,26,51),(18,21,42),'#a8b4cd',14)
+    for j in range(13):
+        x=2+j*15
+        line([(x,365),(min(213,x+100),365-min(100,213-x))],(109,50,78),.5)
+    panel(1,129,214,29,(228,42,65),(135,11,41),'#f25169',12)
+    for i,value in enumerate(('P1   /   YOU','CPU  1','CPU  2','CPU  3','CPU')):
+        label(0,403+30*i,200,28,value,18,white,lean=True,align='left')
+    for i,value in enumerate(names):
+        label(224,128+32*i,208,28,value,21,white,lean=True)
+    for i,value in enumerate(stage_labels):
+        label(440,172+i*32,326,30,value.upper(),21)
+        label(882,172+i*32,80,30,f'{i+1:02} / {len(stage_labels):02}',13,steel,True)
+    for i,value in enumerate(('DEFAULT','IMPOSSIBLE','NO MELEE ENEMIES')):
+        label(440,1070+i*32,436,30,value,21)
+    for i,value in enumerate(('OFF','1','2','3','4','5','6','7','8','9')):
+        label(0,558+i*32,90,30,value,21,gold)
+    for i,value in enumerate(('MODE','STAGE','CPU LIMIT','CPU LEVEL','COLOR')):
+        y=558+i*32
+        label(94,y,114,30,value,16,steel,align='left')
+    for bank in range(2):
+        y=888+bank*136
+        for i,value in enumerate((('LT / RT','', '', '', 'X / Y'),('M','[   ]','N','L','V'))[bank]):
+            if value:key(0,y+i*26,56,value)
+            else:dpad(24,y+i*26+5,((0,1),(2,),(3,))[i-1])
+        key(65,y,40,'Z' if bank else 'RS')
+        label(110,y-4,100,26,'SWITCH FORM',14,steel)
+    for i,value in enumerate(('READY TO ADVENTURE','READY TO FIGHT','SPAWN ENEMY','CHOOSE A FIGHTER')):
+        label(0,1200+i*46,520,44,value,31,white if i!=3 else steel,lean=True)
+    for i,value in enumerate(('START','ENTER')):
+        key(540,1200+i*26,62,value)
+    for i,value in enumerate(('A','B','CLICK','VIEW','ESC')):
+        key(610,1200+i*26,48,value)
+    for i,value in enumerate(('PICK UP','PLACE','RECALL','BACK','SWITCH FORM','MOVE','SCROLL')):
+        label(662,1196+i*26,135,26,value,13,steel,True,align='left')
+    label(800,1196,200,28,'OFF',24,steel)
+    for i,value in enumerate(('STICK','MOUSE','WHEEL')):
+        key(814,1230+i*26,60,value)
+
+    # Match the angle of the save tabs and bottom banner throughout.
+    panel(0,1400,650,50,(38,53,81),(18,27,48),'#506383',9)
+    panel(0,1456,320,50,(38,53,81),(18,27,48),'#506383',9)
+    panel(0,1512,650,76,(26,36,57),(12,18,34),'#425475',10)
+    panel(0,1596,904,46,(249,53,71),(139,5,36),'#ff8493',12,True)
+    panel(0,1648,904,46,(64,77,103),(21,30,50),'#76849f',12,True)
+    for y in (1596,1648):
+        line([(15,y+2),(899,y+2)],(255,255,255,100))
+        for i in range(3):
+            x=822+16*i
+            poly([(x,y+11),(x+9,y+11),(x+18,y+23),(x+9,y+35),(x,y+35),(x+9,y+23)],(255,255,255,110+i*58))
+    panel(0,1700,650,220,(31,43,69),(12,17,33),'#425475',10)
+    for i in range(2):
+        x=680+i*26
+        line([(x+15-10*i,1403),(x+5+10*i,1413),(x+15-10*i,1423)],gold,3)
     return im
+
 
 
 def build(course_enemies=False):
@@ -498,50 +506,11 @@ def build(course_enemies=False):
             if Path(path).is_file():return ImageFont.truetype(path,size)
         return ImageFont.load_default(size=size)
     W,H=960,720;bg=Image.new('RGBA',(W,H));d=ImageDraw.Draw(bg)
-    # Foreground only. The runtime draws this same background continuously
-    # over the whole display, so wide/tall screens have no seams or stretch.
-    # Header bottom meets the emblem crossbar at y=15+275*(.34-.09)=83.75.
-    # Ending at y=100 split that stripe and left a visible step at the slant.
-    # Supersampled outer silhouette; preserve all inner artwork positions.
-    header=Image.new('RGBA',(W*4,100*4));hd=ImageDraw.Draw(header)
-    hd.rounded_rectangle((0,8*4,712*4,84*4),radius=14*4,fill=(4,5,10))
-    bg.alpha_composite(header.resize((W,100),Image.Resampling.LANCZOS))
     bg.alpha_composite(ImageOps.contain(Image.open(sources[5]),(275,95),Image.Resampling.LANCZOS),(28,4));d=ImageDraw.Draw(bg)
-    d.text((40,105),'SAVE',font=font(12),fill=(201,207,219))
     regions=[]
     for i,portrait in enumerate(portraits):
         row=i//11;col=i%11;x=40+col*80+(40 if row==2 else 0);y=125+row*76
         bg.alpha_composite(portrait.resize((80,70),Image.Resampling.LANCZOS),(x,y));regions.append((x,y,80,70))
-    d=ImageDraw.Draw(bg);d.line((35,367,925,367),fill=(156,163,181),width=2)
-    d.text((40,382),'CHOOSE YOUR FIGHTERS',font=font(23),fill='white')
-    d.text((40,415),'Tab / player card: slot    Stick: hand    A: place / pick up    B: recall',font=font(14),fill=(183,191,211))
-    colors=[(206,43,49),(61,113,191),(194,151,42),(52,145,100)]
-    for slot,color in enumerate(colors):
-        x=40+slot*226
-        d.rectangle((x,450,x+212,604),fill=tuple(v//4 for v in color),outline=color,width=2)
-        d.polygon([(x,450),(x+212,450),(x+195,475),(x,475)],fill=color)
-        d.text((x+10,452),'P1 / YOU' if slot==0 else f'CPU {slot} / LEVEL 9',font=font(16),fill='white')
-    d.text((40,612),'Enemy count: C or click',font=font(13),fill=(187,198,220))
-    for count in range(4):
-        x=284+count*44;d.rectangle((x,609,x+36,633),outline=(112,128,154),width=1)
-        d.text((x+12,610),str(count),font=font(17),fill='white')
-    d.text((495,614),'Click a player card to choose their fighter',font=font(13),fill=(187,198,220))
-    d.polygon([(28,646),(931,646),(915,690),(44,690)],fill=(173,24,34),outline=(249,206,92),width=3)
-    d.text((264,649),'READY TO ADVENTURE',font=font(31),fill=(255,236,184))
-    d.text((160,696),'ENTER / START: BEGIN    A: PLACE / PICK UP    B: RECALL',font=font(13),fill=(201,207,219))
-    if course_enemies:
-        d.rectangle((30,375,935,440),fill=(16,20,30))
-        d.text((40,382),'CHOOSE YOUR FIGHTER',font=font(23),fill='white')
-        d.text((40,415),'Stick: hand    X/Y: color    RS: Zelda / Sheik',font=font(14),fill=(183,191,211))
-        d.rectangle((270,448,930,640),fill=(16,20,30))
-        d.text((290,457),'ADVENTURE MODE',font=font(25),fill=(246,216,147))
-        for x,label,width in ((290,'DEFAULT',160),(466,'IMPOSSIBLE',180),(662,'NO MELEE ENEMIES',224)):
-            d.rounded_rectangle((x,492,x+width,524),radius=3,fill=(38,46,64),outline=(139,150,173),width=1)
-            d.text((x+12,495),label,font=font(18),fill='white')
-        d.rectangle((32,609,935,639),fill=(16,20,30))
-        d.text((290,609),'LB/RB: SAVE    LT/RT: MODE    X/Y: COLOR',font=font(13),fill=(187,198,220))
-        d.text((290,627),'D-PAD L/R: STAGE    VIEW: RECORD    RS: ZELDA/SHEIK',font=font(12),fill=(187,198,220))
-        
     # Sprite atlas: selected portraits/name cards and the four CPU settings.
     atlas=Image.new('RGBA',(512,4096));ad=ImageDraw.Draw(atlas)
     for i,(portrait,row) in enumerate(zip(portraits,characters)):
@@ -575,16 +544,12 @@ def build(course_enemies=False):
     for i,hand in enumerate(hands):atlas.paste(hand,(i*80,3760))
     atlas.paste(label,(240,3760))
     atlas.paste(native_token_image(Archive(sources[6])),(300,3760))
-    # Both startup and in-game selectors expose costumes using the same control.
-    d=ImageDraw.Draw(bg)
-    d.rectangle((34,436,925,447),fill=(16,20,30))
-    d.rectangle((30,375,935,447),fill=(16,20,30))
     with output.open('wb') as f:
         f.write(struct.pack('<4s5I',b'SSC5',W,H,512,4096,32))
         for row,rect in zip(characters,regions):f.write(struct.pack('<7I24s',row[1],*rect,row[2],counts[row[2]],row[0].encode().ljust(24,b'\0')))
         f.write(bg.tobytes());f.write(atlas.tobytes());f.write(large.tobytes())
         ui=original_menu_ui([names.get(row[0],row[0].upper()) for row in characters]+['SHEIK'],labels)
-        f.write(struct.pack('<4sII',b'SUI1',ui.width,ui.height));f.write(ui.tobytes())
+        f.write(struct.pack('<4sII',b'SUI2',ui.width,ui.height));f.write(ui.tobytes())
         menu_audio,audio_info=original_menu_audio(assets);f.write(menu_audio)
     (cache/'menu-audio.json').write_text(json.dumps(audio_info,indent=2)+'\n')
     manifest.write_text(json.dumps(dict(sha256=digest,portraits=32,forms=33,source='Locally installed native Akaneia CSS CI8 art',cursor_source='Original Melee MnSlChr.dat hand states and player label',characters=characters,costume_counts=counts,native_costume_portraits=preview_ids),indent=2)+'\n')

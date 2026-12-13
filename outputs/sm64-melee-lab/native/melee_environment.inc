@@ -72,7 +72,6 @@ static SmbInput host_environment;
 static Vec3 host_tick_start,host_respawn_landing;
 static float host_respawn_headroom;
 extern void smb_native_wall_reset(Fighter*);
-extern int smb_native_wall_physics(Fighter*);
 #include "melee_traversal.inc"
 void smb_native_environment(const SmbInput* command,Fighter* fp) {
     static int arrow_interrupted;

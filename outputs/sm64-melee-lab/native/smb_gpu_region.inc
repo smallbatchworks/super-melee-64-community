@@ -131,6 +131,14 @@ fn pack_tiles(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(workgroup_id
  buffer.size=32;buffer.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;
  region_params=webgpu::g_device.CreateBuffer(&buffer);
 }
+/* Reuse bounded scratch space across frames, including camera and world
+ * transitions at the same framebuffer size. */
+static std::vector<uint32_t> region_initial_bounds;
+static std::vector<unsigned char> region_tile_mask;
+static std::vector<std::array<uint32_t,4>> region_tile_values;
+static std::vector<unsigned> region_previous_row, region_current_row;
+static uint64_t region_readback_capacity;
+
 void region_find(wgpu::CommandEncoder& encoder) {
  const char* setting=std::getenv("SMB_GPU_TILE_SIZE");unsigned requested=setting?std::atoi(setting):16;
  region_tile_size=requested==32||requested==64?requested:16;
@@ -138,8 +146,9 @@ void region_find(wgpu::CommandEncoder& encoder) {
  unsigned columns=(width+region_tile_size-1)/region_tile_size,rows=(height+region_tile_size-1)/region_tile_size;
  region_bounds_bytes=16+uint64_t(columns)*rows*20;
  uint32_t parameters[8]={0,columns,columns*rows,0,0,0,shift,0};webgpu::g_queue.WriteBuffer(region_params,0,parameters,sizeof parameters);
- std::vector<uint32_t> initial(region_bounds_bytes/4,0);initial[0]=width;initial[1]=height;
- webgpu::g_queue.WriteBuffer(region_bounds,0,initial.data(),region_bounds_bytes);
+ region_initial_bounds.assign(region_bounds_bytes/4,0);
+ region_initial_bounds[0]=width;region_initial_bounds[1]=height;
+ webgpu::g_queue.WriteBuffer(region_bounds,0,region_initial_bounds.data(),region_bounds_bytes);
  wgpu::BindGroupEntry entries[5]{};
  entries[0].binding=0;entries[0].textureView=color.CreateView();
  entries[1].binding=1;entries[1].textureView=transmittance.CreateView();
@@ -156,14 +165,20 @@ int region_pack() {
  const auto* b=static_cast<const uint32_t*>(region_bounds_readback.GetConstMappedRange(0,region_bounds_bytes));
  if(!b){region_bounds_readback.Unmap();return -5;}
  unsigned x0=b[0],y0=b[1],x1=b[2],y1=b[3];
- unsigned columns=(width+region_tile_size-1)/region_tile_size,rows=(height+region_tile_size-1)/region_tile_size;std::vector<unsigned char> mask(columns*rows,0);
+ unsigned columns=(width+region_tile_size-1)/region_tile_size,rows=(height+region_tile_size-1)/region_tile_size;
+ auto& mask=region_tile_mask;
+ mask.assign(columns*rows,0);
  for(unsigned y=0;y<rows;y++)for(unsigned x=0;x<columns;x++)if(b[4+y*columns+x]&1) {
   for(unsigned ny=y?y-1:0;ny<std::min(rows,y+2);ny++)for(unsigned nx=x?x-1:0;nx<std::min(columns,x+2);nx++)mask[ny*columns+nx]=1;
  }
  region_tiles.clear();
  if(!std::getenv("SMB_GPU_RECT_TRANSFER")) {
-  std::vector<std::array<uint32_t,4>> values;
-  std::vector<unsigned> previous(columns,UINT32_MAX),current(columns,UINT32_MAX);
+  auto& values=region_tile_values;
+  auto& previous=region_previous_row;
+  auto& current=region_current_row;
+  values.clear();
+  previous.assign(columns,UINT32_MAX);
+  current.resize(columns);
   auto value_at=[&](unsigned i){std::array<uint32_t,4> value;std::memcpy(value.data(),b+4+columns*rows+i*4,16);return value;};
   for(unsigned y=0;y<rows;y++) {
    std::fill(current.begin(),current.end(),UINT32_MAX);
@@ -212,17 +227,20 @@ int region_pack() {
   bytes=uint64_t(region_color_pitch+2*region_plane_pitch)*region_height;
  }
  if(bytes>limits.maxStorageBufferBindingSize||bytes>limits.maxBufferSize)return -6;
- if(bytes>region_capacity) {
-  /* Animation/effects change tile counts almost every frame. Grow geometrically
-   * so a slightly larger pose cannot churn large GPU and staging allocations. */
-  uint64_t reserve=std::max(bytes,std::min<uint64_t>(full_bytes,limits.maxStorageBufferBindingSize));
-  uint64_t capacity=65536;while(capacity<reserve)capacity*=2;
-  region_capacity=std::min<uint64_t>(capacity,limits.maxBufferSize);
-  wgpu::BufferDescriptor buffer{};buffer.size=region_capacity;
-  buffer.usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopySrc;region_storage=webgpu::g_device.CreateBuffer(&buffer);
-  if(std::getenv("SMB_GPU_TIMING"))fprintf(stderr,"SMB REGION CAPACITY bytes=%llu\n",(unsigned long long)region_capacity);
+ if(bytes>region_capacity||bytes>region_readback_capacity) {
+  /* Grow toward the actual packed image, never preallocate a full
+   * frame for a fighter, HUD, or small particle effect. */
+  uint64_t capacity=65536;while(capacity<bytes)capacity*=2;
+  capacity=std::min({capacity,limits.maxBufferSize,full_bytes});
+  wgpu::BufferDescriptor buffer{};
+  buffer.size=capacity;
+  buffer.usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopySrc;
+  region_storage=webgpu::g_device.CreateBuffer(&buffer);
+  buffer.usage=wgpu::BufferUsage::CopyDst|wgpu::BufferUsage::MapRead;
+  region_readback=webgpu::g_device.CreateBuffer(&buffer);
+  region_capacity=region_readback_capacity=capacity;
+  if(std::getenv("SMB_GPU_TIMING"))fprintf(stderr,"SMB REGION CAPACITY bytes=%llu\n",(unsigned long long)capacity);
  }
- region_readback=readback;
  uint32_t parameters[8]={region_tiles.empty()?region_x:region_tile_size,region_y,region_width,region_height,region_color_pitch,region_plane_pitch,region_tile_columns,(uint32_t)region_tiles.size()};
  webgpu::g_queue.WriteBuffer(region_params,0,parameters,sizeof parameters);
  if(!region_tiles.empty())webgpu::g_queue.WriteBuffer(region_tile_buffer,0,region_tiles.data(),region_tiles.size()*sizeof(SmbTransferTile));

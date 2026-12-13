@@ -4,6 +4,7 @@ from pathlib import Path
 from build_paths import project_root
 import shutil,re,os
 from build_host import copy_build_source
+from prepare_pause import pause_sources
 HERE=Path(__file__).resolve().parent
 ROOT=project_root(__file__)
 SOURCE=Path(os.environ.get('SMB_HOST_SOURCE_DIR',str(ROOT/'work/sm64ex-source')))
@@ -37,7 +38,7 @@ def controller_hotplug_cleanup(source):
         source=source.replace(block,'    if(!getenv("SM64_MELEE_LIBRARY")) { /* Native right stick is C attacks; camera uses LB. */\n'+block+'\n    }')
     return source
 
-for name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
+for name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
     copy_build_source(HERE/name,SOURCE/'src/pc'/name)
 
 def edit(path,before,after):
@@ -170,6 +171,10 @@ if '#include "../sm64_gl_composite.inc"' not in s:
     s=s[:index]+'#include "../sm64_gl_composite.inc"\n'+s[index:]
     p.write_text(s)
 
+edit(Path('src/game/mario_actions_submerged.c'),'static u32 perform_water_full_step(struct MarioState *m, Vec3f nextPos)',
+     'u32 perform_water_full_step(struct MarioState *m, Vec3f nextPos)')
+edit(Path('src/game/mario_actions_submerged.c'),'static void apply_water_current(struct MarioState *m, Vec3f step)',
+     'void apply_water_current(struct MarioState *m, Vec3f step)')
 edit(Path('src/game/mario.c'),'int smb_host_frame(struct MarioState* m);',
      'int smb_host_frame(struct MarioState* m);\nvoid smb_host_post_interactions(struct MarioState* m);')
 edit(Path('src/game/mario.c'),'        mario_process_interactions(gMarioState);',
@@ -277,7 +282,7 @@ b=s.index('            if (node->header.gfx.node.children != NULL) {',s.index('G
 if a<0:a=b
 s=s[:a]+"""            if (fighterMesh != NULL) {
                 struct GraphNodeShadow shadow = {0};
-                shadow.shadowScale=100;shadow.shadowSolidity=0xB4;shadow.shadowType=SHADOW_CIRCLE_PLAYER;
+                shadow.shadowScale=100;shadow.shadowSolidity=0xB4;shadow.shadowType=SHADOW_CIRCLE_FIGHTER;
                 s32 oldAnim=gCurAnimEnabled;struct GraphNodeObject* oldOwner=gCurGraphNodeObject;
                 gCurAnimEnabled=0;gCurGraphNodeObject=(struct GraphNodeObject*)node;
                 geo_process_shadow(&shadow);
@@ -331,7 +336,22 @@ if 'void smb_host_coin(struct MarioState*,int);' not in s:s=s.replace('u32 inter
 s=s.replace('    smb_host_coin(m,o->oDamageOrCoinValue);\n','')
 a=s.rindex('u32 interact_coin(');b=s.index('\nu32 ',a+4)
 part=s[a:b].replace('m->healCounter += 4 * o->oDamageOrCoinValue;', 'm->healCounter += 4 * o->oDamageOrCoinValue;\n    smb_host_coin(m,o->oDamageOrCoinValue);')
-s=s[:a]+part+s[b:];p.write_text(s)
+from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources
+s=s[:a]+part+s[b:]
+p.write_text(bowser_fire_source(cap_pickup_source(s)))
+for name,source in metal_switch_sources(lambda name:(SOURCE/name).read_text(),coop=False).items():
+    (SOURCE/name).write_text(source)
+
+p=SOURCE/'src/game/behaviors/recovery_heart.inc.c';s=p.read_text()
+if 'smb_host_recovery_heart' not in s:
+    s='int smb_host_recovery_heart(struct MarioState*,int);\n'+s
+    s=s.replace('    if (obj_check_if_collided_with_object(o, gMarioObject)) {',
+        '    int touched = obj_check_if_collided_with_object(o, gMarioObject);\n'
+        '    int melee = smb_host_recovery_heart(&gMarioStates[0], touched && !o->oSpinningHeartPlayedSound);\n'
+        '    if (touched) {',1)
+    s=s.replace('        gMarioStates[0].healCounter += 4;',
+                '        if (!melee) gMarioStates[0].healCounter += 4;',1)
+    p.write_text(s)
 
 # Temporary focus bias is consumed by Lakitu smoothing, then removed so the
 # following stock camera frame never accumulates a previous combat offset.
@@ -594,3 +614,6 @@ if '    smb_host_frozen_presentation();' not in t:
 
 from prepare_world_repairs import world_repair_sources
 for name,text in world_repair_sources(lambda name:(SOURCE/name).read_text()).items():(SOURCE/name).write_text(text)
+
+for pause_path, pause_source in pause_sources(lambda name: (SOURCE/name).read_text()).items():
+    (SOURCE/pause_path).write_text(pause_source)

@@ -23,19 +23,20 @@ static int smb_actor_cylinder_touches(Fighter* fp,const SmbHit* hit) {
     return 0;
 }
 int smb_embed_actor_world_hit(unsigned seat,unsigned sub,const SmbHit* hit,unsigned flags) {
-    if(!ready||seat<1||seat>3||sub>1||!hit||flags>15||!smb_net_hit_valid(hit))return -1;
+    if(!ready||seat>3||sub>1||!hit||flags>15||!smb_net_hit_valid(hit))return -1;
     HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(!object)return 0;
     Fighter* fp=object->user_data;
     if(fp->is_sleeping||smb_native_remote_controlled(fp)||fp->stamina_dead||fp->x1988||fp->x198C||fp->x221A_b5||fp->x2226_b4||(fp->is_metal&&!(flags&8)))return 0;
     if(!(flags&1)&&!((flags&4)?smb_actor_cylinder_touches(fp,hit):smb_net_touches(fp,hit)))return 0;
     if(flags&8)return 3; /* Contact query for fatal interactions, no hit state. */
-    int shield=ftLib_IsShielding(object);
-    if((flags&2)&&shield){ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);shield=0;}
-    smb_native_grab_interrupt(fp);smb_net_damage(fp,hit,NULL);
-    if((flags&2)&&!shield) {
-        fp->x8c_kb_vel.y=fmaxf(3.5f,fp->x8c_kb_vel.y);fp->fall_fast=false;
+    if(flags&2) {
+        const float push[3]={0,hit->damage,0};
+        smb_native_lava_bounce(fp,push);
+        return 1;
     }
-    fprintf(stderr,"SMB NPC WORLD HIT seat=%u sub=%u source=%u damage=%.2f percent=%.2f motion=%u lava=%u shield=%d\n",
+    int shield=ftLib_IsShielding(object);
+    smb_native_grab_interrupt(fp);smb_net_damage(fp,hit,NULL);
+    if(seat||getenv("SMB_SMOKE"))fprintf(stderr,"SMB NPC WORLD HIT seat=%u sub=%u source=%u damage=%.2f percent=%.2f motion=%u lava=%u shield=%d\n",
         seat,sub,hit->source,hit->damage,fp->dmg.x1830_percent,fp->motion_id,(flags>>1)&1,shield);
     return shield?2:1;
 }
@@ -76,7 +77,8 @@ static void smb_native_actor_world_test(void) {
     SmbHit lava=hit;lava.damage=24;lava.element=1;lava.kb_angle=80;
     int metal=fp->is_metal&&smb_embed_actor_world_hit(3,0,&lava,3)==0&&fp->dmg.x1830_percent==before;
     int fatal_metal=smb_embed_actor_world_hit(3,0,&hit,13)==3&&fp->dmg.x1830_percent==before;
-    ftCo_800C8540(object);int bounce=smb_embed_actor_world_hit(3,0,&lava,3)==1&&fp->x8c_kb_vel.y>=3.5f;
+    ftCo_800C8540(object);int bounce=smb_embed_actor_world_hit(3,0,&lava,3)==1&&
+        fp->motion_id==ftCo_MS_DamageFlyHi&&fp->x8c_kb_vel.y>=3.65f;
     HSD_GObj* partner=Player_GetEntityAtIndex(3,1);
     int nana=partner&&smb_embed_actor_world_ko(3,1)>0&&((Fighter*)partner->user_data)->is_sleeping&&!fp->is_sleeping;
     fprintf(stderr,"SMB NPC ENV TEST NATIVE %s contact=%d separated=%d shield=%d metal=%d fatal_metal=%d lava=%d nana=%d\n",normal&&separated&&shield&&metal&&fatal_metal&&bounce&&nana?"PASS":"FAIL",normal,separated,shield,metal,fatal_metal,bounce,nana);

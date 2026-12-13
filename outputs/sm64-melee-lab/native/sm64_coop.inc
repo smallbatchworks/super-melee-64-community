@@ -21,7 +21,7 @@ void smb_coop_send(SmbRemote* state) {
     memcpy(state->facing,snapshot.facing,sizeof state->facing);
     state->velocity[0]=snapshot.vx;state->velocity[1]=snapshot.vy;state->velocity[2]=snapshot.vz;
     unsigned carry_caps=0;
-    if(!active&&embedded_actor_state) {
+    if((!active||smb_vine_live())&&embedded_actor_state) {
         /* Host-owned interactions animate the real native bones without a
          * gameplay step. Export that current pose, not the last combat tick. */
         SmbFighterState pose;
@@ -32,6 +32,7 @@ void smb_coop_send(SmbRemote* state) {
             memset(state->velocity,0,sizeof state->velocity);
         }
         if(state->partner_active&&!embedded_actor_state(0,1,&pose))state->partner=pose;
+        if(smb_vine_live()){state->grounded=0;state->partner.grounded=0;}
         float yaw;smb_host_presentation_transform(state->position,&yaw);
         state->facing[0]=sinf(yaw);state->facing[1]=0;state->facing[2]=cosf(yaw);
         if(gMarioStates[0].action==ACT_SHOT_FROM_CANNON)for(unsigned k=0;k<3;k++)state->velocity[k]=gMarioStates[0].vel[k]*.05f;

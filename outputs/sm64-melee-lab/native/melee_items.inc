@@ -71,6 +71,35 @@ static unsigned smb_item_flags(Item* item) {
     if(item->kind==It_Kind_Link_Bomb||item->kind==It_Kind_CLink_Bomb)flags|=2;
     if(item->kind==It_Kind_Link_Arrow||item->kind==It_Kind_CLink_Arrow)flags|=4;
     if(item->xDC8_word.flags.x13)flags|=8;
+    switch(item->kind) {
+        case It_Kind_Mario_Fire:
+        case It_Kind_Luigi_Fire:
+        case It_Kind_DrMario_Vitamin:
+        case It_Kind_Link_Boomerang:
+        case It_Kind_CLink_Boomerang:
+        case It_Kind_Link_Arrow:
+        case It_Kind_CLink_Arrow:
+        case It_Kind_Fox_Laser:
+        case It_Kind_Falco_Laser:
+        case It_Kind_Seak_NeedleThrow:
+        case It_Kind_F_Flower_Flame:
+        case It_Kind_Koopa_Flame:
+        case It_Kind_Lizardon_Flame1:
+        case It_Kind_Lizardon_Flame2:
+        case It_Kind_Lizardon_Flame3:
+        case It_Kind_Lizardon_Flame4:
+        case It_Kind_Kirby_MarioFire:
+        case It_Kind_Kirby_LuigiFire:
+        case It_Kind_Kirby_DrMarioVitamin:
+        case It_Kind_Kirby_LinkArrow:
+        case It_Kind_Kirby_CLinkArrow:
+        case It_Kind_Kirby_FoxLaser:
+        case It_Kind_Kirby_FalcoLaser:
+        case It_Kind_Kirby_SeakNeedleThrow:
+        case It_Kind_Kirby_KoopaFlame:
+            flags|=SMB_HIT_LIGHT_PROJECTILE;
+            break;
+    }
     return flags;
 }
 static void smb_hit(SmbOutput* out,HitCapsule* hit,unsigned source,unsigned kind,unsigned flags,float scale,unsigned index,unsigned owner,unsigned owner_sub) {

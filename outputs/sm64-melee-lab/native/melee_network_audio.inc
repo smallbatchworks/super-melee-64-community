@@ -242,6 +242,10 @@ int smb_embed_remote_sounds(unsigned peer,const SmbSound* events,unsigned count)
             if(getenv("SMB_SMOKE")&&getenv("SMB_PICHU_TRACE"))fprintf(stderr,"SMB PICHU RUN motion=%d sound=%d authored=%u mixed=%u\n",fp->motion_id,sound,volume,volume*3/5); \
             volume=volume*3/5; \
         } \
+        if(!smb_audio_depth&&fp&&fp->kind==38&&(type==SMB_SOUND_VOICE30||type==SMB_SOUND_VOICE42)) { \
+            if(getenv("SMB_SMOKE")&&getenv("SMB_SOUND_TRACE"))fprintf(stderr,"SMB DEDEDE VOICE authored=%u mixed=%u\n",volume,(volume*7+5)/10); \
+            volume=(volume*7+5)/10; \
+        } \
         smb_audio_fighter(fp,type,sound,volume,pan);smb_audio_depth++; \
         smb_audio_orig_##name(fp,sound,volume,pan);smb_audio_depth--; \
     }

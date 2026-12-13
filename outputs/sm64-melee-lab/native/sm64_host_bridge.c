@@ -42,6 +42,8 @@ void smb_record_stop(void);
 void smb_record_melee_audio(const float*,unsigned);
 void smb_host_key(int,int);
 static int connection=-1, active, world_carry;
+static int smb_vine_live(void);
+static int smb_overhead_hanging(unsigned action);
 static int recording_scene_ready;
 int smb_record_scene_ready(void){return recording_scene_ready;}
 static struct Object* native_grab_target;
@@ -210,7 +212,10 @@ static int controller_camera_modifier,controller_options_button,controller_optio
 static int controller_vertical;
 static float camera_pitch;
 static int controller_active;
-static unsigned controller_buttons;
+static unsigned controller_buttons, controller_physical, controller_triggers;
+static int smb_pause_exit_pending;
+static int smb_pause_melee_visible(void);
+static void smb_pause_stick(float*);
 static int controller_round_button,controller_round_latched;
 static int smb_round_controls_ready(void) {
     extern s16 sCurrPlayMode;
@@ -225,6 +230,8 @@ unsigned smb_host_keyboard_buttons(void);
 /* SDL semantic positions match Melee3D's default modern-controller layout. */
 void smb_host_controller_state(unsigned physical,float left,float right,int connected) {
     controller_active=connected;controller_buttons=0;controller_vertical=0;
+    controller_physical=connected?physical:0;
+    controller_triggers=connected?((left>.3f?1u:0u)|(right>.3f?2u:0u)):0;
     controller_camera_modifier=connected&&!!(physical&(1u<<SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
     controller_options_button=connected&&!!(physical&(1u<<SDL_CONTROLLER_BUTTON_BACK));
     controller_round_button=connected&&!!(physical&(1u<<SDL_CONTROLLER_BUTTON_LEFTSTICK));
@@ -297,7 +304,8 @@ int smb_host_camera(struct Camera* c) {
         gCameraMovementFlags&=~(CAM_MOVE_C_UP_MODE|CAM_MOVE_STARTED_EXITING_C_UP);
         if(c->mode==CAMERA_MODE_C_UP)set_camera_mode(c,c->defMode,1);
         float look=character_menu_open==3?0:controller_look[1]+controller_vertical+host_keys[SDL_SCANCODE_UP]-host_keys[SDL_SCANCODE_DOWN];
-        float target=active&&!c->cutscene?fmaxf(-1,fminf(1,look))*.32f:0;
+        int hanging=gMarioState&&smb_overhead_hanging(gMarioState->action);
+        float target=(active||hanging)&&!c->cutscene?fmaxf(-1,fminf(1,look))*.32f:0;
         camera_pitch+=(target-camera_pitch)*.18f;
         /* Retain the ten-star sunlight entrance with momentary look. */
         static unsigned sunlight;
@@ -391,13 +399,25 @@ static int smb_camera_solid_ray;
 static int smb_ferris_platform(const struct Object* object) {
     return object&&(object->activeFlags&ACTIVE_FLAG_ACTIVE)&&object->behavior==segmented_to_virtual(bhvFerrisWheelPlatform);
 }
+static int smb_floating_deck(const struct Surface* surface) {
+    if(!surface||!surface->object||surface->normal.y<.7f)return 0;
+    const BehaviorScript* behavior=surface->object->behavior;
+    return behavior==segmented_to_virtual(bhvWdwSquareFloatingPlatform)||
+           behavior==segmented_to_virtual(bhvWdwRectangularFloatingPlatform)||
+           behavior==segmented_to_virtual(bhvJrbFloatingPlatform);
+}
+static struct Surface* smb_floating_deck_crossing(const Vec3f position,float from,float* height) {
+    if((gCurrLevelNum!=LEVEL_WDW&&gCurrLevelNum!=LEVEL_JRB)||position[1]>from+4.f)return NULL;
+    struct Surface* floor=NULL;
+    *height=find_floor(position[0],from+36.f,position[2],&floor);
+    if(!smb_floating_deck(floor)||*height>from+20.f||position[1]>*height+4.f||position[1]<*height-100.f)return NULL;
+    return floor;
+}
 #ifdef SMB_COOP_CAMPAIGN
-static int smb_interpolate_platform_rider(const struct Object* object) {
-    if(!object||!(object->activeFlags&ACTIVE_FLAG_ACTIVE))return 0;
-    return smb_ferris_platform(object)||object->behavior==segmented_to_virtual(bhvMeshElevator)||
-        object->behavior==segmented_to_virtual(bhvGrindel)||object->behavior==segmented_to_virtual(bhvSpindel)||
-        object->behavior==segmented_to_virtual(bhvPyramidElevator)||
-        object->behavior==segmented_to_virtual(bhvHorizontalGrindel);
+static const struct Object* smb_rider_platform(const struct MarioState* m) {
+    if(!snapshot.grounded||!m->floor)return NULL;
+    const struct Object* platform=m->floor->object;
+    return platform&&(platform->activeFlags&ACTIVE_FLAG_ACTIVE)?platform:NULL;
 }
 #endif
 int smb_camera_include_hidden_wall(const struct Surface* wall) {
@@ -418,8 +438,140 @@ static float smb_camera_scenery_ray(const float* from,const float* to) {
     gCheckingSurfaceCollisionsForCamera=previous;smb_camera_solid_ray=solid;
     return wall?fmaxf(0,fminf(1,smb_cam_distance(from,hit)/length)):1;
 }
+static int smb_ttm_stream(const Vec3f p) {
+    return gCurrLevelNum==LEVEL_TTM&&gCurrentArea&&gCurrentArea->index==1&&
+        p[0]>-2055&&p[0]<1960&&p[2]>2750&&p[2]<5100&&p[1]>-5750&&p[1]<-4240;
+}
+static float smb_ttm_stream_ray(const float* from,const float* to) {
+    /* The rock beside the stream has one-sided camera collision. Check the
+     * opposite direction so the camera cannot emerge from inside the bank. */
+    float forward=smb_camera_scenery_ray(from,to);
+    float reverse=smb_camera_scenery_ray(to,from);
+    return reverse<.999f?fminf(forward,1.f-reverse):forward;
+}
+static struct {
+    int active;
+    unsigned generation,button_latch,cooldown;
+    Vec3f normal;
+} smb_vine;
+static int smb_vine_live(void) {
+    return smb_vine.active&&smb_vine.generation==world_generation;
+}
+static float smb_manual_yaw_step(void);
+static struct {
+    int live;
+    unsigned generation,timer,release;
+    float orbit,target,pitch,radius;
+    Vec3f offset,eye;
+} smb_vine_camera;
+static int smb_host_vine_view(struct Camera* c) {
+    struct MarioState* m=gMarioState;
+    if(smb_vine_camera.generation!=world_generation||c->cutscene)
+        memset(&smb_vine_camera,0,sizeof smb_vine_camera);
+    if(!smb_vine_live()||!m||c->cutscene) {
+        if(smb_vine_camera.live)smb_vine_camera.release=gGlobalTimer+9;
+        smb_vine_camera.live=0;
+        return 0;
+    }
+    const float wall_yaw=(float)atan2((double)smb_vine.normal[0],(double)smb_vine.normal[2]);
+    Vec3f aim={m->pos[0],m->pos[1]+110.f,m->pos[2]};
+    if(!smb_vine_camera.live) {
+        float x=gLakituState.pos[0]-aim[0],z=gLakituState.pos[2]-aim[2];
+        float yaw=(float)atan2((double)x,(double)z)-wall_yaw;
+        yaw=(float)atan2((double)sinf(yaw),(double)cosf(yaw));
+        smb_vine_camera.orbit=fmaxf(-.92f,fminf(.92f,yaw));
+        smb_vine_camera.target=copysignf(fmaxf(.30f,fminf(.58f,fabsf(yaw))),yaw);
+        smb_vine_camera.pitch=fmaxf(-.3f,fminf(.6f,(float)atan2((double)(gLakituState.pos[1]-aim[1]),(double)hypotf(x,z))));
+        smb_vine_camera.radius=fmaxf(560.f,fminf(910.f,hypotf(x,z)));
+        smb_vine_camera.live=1;smb_vine_camera.generation=world_generation;
+        smb_vine_camera.timer=gGlobalTimer-1;smb_vine_camera.release=0;
+        vec3f_set(smb_vine_camera.eye,aim[0]+smb_vine.normal[0]*620.f,
+            aim[1]-80.f,aim[2]+smb_vine.normal[2]*620.f);
+    }
+    if(smb_vine_camera.timer!=gGlobalTimer) {
+        smb_vine_camera.timer=gGlobalTimer;
+        smb_vine_camera.target=fmaxf(-1.15f,fminf(1.15f,smb_vine_camera.target+smb_manual_yaw_step()));
+        smb_vine_camera.orbit+=(smb_vine_camera.target-smb_vine_camera.orbit)*.26f;
+        smb_vine_camera.pitch+=(.18f+camera_pitch-smb_vine_camera.pitch)*.22f;
+        smb_vine_camera.radius+=(740.f-smb_vine_camera.radius)*.2f;
+    }
+    float yaw=wall_yaw+smb_vine_camera.orbit,pitch=smb_vine_camera.pitch;
+    float radius=smb_vine_camera.radius,flat=radius*cosf(pitch);
+    Vec3f eye={aim[0]+sinf(yaw)*flat,aim[1]+sinf(pitch)*radius,aim[2]+cosf(yaw)*flat};
+    float clear=smb_cam_probe(aim,eye,smb_ttm_stream_ray);
+    if(clear<300.f) {
+        /* Probe around shelves while staying on the outside of the ivy. */
+        const float alternate[]={smb_vine_camera.orbit,smb_vine_camera.orbit*.6f,0.f};
+        for(unsigned i=0;i<3&&clear<340.f;i++)for(int side=-1;side<=1;side+=2) {
+            float angle=wall_yaw+alternate[i];
+            Vec3f next={aim[0]+sinf(angle)*radius*.94f,aim[1]+side*radius*.30f,aim[2]+cosf(angle)*radius*.94f};
+            float open=smb_cam_probe(aim,next,smb_ttm_stream_ray);
+            if(open>clear){clear=open;memcpy(eye,next,sizeof eye);}
+        }
+    }
+    if(clear<225.f) {
+        /* The headroom fan can start inside a shelf next to the ivy.
+         * Hold the preceding view through that brief transition. Aimed at
+         * the fighter, it keeps usable separation until the fan clears. */
+        memcpy(eye,smb_vine_camera.eye,sizeof eye);
+        float open=smb_camera_scenery_ray(aim,eye);
+        if(open<.999f&&smb_cam_distance(aim,eye)*open>225.f)
+            for(unsigned i=0;i<3;i++)eye[i]=aim[i]+(eye[i]-aim[i])*open*.93f;
+    }
+    memcpy(smb_vine_camera.eye,eye,sizeof eye);
+    for(unsigned i=0;i<3;i++)smb_vine_camera.offset[i]=eye[i]-aim[i];
+    memcpy(gLakituState.pos,eye,sizeof eye);memcpy(gLakituState.focus,aim,sizeof aim);
+    smb_camera_safe.live=0;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_CAMERA_TRACE"))
+        fprintf(stderr,"SMB VINE CAMERA frame=%u orbit=%.4f target=%.4f pitch=%.4f radius=%.2f ray=%.3f\n",
+            frames,smb_vine_camera.orbit,smb_vine_camera.target,pitch,smb_cam_distance(aim,eye),smb_ttm_stream_ray(aim,eye));
+    return 1;
+}
+static void smb_vine_camera_release(Vec3f eye,Vec3f focus,const Vec3f anchor) {
+    if(smb_vine_camera.release<=gGlobalTimer)return;
+    float weight=(smb_vine_camera.release-gGlobalTimer)/9.f;
+    Vec3f blend,aim;
+    for(unsigned i=0;i<3;i++) {
+        blend[i]=eye[i]+weight*(anchor[i]+smb_vine_camera.offset[i]-eye[i]);
+        aim[i]=focus[i]+weight*(anchor[i]-focus[i]);
+    }
+    if(smb_cam_probe(aim,blend,smb_ttm_stream_ray)<240.f)return;
+    memcpy(eye,blend,sizeof blend);memcpy(focus,aim,sizeof aim);
+}
 static int smb_overhead_hanging(unsigned action) {
     return action==ACT_START_HANGING||action==ACT_HANGING||action==ACT_HANG_MOVING;
+}
+
+static int smb_ttm_overhead_view(struct Camera* c) {
+    static SmbCameraSafe safe;
+    static unsigned generation,timer;
+    static float yaw,target;
+    struct MarioState* m=gMarioState;
+    if(!m||gCurrLevelNum!=LEVEL_TTM||!m->area||m->area->index!=1||
+        !smb_overhead_hanging(m->action)||c->cutscene) {
+        safe.live=0;
+        return 0;
+    }
+    int entered=!safe.live||generation!=world_generation;
+    if(entered){
+        float x=gLakituState.pos[0]-gLakituState.focus[0];
+        float z=gLakituState.pos[2]-gLakituState.focus[2];
+        yaw=target=(float)atan2((double)x,(double)z);
+        generation=world_generation;safe.live=0;
+    }
+    if(entered||timer!=gGlobalTimer) {
+        target+=smb_manual_yaw_step();
+        yaw+=(target-yaw)*.24f;
+        timer=gGlobalTimer;
+    }
+    Vec3f anchor={m->pos[0],m->pos[1]+92.f,m->pos[2]},focus;
+    memcpy(focus,anchor,sizeof focus);
+    float height=fminf(40.f,-38.f+camera_pitch*245.f);
+    Vec3f eye={focus[0]+sinf(yaw)*700.f,focus[1]+height,focus[2]+cosf(yaw)*700.f};
+    smb_camera_safe_step(&safe,((unsigned)gCurrLevelNum<<8)|m->area->index,gGlobalTimer,
+        anchor,eye,focus,fabsf(target-yaw)>.015f,0,smb_ttm_stream_ray);
+    memcpy(gLakituState.pos,eye,sizeof eye);memcpy(gLakituState.focus,focus,sizeof focus);
+    return 1;
 }
 
 static void smb_camera_fit_headroom(struct MarioState* m,float* anchor,float* focus) {
@@ -428,7 +580,9 @@ static void smb_camera_fit_headroom(struct MarioState* m,float* anchor,float* fo
     gCheckingSurfaceCollisionsForCamera=FALSE;
     float height=find_ceil(m->pos[0],m->pos[1]+10.f,m->pos[2],&ceiling);
     gCheckingSurfaceCollisionsForCamera=previous;
-    if(!ceiling||height>anchor[1]+85.f)return;
+    /* SM64's ceiling query tolerates some penetration. An underside below
+     * the fighter can be returned while standing on the top of a thin deck. */
+    if(!ceiling||height<=m->pos[1]||height>anchor[1]+85.f)return;
     anchor[1]=fminf(anchor[1],fminf(height-5.f,fmaxf(m->pos[1]+12.f,height-74.f)));
     if(focus[1]>anchor[1]+22.f)memcpy(focus,anchor,sizeof(Vec3f));
 }
@@ -481,6 +635,12 @@ static void smb_camera_fortress_view(struct Camera* c,float* eye,float* focus,in
     focus[0]=gMarioState->pos[0];focus[1]=gMarioState->pos[1]+125+combat_lift;focus[2]=gMarioState->pos[2];
     float distance=1100;eye[0]=focus[0]+sinf(yaw)*cosf(pitch)*distance;
     eye[1]=focus[1]+sinf(pitch)*distance;eye[2]=focus[2]+cosf(yaw)*cosf(pitch)*distance;
+}
+static int smb_camera_cave_platform(const struct MarioState* m) {
+    const struct Object* floor=m->floor?m->floor->object:NULL;
+    return floor&&gCurrLevelNum==LEVEL_HMC&&
+        (floor->behavior==segmented_to_virtual(bhvControllablePlatform)||
+         floor->behavior==segmented_to_virtual(bhvHmcElevatorPlatform));
 }
 static int smb_host_star_door_view(struct Camera* c) {
     static struct {int live,level,area;struct Object* object;float outward[3],side,eye[3],focus[3];} view;
@@ -589,7 +749,7 @@ static int smb_host_pole_view(struct Camera* c) {
     Vec3f anchor={m->pos[0],m->pos[1]+110,m->pos[2]},focus;
     memcpy(focus,anchor,sizeof focus);
     Vec3f eye={focus[0]+sinf(yaw)*740,focus[1]+175,focus[2]+cosf(yaw)*740};
-    int snap=smb_camera_safe_step(&safe,((unsigned)gCurrLevelNum<<8)|m->area->index,gGlobalTimer,anchor,eye,focus,turn!=0,smb_camera_scenery_ray);
+    int snap=smb_camera_safe_step(&safe,((unsigned)gCurrLevelNum<<8)|m->area->index,gGlobalTimer,anchor,eye,focus,turn!=0,0,smb_camera_scenery_ray);
     memcpy(gLakituState.pos,eye,sizeof eye);memcpy(gLakituState.focus,focus,sizeof focus);
 #ifdef SMB_COOP_CAMPAIGN
     if(entered||snap)gLakituState.skipCameraInterpolationTimestamp=gGlobalTimer;
@@ -604,7 +764,10 @@ static int smb_host_pole_view(struct Camera* c) {
 static struct {unsigned generation,timer;int live;float yaw;} smb_swim_view;
 static int smb_host_swim_view(struct Camera* c) {
     struct MarioState* m=gMarioState;
-    if(!active||!water_active||!m||m->action!=ACT_WATER_IDLE||c->cutscene) {
+    int caught=m&&m->action==ACT_CAUGHT_IN_WHIRLPOOL;
+    int shell=m&&(m->action==ACT_WATER_SHELL_SWIMMING||
+        (m->action==ACT_WATER_PUNCH&&m->heldObj&&m->heldObj->behavior==segmented_to_virtual(bhvKoopaShellUnderwater)));
+    if(!m||(!caught&&!shell&&(!active||!water_active||m->action!=ACT_WATER_IDLE||c->cutscene))) {
         smb_swim_view.live=0;
         return 0;
     }
@@ -619,23 +782,54 @@ static int smb_host_swim_view(struct Camera* c) {
         smb_swim_view.timer=gGlobalTimer;
     }
     Vec3f focus={m->pos[0],m->pos[1]+95,m->pos[2]},eye;
+    if(caught&&m->usedObj) {
+        /* The stock action rotates the player quickly near the center.
+         * Follow the whirlpool axis and keep looking from outside it. */
+        focus[0]=m->usedObj->oPosX;focus[2]=m->usedObj->oPosZ;
+        focus[1]=fmaxf(focus[1],m->usedObj->oPosY+380.f);
+    }
     float yaw=smb_swim_view.yaw;
     float pitch=fmaxf(-.45f,fminf(.55f,.14f+camera_pitch));
     float best=-1;
+    int stream=smb_ttm_stream(m->pos);
+    int wet_dry=gCurrLevelNum==LEVEL_WDW;
+    float reach=wet_dry?840.f:640.f;
+    SmbCameraRay cast=(stream||wet_dry)?smb_ttm_stream_ray:smb_camera_scenery_ray;
+    if(stream||wet_dry)smb_camera_fit_headroom(m,focus,focus);
     /* Keep the chosen azimuth in small rooms. A wall can shorten the view
      * or change its height without rotating the stick's reference direction. */
     static const float elevations[]={0,.25f,-.25f};
     for(unsigned i=0;i<3;i++) {
-        float y=pitch+elevations[i],r=640*cosf(y);
-        Vec3f candidate={focus[0]+sinf(yaw)*r,focus[1]+640*sinf(y),focus[2]+cosf(yaw)*r};
-        float distance=smb_cam_probe(focus,candidate,smb_camera_scenery_ray);
+        float y=pitch+elevations[i],r=reach*cosf(y);
+        Vec3f candidate={focus[0]+sinf(yaw)*r,focus[1]+reach*sinf(y),focus[2]+cosf(yaw)*r};
+        float distance=smb_cam_probe(focus,candidate,cast);
         if(distance>best){best=distance;memcpy(eye,candidate,sizeof eye);}
         if(distance>=300)break;
     }
+    if((caught||smb_ttm_stream(m->pos))&&best<300.f) {
+        static const float alternate_yaws[]={1.05f,-1.05f,2.09f,-2.09f,3.14159f};
+        for(unsigned i=0;i<sizeof alternate_yaws/sizeof alternate_yaws[0];i++) {
+            float side=yaw+alternate_yaws[i];
+            Vec3f candidate={focus[0]+sinf(side)*570.f,focus[1]+290.f,focus[2]+cosf(side)*570.f};
+            float distance=smb_cam_probe(focus,candidate,cast);
+            if(distance>best){best=distance;memcpy(eye,candidate,sizeof eye);}
+            if(best>=300.f)break;
+        }
+    }
+    int snap=0;
+    static SmbCameraSafe stream_view;
+    if(stream||wet_dry) {
+        Vec3f anchor;
+        memcpy(anchor,focus,sizeof anchor);
+        snap=smb_camera_safe_step(&stream_view,((unsigned)gCurrLevelNum<<8)|m->area->index,
+            gGlobalTimer,anchor,eye,focus,0,0,cast);
+    } else stream_view.live=0;
     memcpy(gLakituState.pos,eye,sizeof eye);memcpy(gLakituState.focus,focus,sizeof focus);
     smb_camera_safe.live=0;
 #ifdef SMB_COOP_CAMPAIGN
-    if(entered)gLakituState.skipCameraInterpolationTimestamp=gGlobalTimer;
+    if(entered||snap)gLakituState.skipCameraInterpolationTimestamp=gGlobalTimer;
+#else
+    (void)snap;
 #endif
     if(getenv("SMB_SMOKE")&&getenv("SMB_SWIM_VIEW_TRACE"))
         fprintf(stderr,"SMB SWIM VIEW frame=%u yaw=%.6f radius=%.4f clear=%.4f\n",frames,yaw,best,smb_camera_scenery_ray(focus,eye));
@@ -660,6 +854,8 @@ void smb_host_camera_pose(struct Camera* c) {
         }
         return;
     }
+    if(smb_host_vine_view(c))return;
+    if(smb_ttm_overhead_view(c))return;
     if(smb_host_star_door_view(c))return;
     if(smb_host_pole_view(c))return;
     if(smb_host_swim_view(c))return;
@@ -711,11 +907,100 @@ void smb_host_camera_pose(struct Camera* c) {
         smb_camera_control.valid=previous_valid&&smb_camera_control.generation==world_generation&&
             smb_camera_control.level==gCurrLevelNum&&smb_camera_control.area==gMarioState->area->index;
         int recovery=smb_camera_bowser_recovery(c,anchor,*eye,*focus);
-        int supported=recovery||smb_camera_readable_mode(c)||c->mode==CAMERA_MODE_BOSS_FIGHT||
+        /* The stock views in these rooms can place the camera under the
+         * fighter's walkway. Start the scenery search above the route. */
+        int volcano=gCurrLevelNum==LEVEL_LLL&&gMarioState->area->index==2;
+        int cave_walkway=gCurrLevelNum==LEVEL_COTMC||smb_camera_cave_platform(gMarioState);
+        const struct Object* floor_object=gMarioState->floor?gMarioState->floor->object:NULL;
+        int fire_sea_elevator=gCurrLevelNum==LEVEL_BITFS&&
+            ((floor_object&&floor_object->behavior==segmented_to_virtual(bhvActivatedBackAndForthPlatform))||
+             (fabsf(gMarioState->pos[0]-2867.f)<310.f&&fabsf(gMarioState->pos[2]-307.f)<310.f&&
+              gMarioState->pos[1]>-1550.f&&gMarioState->pos[1]<4150.f));
+        int elevated=active&&(volcano||cave_walkway||fire_sea_elevator)&&gMarioState->health>=0x100&&c->mode!=CAMERA_MODE_C_UP;
+        if(elevated) {
+            float stock=c->yaw*(6.28318530718f/65536.f);
+            float yaw=smb_camera_view_yaw(*eye,*focus,stock);
+            if(fire_sea_elevator&&smb_camera_control.valid&&!manual) {
+                float prior=smb_camera_control.yaw;
+                float delta=atan2f(sinf(yaw-prior),cosf(yaw-prior));
+                yaw=prior+fmaxf(-.04f,fminf(.04f,delta*.16f));
+            }
+            float pitch=fmaxf(.22f,fminf(.90f,(fire_sea_elevator?.60f:volcano?.54f:.42f)+camera_pitch));
+            float radius=fire_sea_elevator?940.f:volcano?820.f:740.f;
+            if(getenv("SMB_SMOKE")&&getenv("SMB_CAMERA_TRACE"))
+                fprintf(stderr,"SMB ELEVATED CAMERA frame=%u level=%d stockHeight=%.2f stockRadius=%.2f\n",
+                    frames,gCurrLevelNum,(*eye)[1]-anchor[1],smb_cam_distance(*eye,anchor));
+            memcpy(*focus,anchor,sizeof anchor);
+            (*eye)[0]=anchor[0]+sinf(yaw)*cosf(pitch)*radius;
+            (*eye)[1]=anchor[1]+sinf(pitch)*radius;
+            (*eye)[2]=anchor[2]+cosf(yaw)*cosf(pitch)*radius;
+            if(fire_sea_elevator) {
+                /* Stay above the clear shaft while the cage walls surround
+                 * the rider. A normal orbit fits only 200 units inside it. */
+                float shaft=fmaxf(0.f,fminf(1.f,(690.f-gMarioState->pos[1])/280.f));
+                Vec3f overhead={2867.f+sinf(yaw)*98.f,
+                    anchor[1]+fmaxf(530.f,fminf(790.f,690.f+camera_pitch*160.f)),
+                    307.f+cosf(yaw)*98.f};
+                for(unsigned i=0;i<3;i++)(*eye)[i]+=shaft*(overhead[i]-(*eye)[i]);
+            }
+        }
+        int docks_deck=active&&gCurrLevelNum==LEVEL_DDD&&gMarioState->area->index==2&&
+            !water_active&&gMarioState->pos[1]>gMarioState->waterLevel+80.f&&c->mode!=CAMERA_MODE_C_UP;
+        if(docks_deck) {
+            float stock=c->yaw*(6.28318530718f/65536.f);
+            float yaw=smb_camera_view_yaw(*eye,*focus,stock);
+            if(smb_camera_control.valid&&!manual) {
+                float prior=smb_camera_control.yaw;
+                float turn=atan2f(sinf(yaw-prior),cosf(yaw-prior));
+                yaw=prior+fmaxf(-.035f,fminf(.035f,turn*.12f));
+            }
+            float pitch=fmaxf(-.35f,fminf(.55f,.13f+camera_pitch));
+            float radius=720.f;
+            memcpy(*focus,anchor,sizeof anchor);
+            (*eye)[0]=anchor[0]+sinf(yaw)*cosf(pitch)*radius;
+            (*eye)[1]=anchor[1]+sinf(pitch)*radius;
+            (*eye)[2]=anchor[2]+cosf(yaw)*cosf(pitch)*radius;
+        }
+        unsigned camera_level=((unsigned)gCurrLevelNum<<8)|(unsigned)gMarioState->area->index;
+        static struct {unsigned generation,level,frame,until;int airborne;} landing;
+        int gameplay=active&&gMarioState->health>=0x100&&c->mode!=CAMERA_MODE_C_UP&&!attached;
+        if(!gameplay||landing.generation!=world_generation||landing.level!=camera_level||
+           (landing.frame!=gGlobalTimer&&landing.frame+1!=gGlobalTimer)) {
+            landing.generation=world_generation;landing.level=camera_level;
+            landing.airborne=0;landing.until=0;
+        }
+        if(landing.frame!=gGlobalTimer&&gameplay) {
+            int grounded=snapshot.grounded;
+            if(grounded&&landing.airborne)landing.until=gGlobalTimer+14;
+            landing.airborne=!grounded;
+        }
+        landing.frame=gGlobalTimer;
+        int landing_view=gameplay&&(landing.until>gGlobalTimer||
+            (!snapshot.grounded&&snapshot.vy<0&&gMarioState->floor&&
+             fabsf(gMarioState->pos[1]-gMarioState->floorHeight)<180.f));
+        int stream=smb_ttm_stream(gMarioState->pos);
+        int wet_dry=gameplay&&gCurrLevelNum==LEVEL_WDW;
+        if(wet_dry) {
+            float yaw=smb_camera_view_yaw(*eye,*focus,c->yaw*(6.28318530718f/65536.f));
+            if(smb_camera_control.valid) {
+                float old=smb_camera_control.yaw;
+                float difference=yaw-old;
+                float turn=(float)atan2((double)sinf(difference),(double)cosf(difference));
+                yaw=old+fmaxf(-.11f,fminf(.11f,turn*(manual?.28f:.15f)));
+            }
+            float pitch=.27f+camera_pitch*.65f;
+            float radius=990.f,flat=radius*cosf(pitch);
+            memcpy(*focus,anchor,sizeof anchor);
+            vec3f_set(*eye,anchor[0]+sinf(yaw)*flat,anchor[1]+sinf(pitch)*radius,anchor[2]+cosf(yaw)*flat);
+        }
+        int supported=stream||wet_dry||landing_view||docks_deck||elevated||recovery||smb_camera_readable_mode(c)||c->mode==CAMERA_MODE_BOSS_FIGHT||
             (active&&(c->mode==CAMERA_MODE_FIXED||c->mode==CAMERA_MODE_PARALLEL_TRACKING));
         if(!supported){smb_camera_control.valid=0;smb_camera_safe.live=0;smb_camera_clip_final(*eye,*focus);return;}
         smb_camera_fortress_view(c,*eye,*focus,manual);
-        int snap=smb_camera_safe_step(&smb_camera_safe,((unsigned)gCurrLevelNum<<8)|(unsigned)gMarioState->area->index,gGlobalTimer,anchor,*eye,*focus,manual,smb_camera_scenery_ray);
+        if(landing_view&&!manual&&!wet_dry)
+            smb_camera_landing_blend(&smb_camera_safe,camera_level,gGlobalTimer,anchor,*eye,*focus,smb_camera_scenery_ray);
+        int snap=smb_camera_safe_step(&smb_camera_safe,camera_level,gGlobalTimer,anchor,*eye,*focus,manual,elevated,(stream||wet_dry)?smb_ttm_stream_ray:smb_camera_scenery_ray);
+        smb_vine_camera_release(*eye,*focus,anchor);
         float stock=c->yaw*(6.28318530718f/65536.f);
         smb_camera_control.yaw=smb_camera_view_yaw(*eye,*focus,stock);
         smb_camera_control.valid=1;smb_camera_control.generation=world_generation;
@@ -745,6 +1030,7 @@ void smb_host_camera_pose(struct Camera* c) {
 }
 static void (*embedded_shutdown)(void);
 static void (*embedded_menu_pause)(int);
+static void (*embedded_pause_audio)(int);
 void smb_host_menu_native_audio(int paused){if(embedded_menu_pause)embedded_menu_pause(paused);}
 void smb_host_menu_network_tick(void) {
 #ifdef SMB_COOP_CAMPAIGN
@@ -769,6 +1055,7 @@ static int (*embedded_contact)(unsigned);
 static int (*embedded_impact)(unsigned,unsigned,const float*);
 static int (*embedded_scenery_impact)(float*);
 static int (*embedded_health)(float,float,float);
+static void (*embedded_recovery_heart)(void);
 static int (*embedded_actor_environment)(unsigned,unsigned,unsigned,float);
 static int (*embedded_actor_world_hit)(unsigned,unsigned,const SmbHit*,unsigned);
 static int (*embedded_actor_world_ko)(unsigned,unsigned);
@@ -807,7 +1094,16 @@ static void smb_hanging_displacement(struct MarioState*);
 static int smb_whomp_bounds(struct Object*,float*,float*);
 static int smb_whomp_touch(const SmbHit*,struct Object*);
 static int smb_host_crush(struct MarioState*);
-static void smb_host_move_feedback(struct MarioState*);
+extern void check_lava_boost(struct MarioState*);
+static struct {
+    unsigned generation, retry_frame;
+    float height;
+    int in_contact;
+} smb_lava_contact;
+static void smb_host_lava_contact(struct MarioState*);
+static int smb_host_lava_escape(struct MarioState*,float*);
+
+static void smb_host_move_feedback(struct MarioState*,unsigned);
 static int smb_attached(void) {return (snapshot.motion>=252&&snapshot.motion<=260)||snapshot.motion==262;}
 static void smb_host_release_session(void) {
     const char* path=getenv("SMB_SESSION_LOCK");const char* token=getenv("SMB_SESSION_INODE");
@@ -867,6 +1163,7 @@ void smb_host_boot(void) {
     embedded_vanish_probe=dlsym(handle,"smb_embed_vanish_probe");
     embedded_camera=dlsym(handle,"smb_embed_camera");
     embedded_menu_pause=dlsym(handle,"smb_audio_menu_pause");
+    embedded_pause_audio=dlsym(handle,"smb_embed_pause_audio");
     embedded_shutdown=dlsym(handle,"smb_embed_shutdown");
     embedded_render=dlsym(handle,"smb_embed_render");
     embedded_render_f16=dlsym(handle,"smb_embed_render_f16");
@@ -878,6 +1175,7 @@ void smb_host_boot(void) {
     embedded_impact=dlsym(handle,"smb_embed_impact");
     embedded_scenery_impact=dlsym(handle,"smb_embed_scenery_impact");
     embedded_health=dlsym(handle,"smb_embed_health");
+    embedded_recovery_heart=dlsym(handle,"smb_embed_recovery_heart");
     embedded_actor_state=dlsym(handle,"smb_embed_actor_state");
     embedded_actor_environment=dlsym(handle,"smb_embed_actor_environment");
     embedded_actor_world_hit=dlsym(handle,"smb_embed_actor_world_hit");
@@ -1047,15 +1345,31 @@ static void connect_worker(const char* path) {
 static void io_full(void* data,size_t size,int writing){(void)data;(void)size;(void)writing;fprintf(stderr,"SMB HOST FAIL legacy worker mode unavailable on Windows\n");exit(2);}
 static void connect_worker(const char* path){(void)path;fprintf(stderr,"SMB HOST FAIL use embedded library on Windows\n");exit(2);}
 #endif
+static int smb_castle_stage_hatch(const struct Surface* surface) {
+    if(gCurrLevelNum!=LEVEL_CASTLE||!gCurrentArea||gCurrentArea->index!=3||
+       surface->object||surface->normal.y<-.01f)return 0;
+    /* The basement stage hatch has a square inner rim and a beveled outer
+     * frame. Both are solid, but the hatch must permit an uninterrupted drop. */
+    const s16* vertices[]={surface->vertex1,surface->vertex2,surface->vertex3};
+    for(unsigned i=0;i<3;i++) {
+        const s16* p=vertices[i];
+        if(p[0]<3942||p[0]>4352||p[2]<1792||p[2]>2202||p[1]<-1279||p[1]>-972)return 0;
+    }
+    return 1;
+}
+
 static unsigned smb_host_surface_flags(const struct Surface* surface) {
     unsigned flags=surface->type==SURFACE_DEATH_PLANE?2:surface->type==SURFACE_CAMERA_BOUNDARY?1:0;
     if(surface->type==SURFACE_VANISH_CAP_WALLS)flags|=SMB_SURFACE_VANISH;
+    if(surface->type==SURFACE_INTANGIBLE)flags|=SMB_SURFACE_NO_WALL_JUMP;
+    if(smb_castle_stage_hatch(surface))flags|=SMB_SURFACE_NO_LEDGE;
     /* Painting sensors retain their existing collision/warp policy. */
     if(fabsf(surface->normal.y)<.01f&&surface->type>=SURFACE_PAINTING_WOBBLE_A6&&surface->type<=SURFACE_PAINTING_WARP_FC)flags=1;
     /* Reading resumes very close to a sign's board. A fresh native Fall can
      * catch that board before landing. Keep its floor/walls; exclude only
      * cliff eligibility, independently of fighter, costume or player role. */
-    if(surface->object&&(surface->object->oInteractionSubtype&INT_SUBTYPE_SIGN))flags|=SMB_SURFACE_NO_LEDGE;
+    if(surface->object&&(surface->object->oInteractionSubtype&INT_SUBTYPE_SIGN))
+        flags|=SMB_SURFACE_NO_LEDGE|SMB_SURFACE_NO_WALL_JUMP;
     if(surface->object&&surface->object->behavior==segmented_to_virtual(bhvEyerokHand)&&
        surface->object->oAction!=EYEROK_HAND_ACT_SLEEP) {
         flags|=SMB_SURFACE_NO_LEDGE;
@@ -1097,6 +1411,292 @@ static void smb_castle_basement_ramp(SmbSurface* a,SmbSurface* b) {
         s->type=SURFACE_DEFAULT;s->flags=SMB_SURFACE_NO_LEDGE;
     }
 }
+typedef struct {
+    s16 area, axis, left, right, first, top, bottom, height, step_depth, count;
+} SmbCastleFlight;
+
+/* Publish the castle's closely spaced risers as walkable slopes for fighters.
+ * The host keeps the original geometry, including the endless stair warp. */
+static void smb_castle_tiled_stairs(SmbSurface* surfaces,unsigned count) {
+    if(gCurrLevelNum!=LEVEL_CASTLE)return;
+    static const SmbCastleFlight flights[]={
+        {1,0,-613,-306,-4069,-4146,205,307,26,4},
+        {1,0,-511,51,1894,1971,205,307,26,4},
+        {1,2,-2431,-2175,-2226,-2047,-204,0,26,8},
+        {1,2,-25,538,-1919,-1842,-101,0,26,4},
+        {2,0,1520,2135,-3566,-3822,1203,1357,51,6},
+        {2,2,-460,51,1741,3789,1203,2253,51,41},
+        {2,2,-409,0,2544,-1091,3174,5018,51,72},
+        {3,0,-2841,-2482,3200,3277,-1381,-1279,26,4},
+        {3,2,3328,3635,-2047,-1868,-1279,-1074,26,8},
+        {3,2,3328,3635,-3276,-3455,-1279,-1074,26,8},
+        {3,2,-1535,-1228,1766,1587,-1279,-1074,26,8},
+    };
+    for(unsigned flight=0;flight<sizeof flights/sizeof flights[0];flight++) {
+        const SmbCastleFlight* f=&flights[flight];
+        if(f->area!=gCurrentArea->index)continue;
+        int axis=f->axis, across=2-axis;
+        const float left=f->left*.1f,right=f->right*.1f;
+        const float first=f->first*.1f,top=f->top*.1f;
+        const float bottom=f->bottom*.1f,height=f->height*.1f;
+        const float direction=top>first?1.f:-1.f;
+        const float base=first-f->step_depth*.1f*direction;
+        unsigned risers[144],found=0,expected=f->count*2;
+        for(unsigned i=0;i<count;i++) {
+            SmbSurface* s=&surfaces[i];
+            if((s->type!=SURFACE_DEFAULT&&s->type!=SURFACE_INSTANT_WARP_1B)||
+               s->flags||fabsf(s->normal[across])>.001f||fabsf(s->normal[1])>.001f||
+               s->normal[axis]*direction>-.999f)continue;
+            float low=s->vertices[1],high=low;
+            int matches=1;
+            for(unsigned j=0;j<9;j+=3) {
+                const float* p=s->vertices+j;
+                if((fabsf(p[across]-left)>.01f&&fabsf(p[across]-right)>.01f)||
+                   (p[axis]-first)*direction<-.01f||(top-p[axis])*direction<-.01f)matches=0;
+                low=fminf(low,p[1]);high=fmaxf(high,p[1]);
+            }
+            if(!matches||low<bottom-.01f||high>height+.01f||high-low<2.49f||high-low>2.61f)continue;
+            if(found==expected){found=0;break;}
+            risers[found++]=i;
+        }
+        if(found!=expected)continue;
+        for(unsigned i=0;i<found;i++)surfaces[risers[i]].flags=1;
+        const float corners[4][3]={
+            {left,bottom,base},{right,bottom,base},{right,height,top},{left,height,top}
+        };
+        const unsigned triangles[2][3]={{0,1,2},{0,2,3}};
+        int reverse=axis==2?direction>0.f:direction<0.f;
+        float run=fabsf(top-base),rise=height-bottom,length=hypotf(run,rise);
+        for(unsigned i=0;i<2;i++) {
+            SmbSurface* s=&surfaces[risers[i]];
+            for(unsigned j=0;j<3;j++) {
+                const float* corner=corners[triangles[i][reverse&&j?3-j:j]];
+                s->vertices[3*j+across]=corner[0];
+                s->vertices[3*j+1]=corner[1];
+                s->vertices[3*j+axis]=corner[2];
+            }
+            s->normal[across]=0.f;s->normal[1]=run/length;s->normal[axis]=-direction*rise/length;
+            s->type=SURFACE_DEFAULT;s->flags=SMB_SURFACE_NO_LEDGE;
+        }
+    }
+}
+
+/* The key-door spiral uses wedge treads. A straight bevel on each riser
+ * breaks contact at its ends and makes walking alternate with short falls. */
+static void smb_castle_spiral_triangle(SmbSurface* surface,const float* a,const float* b,const float* c) {
+    Vec3f ab,ac,normal;
+    for(unsigned k=0;k<3;k++){ab[k]=b[k]-a[k];ac[k]=c[k]-a[k];}
+    vec3f_set(normal,ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]);
+    if(normal[1]<0) {
+        const float* swap=b;b=c;c=swap;
+        for(unsigned k=0;k<3;k++)normal[k]=-normal[k];
+    }
+    float length=sqrtf(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2]);
+    memcpy(surface->vertices,a,sizeof(Vec3f));
+    memcpy(surface->vertices+3,b,sizeof(Vec3f));
+    memcpy(surface->vertices+6,c,sizeof(Vec3f));
+    for(unsigned k=0;k<3;k++)surface->normal[k]=normal[k]/length;
+    surface->type=SURFACE_DEFAULT;
+    surface->flags=SMB_SURFACE_NO_LEDGE;
+}
+static int smb_castle_spiral_center(const float* point) {
+    return fabsf(point[0]+127.9f)<.01f&&fabsf(point[2]-174.1f)<.01f;
+}
+static void smb_castle_key_spiral(SmbSurface* surfaces,unsigned count,SmbSurface* extra) {
+    enum { riser_count=23 };
+    Vec3f edge[riser_count+2]={{-76.7f,61.4f,174.1f}};
+    unsigned risers[riser_count][2], tread[riser_count+1];
+    unsigned matches[riser_count]={0};
+    float tread_height[riser_count+1]={61.4f};
+    for(unsigned i=0;i<count;i++) {
+        const SmbSurface* s=&surfaces[i];
+        if(s->type!=SURFACE_DEFAULT||s->flags||fabsf(s->normal[1])>.001f)continue;
+        const float* outside=NULL;
+        unsigned center=0;
+        float low=121,high=61;
+        for(unsigned v=0;v<9;v+=3) {
+            const float* p=s->vertices+v;
+            low=fminf(low,p[1]);high=fmaxf(high,p[1]);
+            if(smb_castle_spiral_center(p))center++;else outside=p;
+        }
+        if(!center||!outside||low<61.39f||high>120.31f||high-low<2.49f||high-low>2.61f||
+           fabsf(hypotf(outside[0]+127.9f,outside[2]-174.1f)-51.2f)>.35f)continue;
+        int step=(int)lroundf((low-61.4f)/2.56f);
+        if(step<0||step>=riser_count||matches[step]>=2)return;
+        risers[step][matches[step]++]=i;
+        vec3f_set(edge[step+1],outside[0],(low+high)*.5f,outside[2]);
+        tread_height[step+1]=high;
+    }
+    for(unsigned i=0;i<riser_count;i++)if(matches[i]!=2)return;
+    vec3f_set(edge[riser_count+1],edge[0][0],120.3f,edge[0][2]);
+    /* Verify the whole flight before changing any original surface. */
+    for(unsigned step=0;step<=riser_count;step++) {
+        float height=tread_height[step];
+        tread[step]=count;
+        for(unsigned i=0;i<count;i++) {
+            const SmbSurface* s=&surfaces[i];
+            if(s->type!=SURFACE_DEFAULT||s->flags||s->normal[1]<.999f)continue;
+            unsigned covered=0;
+            for(unsigned v=0;v<9;v+=3) {
+                const float* p=s->vertices+v;
+                if(fabsf(p[1]-height)>.01f)break;
+                if(smb_castle_spiral_center(p))covered|=1;
+                if(hypotf(p[0]-edge[step][0],p[2]-edge[step][2])<.01f)covered|=2;
+                if(hypotf(p[0]-edge[step+1][0],p[2]-edge[step+1][2])<.01f)covered|=4;
+            }
+            if(covered==7){tread[step]=i;break;}
+        }
+        if(tread[step]==count)return;
+    }
+    for(unsigned step=0;step<=riser_count;step++) {
+        const float* a=edge[step];const float* b=edge[step+1];
+        /* At the hub the tread narrows to a point. Keep full coverage there
+         * while spreading the rise over the entire step in the walking lane. */
+        Vec3f inner_a={-127.9f+(a[0]+127.9f)*.27f,a[1],174.1f+(a[2]-174.1f)*.27f};
+        Vec3f inner_b={-127.9f+(b[0]+127.9f)*.27f,b[1],174.1f+(b[2]-174.1f)*.27f};
+        Vec3f hub={-127.9f,tread_height[step],174.1f};
+        SmbSurface* strip_a=step<riser_count?&surfaces[risers[step][0]]:&extra[0];
+        SmbSurface* strip_b=step<riser_count?&surfaces[risers[step][1]]:&extra[1];
+        smb_castle_spiral_triangle(strip_a,inner_a,a,b);
+        smb_castle_spiral_triangle(strip_b,inner_a,b,inner_b);
+        smb_castle_spiral_triangle(&surfaces[tread[step]],hub,inner_a,inner_b);
+    }
+    if(getenv("SMB_SMOKE")) {
+        static int logged;
+        if(!logged++)fprintf(stderr,"SMB CASTLE KEY SPIRAL joined=%u\n",riser_count+1);
+    }
+}
+
+/* The front wall of the starting block extends through the walkable
+ * ramp connecting it to the lower platform. Keep both outer shoulders. */
+static void smb_bitfs_entry_seam(SmbSurface* surfaces,unsigned count,SmbSurface* extra) {
+    unsigned wall[2],found=0;
+    for(unsigned i=0;i<count;i++) {
+        SmbSurface* s=&surfaces[i];
+        if(s->flags||s->type!=SURFACE_DEFAULT||s->normal[0]<.999f)continue;
+        unsigned j=0;
+        for(;j<9;j+=3) {
+            const float* p=&s->vertices[j];
+            if(fabsf(p[0]+706.5f)>.01f||
+               (fabsf(p[1]+276.4f)>.01f&&fabsf(p[1]+307.1f)>.01f)||
+               (fabsf(p[2]+51.1f)>.01f&&fabsf(p[2]-51.2f)>.01f))break;
+        }
+        if(j!=9)continue;
+        if(found==2)return;
+        wall[found++]=i;
+    }
+    if(found!=2)return;
+    static const float spans[2][2]={{-51.1f,-30.6f},{30.7f,51.2f}};
+    for(unsigned i=0;i<2;i++) {
+        float left=spans[i][0],right=spans[i][1];
+        SmbSurface* original=&surfaces[wall[i]];
+        const float a[9]={-706.5f,-276.4f,right,-706.5f,-307.1f,right,-706.5f,-307.1f,left};
+        const float b[9]={-706.5f,-276.4f,right,-706.5f,-307.1f,left,-706.5f,-276.4f,left};
+        extra[i]=*original;
+        memcpy(original->vertices,a,sizeof a);
+        memcpy(extra[i].vertices,b,sizeof b);
+    }
+}
+
+/* The orange deck runs below two adjacent stone edges. Connect only the
+ * part of each edge covered by the deck, and keep the slope over the deck. */
+static void smb_bitfs_sliding_board(const struct Object* deck,SmbSurface* surfaces,unsigned count,
+                                  SmbSurface* docking) {
+    const float near_z=deck->oPosZ-188.f,far_z=deck->oPosZ+179.f;
+    const float min_x=deck->oPosX-361.f,max_x=deck->oPosX+355.f;
+    const float deck_height=deck->oPosY+109.f;
+    const float stone_edges[2]={922.f,1741.f};
+    const unsigned indices[2][3]={{0,1,2},{0,2,3}};
+    for(unsigned edge=0;edge<2;edge++) {
+        float lip=stone_edges[edge],direction=edge==0?1.f:-1.f;
+        float landing=edge==0?fminf(lip+128.f,max_x):fmaxf(lip-128.f,min_x);
+        if((edge==0?min_x>lip+2.f:max_x<lip-2.f)||(landing-lip)*direction<104.f)continue;
+        SmbSurface* walls[2];
+        unsigned found=0;
+        for(unsigned j=0;j<count;j++) {
+            SmbSurface* wall=&surfaces[j];
+            if(wall->type!=SURFACE_DEFAULT||wall->flags||wall->normal[0]*direction<.999f)continue;
+            unsigned k=0;
+            for(;k<9;k+=3) {
+                const float* p=wall->vertices+k;
+                if(fabsf(p[0]-lip*.1f)>.01f||
+                   (fabsf(p[1]-30.7f)>.01f&&fabsf(p[1]-41.f)>.01f)||
+                   (fabsf(p[2]-10.2f)>.01f&&fabsf(p[2]-51.2f)>.01f))break;
+            }
+            if(k!=9)continue;
+            if(found==2){found=0;break;}
+            walls[found++]=wall;
+        }
+        if(found!=2)continue;
+        const float corners[4][3]={
+            {lip-direction,410.f,near_z},{lip-direction,410.f,far_z},
+            {landing,deck_height,far_z},{landing,deck_height,near_z}
+        };
+        for(unsigned j=0;j<2;j++) {
+            SmbSurface* ramp=&docking[edge*4+j];
+            for(unsigned k=0;k<3;k++) {
+                const float* p=corners[indices[j][edge==1&&k?3-k:k]];
+                for(unsigned d=0;d<3;d++)ramp->vertices[3*k+d]=p[d]*.1f;
+            }
+            Vec3f a,b;
+            for(unsigned k=0;k<3;k++){a[k]=ramp->vertices[3+k]-ramp->vertices[k];b[k]=ramp->vertices[6+k]-ramp->vertices[k];}
+            vec3f_cross(ramp->normal,a,b);
+            vec3f_normalize(ramp->normal);
+            ramp->type=SURFACE_DEFAULT;
+            ramp->flags=SMB_SURFACE_NO_LEDGE;
+        }
+        /* The upright face would catch an ECB as soon as its feet move down
+         * the ramp. Keep its two shoulders outside the docked deck's width. */
+        const float shoulders[2][2]={{10.2f,near_z*.1f},{far_z*.1f,51.2f}};
+        for(unsigned side=0;side<2;side++) {
+            float start=shoulders[side][0],end=shoulders[side][1];
+            const float corners[4][3]={
+                {lip*.1f,30.7f,start},{lip*.1f,41.f,start},
+                {lip*.1f,41.f,end},{lip*.1f,30.7f,end}
+            };
+            for(unsigned j=0;j<2;j++) {
+                SmbSurface* wall=side?&docking[edge*4+2+j]:walls[j];
+                wall->type=SURFACE_DEFAULT;
+                wall->flags=0;
+                vec3f_set(wall->normal,direction,0.f,0.f);
+                for(unsigned k=0;k<3;k++)memcpy(wall->vertices+3*k,corners[indices[j][edge==1&&k?3-k:k]],sizeof(Vec3f));
+            }
+        }
+    }
+}
+
+/* These decks are scaled vertically by their behavior, so rigid platform
+ * displacement does not move a rider with their collision surface. */
+static void smb_bitfs_scaling_deck(struct MarioState* m,SmbInput* cmd) {
+    if(gCurrLevelNum!=LEVEL_BITFS||!active||smb_attached()||
+       (cmd->flags&(1|SMB_ENV_LAVA_BOUNCE|SMB_ENV_BULLY_SHOVE)))return;
+    float x=snapshot.x*10.f,y=snapshot.y*10.f,z=snapshot.z*10.f;
+    struct Surface* floor=NULL;
+    float top=find_floor(x,y+36.f,z,&floor);
+    struct Object* o=floor?floor->object:NULL;
+    if(!o||o->behavior!=segmented_to_virtual(bhvSquishablePlatform)||floor->normal.y<.60f)return;
+    float scale=o->header.gfx.scale[1];
+    float prev_scale=.7f+.3f*sins(o->oPlatformTimer-0x100);
+    if(scale<=0.f)return;
+    float previous_top=o->oPosY+(top-o->oPosY)*prev_scale/scale;
+    float lift=top-previous_top;
+    float correction=0.f;
+    if(snapshot.grounded&&m->marioObj->platform==o&&fabsf(y-previous_top)<6.f) {
+        correction=top+.05f-y;
+    } else if(!snapshot.grounded&&snapshot.vy<.2f&&lift>0.f&&
+              y>=previous_top-.5f&&y<=top+.05f) {
+        /* The deck crossed the feet while it rose between native ticks. Put
+         * the feet just above the new plane so the usual landing can run. */
+        correction=top+.08f-y;
+    }
+    if(fabsf(correction)<.01f||fabsf(correction)>fabsf(lift)+6.f)return;
+    cmd->flags|=2;
+    cmd->y=correction*.1f;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_PLATFORM_TRACE"))
+        fprintf(stderr,"SMB SCALING DECK motion=%u grounded=%u top=%.3f old=%.3f correction=%.3f\n",
+                snapshot.motion,snapshot.grounded,top,previous_top,correction);
+}
+
 static int publish_world(void) {
     if(!embedded_world||!gCurrentArea||gSurfacesAllocated<=0)return 0;
     enum {CAPACITY=4095};
@@ -1106,12 +1706,16 @@ static int publish_world(void) {
     static struct Object* owner[CAPACITY];static unsigned ordinal[CAPACITY];
     extern s32 gNumStaticSurfaces;
     if(previous_revision!=revision){memset(owner,0,sizeof owner);previous_revision=revision;}
-    if(gNumStaticSurfaces>CAPACITY){fprintf(stderr,"SMB HOST FAIL static surface budget\n");exit(2);}
+    int bitfs=gCurrLevelNum==LEVEL_BITFS&&gCurrentArea->index==1;
+    int key_spiral=gCurrLevelNum==LEVEL_CASTLE&&gCurrentArea->index==2;
+    unsigned available=CAPACITY-(bitfs?10u:key_spiral?2u:0u);
+    if((unsigned)gNumStaticSurfaces>available){fprintf(stderr,"SMB HOST FAIL static surface budget\n");exit(2);}
     for(unsigned i=0;i<CAPACITY;i++){memset(&surfaces[i],0,sizeof surfaces[i]);surfaces[i].flags=1;}
     /* Frozen host objects can publish their same collision model repeatedly.
      * Keep one identical triangle per owner, retaining stable unique ordinals. */
     struct Surface* seen[8192]={0};unsigned owner_count[OBJECT_POOL_CAPACITY+1]={0},duplicates=0;
     unsigned stairs[128],stair_count=0;
+    struct Object* sliding_deck=NULL;
     for(unsigned i=0;i<(unsigned)gSurfacesAllocated;i++) {
         struct Surface* a=&sSurfacePool[i];unsigned slot=i;
         if(i>=(unsigned)gNumStaticSurfaces) {
@@ -1123,10 +1727,12 @@ static int publish_world(void) {
             if(seen[bucket]){duplicates++;continue;}seen[bucket]=a;
             unsigned object_index=a->object>=gObjectPool&&a->object<gObjectPool+OBJECT_POOL_CAPACITY?(unsigned)(a->object-gObjectPool)+1:0;
             unsigned n=owner_count[object_index]++;
-            for(slot=gNumStaticSurfaces;slot<CAPACITY;slot++)if(owner[slot]==a->object&&ordinal[slot]==n)break;
-            if(slot==CAPACITY)for(slot=gNumStaticSurfaces;slot<CAPACITY;slot++)if(!owner[slot]||!(owner[slot]->activeFlags&ACTIVE_FLAG_ACTIVE))break;
-            if(slot==CAPACITY){fprintf(stderr,"SMB HOST FAIL dynamic surface budget static=%d total=%d ordinal=%u object=%p\n",gNumStaticSurfaces,gSurfacesAllocated,n,(void*)a->object);exit(2);}
+            for(slot=gNumStaticSurfaces;slot<available;slot++)if(owner[slot]==a->object&&ordinal[slot]==n)break;
+            if(slot==available)for(slot=gNumStaticSurfaces;slot<available;slot++)if(!owner[slot]||!(owner[slot]->activeFlags&ACTIVE_FLAG_ACTIVE))break;
+            if(slot==available){fprintf(stderr,"SMB HOST FAIL dynamic surface budget static=%d total=%d ordinal=%u object=%p\n",gNumStaticSurfaces,gSurfacesAllocated,n,(void*)a->object);exit(2);}
             owner[slot]=a->object;ordinal[slot]=n;
+            if(bitfs&&a->object&&a->object->behavior==segmented_to_virtual(bhvSlidingPlatform2)&&
+               ((a->object->oBehParams>>16)&0x380)==0x180)sliding_deck=a->object;
         }
         SmbSurface* b=&surfaces[slot];
         for(int j=0;j<3;j++){b->vertices[j]=a->vertex1[j]*.1f;b->vertices[3+j]=a->vertex2[j]*.1f;b->vertices[6+j]=a->vertex3[j]*.1f;b->normal[j]=j==0?a->normal.x:j==1?a->normal.y:a->normal.z;}
@@ -1137,10 +1743,30 @@ static int publish_world(void) {
         for(unsigned i=0;i<stair_count;i++)surfaces[stairs[i]].flags|=1;
         smb_castle_basement_ramp(&surfaces[stairs[0]],&surfaces[stairs[1]]);
     }
+    smb_castle_tiled_stairs(surfaces,gNumStaticSurfaces);
+    if(key_spiral)smb_castle_key_spiral(surfaces,gNumStaticSurfaces,surfaces+available);
+    if(bitfs)smb_bitfs_entry_seam(surfaces,gNumStaticSurfaces,surfaces+available);
+    if(sliding_deck)smb_bitfs_sliding_board(sliding_deck,surfaces,gNumStaticSurfaces,surfaces+available+2);
     if(duplicates&&getenv("SMB_SMOKE")){static unsigned logged;if(logged++<3)fprintf(stderr,"SMB WORLD DUPLICATES removed=%u geometry=identical owners=preserved\n",duplicates);}
     int result=embedded_world(surfaces,CAPACITY,revision);
     if(result<0){fprintf(stderr,"SMB HOST FAIL world update=%d\n",result);exit(2);}
     return result;
+}
+static int smb_castle_hub_level(int level) {
+    return level==LEVEL_CASTLE||level==LEVEL_CASTLE_GROUNDS||level==LEVEL_CASTLE_COURTYARD;
+}
+
+static void smb_reset_castle_return_damage(void) {
+    static int previous_level;
+    int level=gCurrLevelNum;
+    if(level<=0||!gCurrentArea||level==previous_level)return;
+    if(previous_level>0&&!smb_castle_hub_level(previous_level)&&smb_castle_hub_level(level)&&
+       embedded_health&&!embedded_health(-1000.f,0,0)) {
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB CASTLE DAMAGE RESET from=%d to=%d before=%.2f\n",
+            previous_level,level,snapshot.percent);
+        snapshot.percent=0.f;
+    }
+    previous_level=level;
 }
 #include "sm64_npcs.inc"
 #include "sm64_npc_environment.inc"
@@ -1152,6 +1778,7 @@ int smb_host_recommended_course(void) {
         gCurrCourseNum>=COURSE_BOB&&gCurrCourseNum<=COURSE_STAGES_MAX;
 }
 int smb_host_star_exit_destination(s16* level,s16* area,s16* node) {
+    if(smb_pause_exit_pending){smb_pause_exit_pending=0;return 0;}
     if(!smb_host_recommended_course())return 0;
     const SmbStageStart* start=&stage_starts[gCurrCourseNum+2];
     *level=start->level;*area=start->area;*node=start->node;
@@ -1381,12 +2008,100 @@ static void smb_host_pole_controls(struct MarioState* m) {
     if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB POLE EXIT mode=%u yaw=%.6f\n",mode,pole_exit.yaw);
 }
 
+/* TTM's vertical ivy is on the cliff's ordinary wall triangles. Match
+ * the visible panel from its two rendered edges, not the nearby vine bridge. */
+static int smb_vine_contact(const Vec3f feet,Vec3f contact,Vec3f normal) {
+    const float x=-1947.f,z=-1672.f,dx=1161.f,dz=-1949.f;
+    const float length=hypotf(dx,dz);
+    float along=((feet[0]-x)*dx+(feet[2]-z)*dz)/(length*length);
+    if(along<.015f||along>.985f)return 0;
+    vec3f_set(normal,dz/length,0,-dx/length);
+    float distance=(feet[0]-x)*normal[0]+(feet[2]-z)*normal[2];
+    float top=512.f-307.f*along;
+    if(distance< -35.f||distance>98.f||feet[1]+72.f< -2559.f||feet[1]+72.f>top)return 0;
+    vec3f_set(contact,feet[0]+(56.f-distance)*normal[0],feet[1],feet[2]+(56.f-distance)*normal[2]);
+    return 1;
+}
+static int smb_host_vines(struct MarioState* m) {
+    if(!m->area||gCurrLevelNum!=LEVEL_TTM||m->area->index!=1||m->health<0x100||
+       m->heldObj||water_active||get_dialog_id()!=-1||(m->action&ACT_FLAG_INTANGIBLE)||
+       (m->action&ACT_FLAG_INVULNERABLE)) {
+        smb_vine.active=0;
+        return 0;
+    }
+    int climbing=smb_vine_live();
+    if(!climbing&&(!active||snapshot.hitboxes||snapshot.grab_active||snapshot.shielding))return 0;
+    unsigned held=controller_active?controller_buttons:0;
+    if(m->controller->buttonDown&A_BUTTON)held|=0x400;
+    if(m->controller->buttonDown&Z_TRIG)held|=0x200;
+    unsigned pressed=held&~smb_vine.button_latch;
+    smb_vine.button_latch=held;
+    float x=m->controller->stickX/64.f, y=m->controller->stickY/64.f;
+    if(!climbing) {
+        Vec3f contact,normal;
+        if(frames<smb_vine.cooldown||y<.35f||(!snapshot.grounded&&(pressed&0x400))||
+           !smb_vine_contact(m->pos,contact,normal))return 0;
+        float yaw=smb_camera_control.valid&&smb_camera_control.generation==world_generation?
+            smb_camera_control.yaw:m->area->camera->yaw*(6.28318530718f/65536.f);
+        float toward=normal[0]*(x*cosf(yaw)-y*sinf(yaw))+normal[2]*(-x*sinf(yaw)-y*cosf(yaw));
+        if(toward>-.2f)return 0;
+        memcpy(m->pos,contact,sizeof contact);
+        memcpy(smb_vine.normal,normal,sizeof normal);
+        smb_vine.active=1;smb_vine.generation=world_generation;
+    } else if(pressed&0x600) {
+        const float* normal=smb_vine.normal;
+        int jump=(pressed&0x400)!=0;
+        pole_exit.kind=jump?1:3;
+        pole_exit.yaw=(float)atan2((double)normal[0],(double)normal[2]);
+        vec3f_set(pole_exit.velocity,normal[0]*(jump?1.2f:.55f),jump?1.55f:-.12f,normal[2]*(jump?1.2f:.55f));
+        pole_button_latch|=held&0x600;
+        m->pos[0]+=normal[0]*22;m->pos[2]+=normal[2]*22;
+        smb_vine.active=0;smb_vine.cooldown=frames+14;active=0;
+        scripted_facing.pending=scripted_facing.ready=0;
+        set_mario_action(m,ACT_FREEFALL,0);
+        return 0;
+    }
+    const float* normal=smb_vine.normal;
+    Vec3f next={m->pos[0]+normal[2]*x*18,m->pos[1]+y*24,m->pos[2]-normal[0]*x*18},contact,wall;
+    int moving=hypotf(x,y)>.14f&&smb_vine_contact(next,contact,wall);
+    struct Surface* floor=NULL;
+    float bottom=find_floor(next[0],m->pos[1]+12,next[2],&floor);
+    if(y<-.2f&&floor&&bottom<=m->pos[1]+10&&next[1]<=bottom+4) {
+        m->pos[1]=bottom+3;
+        smb_vine.active=0;smb_vine.cooldown=frames+10;active=0;
+        set_mario_action(m,ACT_IDLE,0);
+        return 0;
+    }
+    if(!moving&&y>.3f) {
+        float top_x=m->pos[0]-normal[0]*94,top_z=m->pos[2]-normal[2]*94;
+        float top=find_floor(top_x,m->pos[1]+130,top_z,&floor);
+        if(floor&&top>m->pos[1]&&top<m->pos[1]+120&&floor->normal.y>.65f) {
+            vec3f_set(m->pos,top_x,top+4,top_z);
+            smb_vine.active=0;smb_vine.cooldown=frames+10;active=0;
+            set_mario_action(m,ACT_IDLE,0);
+            return 0;
+        }
+    }
+    if(moving)memcpy(m->pos,contact,sizeof contact);
+    m->faceAngle[1]=atan2s(-normal[2],-normal[0]);
+    memcpy(m->marioObj->header.gfx.pos,m->pos,sizeof(Vec3f));
+    memset(m->vel,0,sizeof m->vel);m->forwardVel=0;
+    float pose[4],yaw;
+    smb_host_presentation_transform(pose,&yaw);pose[3]=moving?hypotf(x,y):0;
+    if(embedded_presentation_heading)embedded_presentation_heading(yaw);
+    embedded_celebrate(25,pose);
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB TTM VINE frame=%u moving=%d pos=%.2f,%.2f,%.2f\n",frames,moving,m->pos[0],m->pos[1],m->pos[2]);
+    frames++;
+    return 1;
+}
+
 static void smb_try_overhead_grab(struct MarioState* m,unsigned buttons,float rising) {
-    if(!(buttons&0x400)||rising<=0.f||snapshot.grounded||water_active||m->heldObj||
+    int ttm=gCurrLevelNum==LEVEL_TTM&&m->area&&m->area->index==1;
+    if(!(buttons&0x400)||(!ttm&&rising<=0.f)||snapshot.grounded||water_active||m->heldObj||
        m->action!=ACT_FREEFALL)return;
     struct Surface* ceiling=NULL;
     float height=find_ceil(m->pos[0],m->pos[1]+10.f,m->pos[2],&ceiling);
-    if(!ceiling||ceiling->type!=SURFACE_HANGABLE||height-m->pos[1]>168.f||
+    if(!ceiling||ceiling->type!=SURFACE_HANGABLE||height-m->pos[1]>(ttm?200.f:168.f)||
        height-m->pos[1]<15.f)return;
     struct Surface* floor=NULL;
     float support=find_floor(m->pos[0],height-160.f,m->pos[2],&floor);
@@ -1395,6 +2110,7 @@ static void smb_try_overhead_grab(struct MarioState* m,unsigned buttons,float ri
     m->floor=floor;m->floorHeight=support;
     m->marioObj->platform=NULL;gMarioPlatform=NULL;
     m->forwardVel=0;memset(m->vel,0,sizeof m->vel);
+    m->input|=INPUT_A_DOWN;
     set_mario_action(m,ACT_START_HANGING,0);
     if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB OVERHEAD GRAB frame=%u height=%.2f kind=%u\n",frames,height,snapshot.kind);
 }
@@ -1438,6 +2154,19 @@ static int smb_door_approach(struct MarioState* m,const SmbInput* cmd) {
     if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB DOOR APPROACH kind=%u result=%08x distance=%.3f\n",snapshot.kind,m->action,sqrtf(nearest));
     return 1;
 }
+static void smb_host_update_caps(struct MarioState* m) {
+    if(embedded_powerups)embedded_powerups(((m->flags&MARIO_METAL_CAP)?1:0)|((m->flags&MARIO_VANISH_CAP)?2:0));
+}
+
+int smb_host_pickup_cap(struct MarioState* m,unsigned cap) {
+    if(!embedded_step||m!=gMarioState||!cap)return 0;
+#ifdef SMB_COOP_CAMPAIGN
+    if(m->playerIndex)return 0;
+#endif
+    smb_host_update_caps(m);
+    return 1;
+}
+
 int smb_host_frame(struct MarioState* m) {
     smb_attack_clock++;
     if(getenv("SMB_SMOKE")&&getenv("SMB_SAVE_TEST")&&smb_attack_clock%12==0){
@@ -1455,9 +2184,10 @@ int smb_host_frame(struct MarioState* m) {
     }
     recording_scene_ready=1;
     if(embedded_slide_profile){float weight,width;embedded_slide_profile(&weight,&width);}
-    if(embedded_powerups)embedded_powerups(((m->flags&MARIO_METAL_CAP)?1:0)|((m->flags&MARIO_VANISH_CAP)?2:0));
+    smb_host_update_caps(m);
     const char* path=getenv("SM64_MELEE_SOCKET");
     if(!path&&!embedded_step)return 0;
+    smb_reset_castle_return_damage();
     if(getenv("SMB_SMOKE")&&getenv("SMB_SCENARIO")) {
         static unsigned dialog_tick;if(++dialog_tick%24==0){gPlayer3Controller->buttonPressed|=A_BUTTON;gPlayer1Controller->buttonPressed|=A_BUTTON;}
     }
@@ -1474,15 +2204,28 @@ int smb_host_frame(struct MarioState* m) {
     smb_air_test_prepare(m);
     smb_round_test_prepare(m);
     int world_changed=publish_world();
+    if((m->action==ACT_SPAWN_SPIN_AIRBORNE||m->action==ACT_SPAWN_NO_SPIN_AIRBORNE)&&m->vel[1]<=0.f) {
+        float height;
+        struct Surface* deck=smb_floating_deck_crossing(m->pos,m->pos[1]-m->vel[1],&height);
+        if(deck) {
+            m->pos[1]=m->floorHeight=height;m->floor=deck;m->vel[1]=0.f;
+            m->marioObj->platform=gMarioPlatform=deck->object;
+            set_mario_action(m,m->action==ACT_SPAWN_SPIN_AIRBORNE?ACT_SPAWN_SPIN_LANDING:ACT_SPAWN_NO_SPIN_LANDING,0);
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB FLOAT DECK SPAWN frame=%u height=%.2f\n",frames,height);
+        }
+    }
     smb_host_inhale_lifecycle(m);
     smb_host_npc_observe(m,world_changed);
     smb_world_interaction_test(m);
     smb_host_pole_controls(m);
-    if(smb_overhead_hanging(m->action)&&!getenv("SMB_SMOKE")) {
-        int holding=(smb_host_keyboard_buttons()&A_BUTTON)||(controller_active&&(controller_buttons&0x400));
+    if(embedded_celebrate&&smb_host_vines(m))return 1;
+    if(smb_overhead_hanging(m->action)) {
+        int holding=(m->controller->buttonDown&A_BUTTON)||(smb_host_keyboard_buttons()&A_BUTTON)||
+            (controller_active&&(controller_buttons&0x400));
         if(holding)m->input|=INPUT_A_DOWN;
         else m->input&=~INPUT_A_DOWN;
     }
+    smb_host_lava_contact(m);
     int crushed=smb_host_crush(m);
     smb_carry_floor_observe(m);
     if(world_carry&&!m->heldObj&&(m->action&ACT_GROUP_MASK)!=ACT_GROUP_OBJECT)world_carry=0;
@@ -1493,6 +2236,8 @@ int smb_host_frame(struct MarioState* m) {
         else if(!throwing)holding_king=0;
         int pose=m->action==ACT_STAR_DANCE_EXIT||m->action==ACT_STAR_DANCE_NO_EXIT||m->action==ACT_STAR_DANCE_WATER;
         if(m->action==ACT_DROWNING)pose=19;
+        else if(m->action==ACT_CAUGHT_IN_WHIRLPOOL)pose=24;
+        else if(m->action==ACT_GETTING_BLOWN)pose=26;
         else if(m->action==ACT_INTRO_CUTSCENE)pose=smb_host_intro_pose(m->actionArg,m->actionTimer);
         else if(get_dialog_id()!=-1||m->action==ACT_READING_SIGN||m->action==ACT_WAITING_FOR_DIALOG||m->action==ACT_READING_NPC_DIALOG||m->action==ACT_READING_AUTOMATIC_DIALOG)pose=2;
         else if(m->action==ACT_UNLOCKING_STAR_DOOR)pose=18;
@@ -1503,8 +2248,17 @@ int smb_host_frame(struct MarioState* m) {
         else if(crushed)pose=crushed==1?22:23;
         else if(m->action==ACT_SHOT_FROM_CANNON)pose=11;
         else if(m->action==ACT_GRABBED)pose=12;
-        else if(m->action==ACT_EXIT_AIRBORNE||m->action==ACT_FALLING_EXIT_AIRBORNE||m->action==ACT_SPAWN_SPIN_AIRBORNE||m->action==ACT_SPAWN_NO_SPIN_AIRBORNE||m->action==ACT_EMERGE_FROM_PIPE||m->action==ACT_FALL_AFTER_STAR_GRAB||m->action==ACT_SPECIAL_EXIT_AIRBORNE)pose=13;
-        else if(m->action==ACT_EXIT_LAND_SAVE_DIALOG||m->action==ACT_SPAWN_SPIN_LANDING||m->action==ACT_SPAWN_NO_SPIN_LANDING)pose=2;
+        else if(m->action==ACT_FALL_AFTER_STAR_GRAB) {
+            if(active&&m->vel[1]>8.f) {
+                if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB STAR GRAB RISE old=%.2f new=8.00\n",m->vel[1]);
+                m->vel[1]=8.f;
+            }
+            pose=24;
+        }
+        else if(m->action==ACT_EXIT_AIRBORNE||m->action==ACT_FALLING_EXIT_AIRBORNE||m->action==ACT_SPAWN_SPIN_AIRBORNE||m->action==ACT_SPAWN_NO_SPIN_AIRBORNE||m->action==ACT_EMERGE_FROM_PIPE||m->action==ACT_SPECIAL_EXIT_AIRBORNE)pose=13;
+        else if(m->action==ACT_SPAWN_SPIN_LANDING||m->action==ACT_SPAWN_NO_SPIN_LANDING)
+            pose=(gCurrLevelNum==LEVEL_BOWSER_1||gCurrLevelNum==LEVEL_BOWSER_2||gCurrLevelNum==LEVEL_BOWSER_3)?14:2;
+        else if(m->action==ACT_EXIT_LAND_SAVE_DIALOG)pose=2;
         else if(m->action==ACT_RELEASING_BOWSER)pose=6;
         else if(throwing&&holding_king)pose=9;
         else if(m->action==ACT_THROWING||m->action==ACT_WATER_THROW)pose=7;
@@ -1565,6 +2319,42 @@ int smb_host_frame(struct MarioState* m) {
     /* Cannon travel stays in SM64; enemy throws retain native recovery. */
     if(cannon_pending&&m->action==ACT_SHOT_FROM_CANNON){cannon_pending=0;fprintf(stderr,"SMB CANNON HOST FLIGHT original_physics=1 velocity=%.5f,%.5f,%.5f\n",m->vel[0],m->vel[1],m->vel[2]);}
     int cannon=0;
+    int lava_bounce=embedded_step&&m->health>=0x100&&m->action==ACT_LAVA_BOOST;
+    float lava_push[3]={0};
+    if(lava_bounce) {
+        lava_push[0]=snapshot.vx;lava_push[2]=snapshot.vz;
+        if(m->actionArg==1||hypotf(lava_push[0],lava_push[2])<.2f) {
+            lava_push[0]=sins(m->faceAngle[1]);lava_push[2]=coss(m->faceAngle[1]);
+        }
+        int floor_contact=m->actionArg==0;
+        float length=hypotf(lava_push[0],lava_push[2]);
+        if(length>.001f){lava_push[0]/=length;lava_push[2]/=length;}
+        smb_host_lava_escape(m,lava_push);
+        lava_push[1]=m->hurtCounter*2.f;
+        m->hurtCounter=0;m->health=air_remaining;
+        if(floor_contact) {
+            if(smb_lava_contact.in_contact)lava_push[1]=0.f;
+            smb_lava_contact.in_contact=1;
+            smb_lava_contact.height=m->floorHeight;
+            if(frames<smb_lava_contact.retry_frame)lava_bounce=0;
+            else smb_lava_contact.retry_frame=frames+8;
+        }
+        if(lava_bounce&&getenv("SMB_SMOKE")&&getenv("SMB_LAVA_TRACE"))
+            fprintf(stderr,"SMB LAVA REACTION frame=%u damage=%.1f heading=%.3f,%.3f\n",
+                frames,lava_push[1],lava_push[0],lava_push[2]);
+        if(lava_push[1]>0.f) {
+            play_sound(SOUND_MOVING_LAVA_BURN,m->marioObj->header.gfx.cameraToObject);
+            m->particleFlags|=PARTICLE_FIRE;
+        }
+        set_mario_action(m,ACT_FREEFALL,0);
+    }
+    struct Object* bully=m->interactObj;
+    int bully_shove=embedded_step&&m->invincTimer>0&&m->invincTimer<=2&&bully&&
+        (bully->oInteractType&INTERACT_BULLY)&&
+        (bully->oInteractStatus&INT_STATUS_INTERACTED)&&
+        (m->action==ACT_SOFT_BACKWARD_GROUND_KB||m->action==ACT_SOFT_FORWARD_GROUND_KB||
+         m->action==ACT_BACKWARD_AIR_KB||m->action==ACT_FORWARD_AIR_KB);
+    if(bully_shove)m->invincTimer=12;
     int launch=m->health>=0x100&&(cannon||m->action==ACT_THROWN_FORWARD||m->action==ACT_THROWN_BACKWARD);
     float release_velocity[3]={0};
     if(launch) {
@@ -1596,7 +2386,7 @@ int smb_host_frame(struct MarioState* m) {
         active=0;round_input_pending=0;memset(m->vel,0,sizeof m->vel);m->forwardVel=0;
         return 1;
     }
-    if(world_carry||m->heldObj||m->action==ACT_SHOT_FROM_CANNON||m->action==ACT_THROWING||m->action==ACT_HEAVY_THROW||m->action==ACT_WATER_THROW||m->health<0x100||(m->action&ACT_GROUP_MASK)==ACT_GROUP_CUTSCENE ||
+    if(world_carry||m->heldObj||m->action==ACT_SHOT_FROM_CANNON||m->action==ACT_THROWING||m->action==ACT_HEAVY_THROW||m->action==ACT_WATER_THROW||m->action==ACT_CAUGHT_IN_WHIRLPOOL||m->action==ACT_GETTING_BLOWN||m->health<0x100||(m->action&ACT_GROUP_MASK)==ACT_GROUP_CUTSCENE ||
        (m->action&ACT_GROUP_MASK)==ACT_GROUP_AUTOMATIC) {
         round_input_pending=0;
         if(active) {
@@ -1675,7 +2465,8 @@ int smb_host_frame(struct MarioState* m) {
     /* Enter below the normal SM64 swim line; keep an existing swimmer wet
      * through the surface so a water jump can carry its full launch velocity. */
     int was_swimming=water_active&&active&&world_changed!=2;
-    water_active=!hosted&&m->waterLevel>-10000&&m->pos[1]<m->waterLevel+(was_swimming?20:-70);
+    int floating_support=smb_floating_deck(m->floor)&&fabsf(m->pos[1]-m->floorHeight)<14.f;
+    water_active=!hosted&&!floating_support&&m->waterLevel>-10000&&m->pos[1]<m->waterLevel+(was_swimming?20:-70);
     SmbInput cmd={0};cmd.magic=SMB_MAGIC;
     if(hard_landing_pending){cmd.flags|=SMB_ENV_HARD_LANDING;hard_landing_pending=0;}
     if(m->waterLevel>-10000)cmd.water_level=m->waterLevel*.1f;
@@ -1800,7 +2591,10 @@ int smb_host_frame(struct MarioState* m) {
         else {sliding=0;slide_boost=0;}
         if(getenv("SMB_SCENARIO")&&frames%10==0)fprintf(stderr,"SMB SLIDE VELOCITY frame=%u x=%.4f z=%.4f normal_y=%.5f\n",frames,slide_x,slide_z,m->floor->normal.y);
     } else {sliding=0;slide_x=slide_z=slide_boost=0;}
-    if(smb_host_cannon_rim(m))cmd.flags|=SMB_ENV_NO_LEDGE;
+    if(smb_host_cannon_rim(m)||
+       (gCurrLevelNum==LEVEL_CASTLE&&m->area&&m->area->index==3&&
+        m->pos[0]>4010.f&&m->pos[0]<4285.f&&m->pos[2]>1859.f&&m->pos[2]<2134.f&&
+        m->pos[1]>=-1280.f&&m->pos[1]<-972.f))cmd.flags|=SMB_ENV_NO_LEDGE;
     cmd.buttons&=~pole_button_latch;
     if(pole_exit.kind){
         cmd.flags|=SMB_ENV_POLE_EXIT|SMB_ENV_RESUME_FACING;
@@ -1810,11 +2604,23 @@ int smb_host_frame(struct MarioState* m) {
         cmd.buttons=0;cmd.stick_x=cmd.stick_y=cmd.look_x=cmd.look_y=0;pole_exit.kind=0;
     }
     if(launch){cmd.flags&=~32u;cmd.flags|=128|(cannon?256:0);memcpy(cmd.slope_velocity,release_velocity,sizeof release_velocity);}
+    if(lava_bounce){cmd.flags&=~32u;cmd.flags|=SMB_ENV_LAVA_BOUNCE;memcpy(cmd.slope_velocity,lava_push,sizeof lava_push);}
+    if(bully_shove){
+        float dx=m->pos[0]-bully->oPosX,dz=m->pos[2]-bully->oPosZ;
+        if(hypotf(dx,dz)<1.f){dx=-sins(m->faceAngle[1]);dz=-coss(m->faceAngle[1]);}
+        cmd.flags&=~32u;cmd.flags|=SMB_ENV_BULLY_SHOVE;
+        cmd.slope_velocity[0]=dx;cmd.slope_velocity[2]=dz;
+        int big=bully->oBehParams2ndByte==BULLY_BP_SIZE_BIG;
+        cmd.slope_velocity[1]=fminf(big?56.f:40.f,(big?44.f:29.f)+.35f*fabsf(m->forwardVel));
+    }
     if(respawn_pending){cmd.flags|=64;cmd.spawn_headroom=m->ceil?fmaxf(0,(m->ceilHeight-m->pos[1])*.1f):80.f;respawn_pending=0;host_dead=0;fprintf(stderr,"SMB WORLD REBIRTH lives=%d\n",m->numLives);}
 
+    static int stream_floor_correction;
     if(!active||world_changed==2) {
+        stream_floor_correction=0;
         pound_air=pound_land=0;
         if(smb_dialog_floor_resume(m))cmd.flags|=SMB_ENV_DIALOG_SUPPORT;
+        if(floating_support)cmd.flags|=SMB_ENV_DIALOG_SUPPORT;
         if(smb_cannon_landing_support(m)) {
             cmd.flags|=SMB_ENV_DIALOG_SUPPORT|SMB_ENV_RESUME_FACING;
             cmd.platform_yaw=m->faceAngle[1]*(6.28318530718f/65536.f);
@@ -1834,9 +2640,12 @@ int smb_host_frame(struct MarioState* m) {
         if(scripted_facing.ready&&(cmd.flags&4)){cmd.flags|=SMB_ENV_RESUME_FACING;cmd.platform_yaw=scripted_facing.yaw;scripted_facing.ready=0;
             if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SCRIPT FACING RESUME yaw=%.6f action=%08x\n",cmd.platform_yaw,m->action);}
         active=1;
-    } else if(snapshot.grounded||smb_attached()) {
+    } else if(snapshot.grounded||smb_attached()||stream_floor_correction) {
         if(smb_attached())smb_hanging_displacement(m);
         float delta[3]={m->pos[0]-snapshot.x*10,m->pos[1]-snapshot.y*10,m->pos[2]-snapshot.z*10};
+        /* The native damage step supplies the displacement for this shove.
+         * Skip the horizontal separation stock Mario applied in the contact frame. */
+        if(bully_shove)delta[0]=delta[2]=0.f;
         if(fabsf(delta[0])+fabsf(delta[1])+fabsf(delta[2])>.01f) {
             cmd.flags|=2;cmd.x=delta[0]*.1f;cmd.y=delta[1]*.1f;cmd.z=delta[2]*.1f;
         }
@@ -1854,13 +2663,33 @@ int smb_host_frame(struct MarioState* m) {
         cmd.x=m->pos[0]*.1f;cmd.y=m->pos[1]*.1f;cmd.z=m->pos[2]*.1f;
         cmd.slope_velocity[0]=snapshot.vx;cmd.slope_velocity[1]=stomp_pending;cmd.slope_velocity[2]=snapshot.vz;stomp_pending=0;
     }
+    smb_bitfs_scaling_deck(m,&cmd);
     smb_host_npc_environment(m);
     smb_host_actor_water(m,&cmd);
+    if(water_active&&m->floor&&!(m->flags&MARIO_METAL_CAP)&&!(cmd.flags&(1|128|SMB_ENV_BOUNCE|SMB_ENV_BULLY_SHOVE|SMB_ENV_LAVA_BOUNCE))) {
+        extern void apply_water_current(struct MarioState*,Vec3f);
+        extern u32 perform_water_full_step(struct MarioState*,Vec3f);
+        Vec3f current={0};
+        apply_water_current(m,current);
+        if(current[0]||current[1]||current[2]) {
+            /* The native collision slice only sees motion along the facing
+             * axis. Sweep the full current through SM64 water collision,
+             * then send just the accepted displacement to the fighter. */
+            Vec3f next={m->pos[0]+current[0],m->pos[1]+current[1],m->pos[2]+current[2]};
+            next[1]=fminf(next[1],fmaxf(m->pos[1],m->waterLevel-80.f));
+            perform_water_full_step(m,next);
+            cmd.flags|=2;
+            cmd.x=m->pos[0]*.1f-snapshot.x;
+            cmd.y=m->pos[1]*.1f-snapshot.y;
+            cmd.z=m->pos[2]*.1f-snapshot.z;
+        }
+    }
     smb_host_inhale_prepare(&cmd,active&&!hosted&&!water_active);
     int was_grounded=active&&snapshot.grounded;float fall_speed=snapshot.vy;
     native_grab_target=NULL;
     for(int step=0;step<2;step++) {
         int plunging=(snapshot.abilities&SMB_HEAVY_BOX_IMPACT)&&!snapshot.grounded&&snapshot.vy<0;
+        unsigned feedback_before=snapshot.abilities;
         cmd.sequence=++sequence;
         if(embedded_step) {
             if(embedded_step(&cmd,&snapshot)){fprintf(stderr,"SMB HOST FAIL embedded step\n");exit(2);}
@@ -1870,7 +2699,7 @@ int smb_host_frame(struct MarioState* m) {
             fprintf(stderr,"SMB HOST FAIL tick count expected=%u actual=%u\n",sequence,snapshot.reserved);exit(2);
         }
         smb_host_apply_hits();
-        smb_host_move_feedback(m);
+        smb_host_move_feedback(m,feedback_before);
         smb_host_heavy_box_contact(plunging);
         smb_host_inhale_finish(m);
         cmd.flags&=32|SMB_ENV_WATER|SMB_ENV_HOSTED|SMB_ENV_NO_LEDGE;
@@ -1891,13 +2720,41 @@ int smb_host_frame(struct MarioState* m) {
         }
         return 0; /* SM64 executes flight/shell movement and its world objects. */
     }
+    Vec3f previous_position;memcpy(previous_position,m->pos,sizeof previous_position);
     float* p=m->pos;
     p[0]=snapshot.x*10;p[1]=snapshot.y*10;p[2]=snapshot.z*10;
     for(int k=0;k<3;k++)if(!isfinite(p[k]))exit(2);
     m->vel[0]=snapshot.vx*20;m->vel[1]=snapshot.vy*20;m->vel[2]=snapshot.vz*20;
     m->forwardVel=hypotf(m->vel[0],m->vel[2]);
-    if(!was_grounded&&snapshot.grounded&&fall_speed<-.5f) {
-        play_mario_landing_sound(m,fall_speed< -3?SOUND_ACTION_TERRAIN_HEAVY_LANDING:SOUND_ACTION_TERRAIN_LANDING);
+    stream_floor_correction=0;
+    if(!snapshot.grounded&&m->vel[1]<=0.f) {
+        float height;
+        struct Surface* deck=smb_floating_deck_crossing(p,previous_position[1],&height);
+        if(deck) {
+            p[1]=height+1.f;m->vel[1]=0.f;stream_floor_correction=1;
+            m->marioObj->platform=gMarioPlatform=deck->object;
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB FLOAT DECK CATCH frame=%u height=%.2f\n",frames,height);
+        }
+    }
+    if(smb_ttm_stream(p)&&m->waterLevel>-10000&&p[1]<m->waterLevel+40) {
+        struct Surface* bed=NULL;
+        float height=find_floor(p[0],previous_position[1]+24,p[2],&bed);
+        /* A narrow lane can miss a submerged triangle as movement crosses
+         * into a new slice. Use the original 3D bed to seal that crossing. */
+        if(bed&&!bed->object&&bed->normal.y>.55f&&height<=previous_position[1]+24&&
+           height>p[1]+.25f&&previous_position[1]-p[1]<90&&
+           (bed->type==SURFACE_FLOWING_WATER||bed->type==SURFACE_NOT_SLIPPERY||bed->type==SURFACE_DEFAULT)) {
+            p[1]=height+1.f;m->vel[1]=fmaxf(0,m->vel[1]);stream_floor_correction=1;
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB TTM STREAM SUPPORT frame=%u height=%.2f\n",frames,height);
+        }
+    }
+    if(!was_grounded&&snapshot.grounded&&fall_speed<-.5f&&!(snapshot.abilities&SMB_DEDEDE_JUMP_LAND)) {
+        /* Falco's fast fall crosses the heavy terrain threshold on routine
+         * landings. Use the same light footfall as Fox and Wolf. */
+        int heavy=fall_speed< -3.f&&snapshot.kind!=22; /* Ft_Kind_Falco */
+        play_mario_landing_sound(m,heavy?SOUND_ACTION_TERRAIN_HEAVY_LANDING:SOUND_ACTION_TERRAIN_LANDING);
+        if(getenv("SMB_SMOKE")&&getenv("SMB_SOUND_TRACE"))
+            fprintf(stderr,"SMB TERRAIN LAND kind=%u speed=%.3f heavy=%d\n",snapshot.kind,fall_speed,heavy);
     }
     m->floorHeight=find_floor(p[0],p[1]+100,p[2],&m->floor);
     smb_host_recover_floor(m);
@@ -2084,10 +2941,10 @@ static void smb_host_render_root(SmbRender* request) {
     int area=gMarioState->area?gMarioState->area->index:-1;
     if(!root.live||root.timer!=(unsigned)gGlobalTimer) {
         float distance=0;for(unsigned k=0;k<3;k++){float d=request->position[k]-root.current[k];distance+=d*d;}
-        int ride=(request->flags&SMB_RENDER_PLATFORM_ROOT)!=0;
+        const struct Object* ride=(request->flags&SMB_RENDER_PLATFORM_ROOT)?smb_rider_platform(gMarioState):NULL;
         root.continuous=root.live&&root.timer+1==(unsigned)gGlobalTimer&&root.level==gCurrLevelNum&&root.area==area&&distance<10000&&
             gMarioState->marioObj->header.gfx.skipInterpolationTimestamp!=gGlobalTimer&&
-            (ride||gLakituState.skipCameraInterpolationTimestamp!=gGlobalTimer);
+            (ride?ride->header.gfx.skipInterpolationTimestamp!=gGlobalTimer:gLakituState.skipCameraInterpolationTimestamp!=gGlobalTimer);
         memcpy(root.previous,root.current,sizeof root.current);memcpy(root.current,request->position,sizeof root.current);
         root.previous_yaw=root.yaw;root.yaw=request->yaw;root.timer=gGlobalTimer;root.level=gCurrLevelNum;root.area=area;root.live=1;
     }
@@ -2110,13 +2967,13 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
     unsigned w=width,h=height;
     static unsigned capacity;static float* rgba;static float* depth;static unsigned char* transmission;
     SmbRender request={0};request.width=w;request.height=h;
-    request.flags=active?((gMarioState->action==ACT_FLYING||(gMarioState->action&ACT_FLAG_RIDING_SHELL))?1:0):5;smb_host_presentation_transform(request.position,&request.yaw);
+    request.flags=active?((smb_vine_live()||gMarioState->action==ACT_FLYING||(gMarioState->action&ACT_FLAG_RIDING_SHELL))?1:0):5;smb_host_presentation_transform(request.position,&request.yaw);
 #ifdef SMB_COOP_CAMPAIGN
     extern float gRenderingDelta;
     extern s16 sCurrPlayMode;
     if(sCurrPlayMode==0&&active&&!(request.flags&1)&&getenv("SMB_PRESENT_FPS")&&atoi(getenv("SMB_PRESENT_FPS"))>30) {
         request.flags|=8;
-        if(snapshot.grounded&&smb_interpolate_platform_rider(gMarioState->marioObj->platform))request.flags|=SMB_RENDER_PLATFORM_ROOT;
+        if(smb_rider_platform(gMarioState))request.flags|=SMB_RENDER_PLATFORM_ROOT;
     }
 #endif
     smb_host_render_root(&request);
@@ -2184,6 +3041,9 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 }
 
 /* Called after every SM64 world/HUD display list, including translucent scenery. */
+int smb_host_bowser_health(void);
+unsigned smb_host_bowser_max_health(void);
+int smb_host_bowser_hud_row(void);
 void smb_host_render_hud(void);
 void smb_host_render_hud_at(unsigned width,unsigned height) {
     if(!embedded_render||!gMarioState||!gCurrentArea||host_dead||!width||!height)return;
@@ -2206,11 +3066,28 @@ void smb_host_render_hud_at(unsigned width,unsigned height) {
 }
 void smb_host_render_hud(void) {
     if(!smb_hud_pending||!embedded_render)return;smb_hud_pending=0;
+    int boss_health=smb_host_bowser_health();
+    int boss_row=boss_health>=0?smb_host_bowser_hud_row():0;
+    if(boss_health>=0) {
+        smb_hud_request.flags|=SMB_RENDER_BOWSER_HUD;
+        smb_hud_request.position[0]=(float)boss_health;
+        smb_hud_request.position[1]=(float)boss_row;
+        smb_hud_request.position[2]=(float)smb_host_bowser_max_health();
+    }
+    int pause_visible=smb_pause_melee_visible();
+    if(pause_visible) {
+        smb_hud_request.flags|=SMB_RENDER_MELEE_PAUSE;
+        smb_pause_stick(smb_hud_request.position);
+    }
     unsigned w=smb_hud_request.width,h=smb_hud_request.height;
     static unsigned cached_sequence=UINT32_MAX,cached_w,cached_h;
+    static int cached_boss_health=-1,cached_boss_row,cached_pause_visible;
+    static float cached_pause_stick[2];
+    int same_stick=!pause_visible||
+        (cached_pause_stick[0]==smb_hud_request.position[0]&&cached_pause_stick[1]==smb_hud_request.position[1]);
     int same_sequence=cached_sequence==snapshot.sequence;
     int defer=smb_hud_alpha<.999f&&(uint32_t)(snapshot.sequence-cached_sequence)<=2;
-    if(smb_half_transfer()&&!getenv("SMB_GPU_NO_HUD_CACHE")&&(same_sequence||defer)&&cached_w==w&&cached_h==h) {
+    if(smb_half_transfer()&&!getenv("SMB_GPU_NO_HUD_CACHE")&&(same_sequence||defer)&&cached_boss_health==boss_health&&cached_boss_row==boss_row&&cached_pause_visible==pause_visible&&same_stick&&cached_w==w&&cached_h==h) {
         smb_gl_composite_cached(w,h,1);return;
     }
     static unsigned capacity;static float *color,*depth;static unsigned char* transmission;
@@ -2232,7 +3109,8 @@ void smb_host_render_hud(void) {
         glReadPixels(w/2,h/10,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&depth_before);
     }
     if(!mapped){if(half)smb_gl_composite_f16(color,depth,transmission,w,h,1);else smb_gl_composite(color,depth,transmission,w,h,1);}
-    cached_sequence=snapshot.sequence;cached_w=w;cached_h=h;
+    cached_sequence=snapshot.sequence;cached_w=w;cached_h=h;cached_boss_health=boss_health;cached_boss_row=boss_row;cached_pause_visible=pause_visible;
+    if(pause_visible)memcpy(cached_pause_stick,smb_hud_request.position,sizeof cached_pause_stick);
     if(probe) {
         float* result=malloc((size_t)w*h*12);glReadPixels(0,0,w,h,GL_RGB,GL_FLOAT,result);
         glReadPixels(w/2,h/10,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&depth_after);
@@ -2257,6 +3135,7 @@ void smb_host_render_hud(void) {
 }
 
 #include "sm64_combat.inc"
+#include "sm64_pause.inc"
 #include "sm64_inhale.inc"
 
 static void smb_host_smoke_at(struct MarioState* m,const float* position,float scale) {
@@ -2266,7 +3145,74 @@ static void smb_host_smoke_at(struct MarioState* m,const float* position,float s
     }
 }
 
-static void smb_host_move_feedback(struct MarioState* m) {
+static void smb_host_dedede_flame(struct MarioState* m,const float* p,float scale,s16 yaw,float speed) {
+    /* Reuse the volcano's decorative flame sprite and short ballistic motion. */
+    struct Object* flame=spawn_object_with_scale(m->marioObj,MODEL_RED_FLAME,bhvVolcanoFlames,scale);
+    if(!flame)return;
+    flame->oPosX=p[0];flame->oPosY=p[1];flame->oPosZ=p[2];
+    flame->oMoveAngleYaw=yaw;flame->oForwardVel=speed;flame->oVelY=6.f;
+}
+
+static void smb_host_dedede_feedback(struct MarioState* m,unsigned previous) {
+    static unsigned charge,ticks_since_charge;
+    static int released;
+    if(snapshot.kind!=38){charge=ticks_since_charge=0;released=0;return;}
+    unsigned effects=snapshot.abilities&~previous;
+    const int landing=(effects&SMB_DEDEDE_JUMP_LAND)!=0;
+    const int dash=(effects&SMB_DEDEDE_DASH_IMPACT)!=0;
+    const float x=snapshot.facing[0],z=snapshot.facing[2];
+    float p[3]={snapshot.x*10,snapshot.y*10+9.f,snapshot.z*10};
+    if(landing||dash) {
+        float forward=dash?78.f:0.f,width=landing?82.f:59.f;
+        p[0]+=forward*x;p[2]+=forward*z;
+        smb_host_smoke_at(m,p,landing?1.22f:.95f);
+        float edge[3]={p[0]+z*width,p[1],p[2]-x*width};
+        smb_host_smoke_at(m,edge,landing?.91f:.72f);
+        edge[0]=p[0]-z*width;edge[2]=p[2]+x*width;
+        smb_host_smoke_at(m,edge,landing?.91f:.72f);
+        play_sound(SOUND_GENERAL_QUIET_POUND1,m->marioObj->header.gfx.cameraToObject);
+        if(landing)set_camera_shake_from_point(SHAKE_POS_SMALL,p[0],p[1],p[2]);
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB DEDEDE IMPACT move=%s frame=%u\n",landing?"super-jump":"dash-attack",frames);
+    }
+    if(snapshot.abilities&SMB_DEDEDE_HAMMER_CHARGE) {
+        ticks_since_charge=0;released=0;
+        if(charge<480)charge++;
+        if(charge==1||charge%(charge>=150?8:14)==0) {
+            /* Keep the charge trail close to the hammer's raised position. */
+            const float side=((int)(charge%3)-1)*18.f;
+            float ember[3]={p[0]-38.f*x+z*side,p[1]+142.f,p[2]-38.f*z-x*side};
+            s16 yaw=atan2s(z,x)+0x8000;
+            smb_host_dedede_flame(m,ember,charge>=150?.67f:.49f,yaw,2.5f);
+            if(getenv("SMB_SMOKE")&&charge==1)fprintf(stderr,"SMB DEDEDE JET HAMMER charge start frame=%u\n",frames);
+        }
+    } else if(snapshot.abilities&SMB_DEDEDE_HAMMER_RELEASE) {
+        if(released||!snapshot.hitboxes)return;
+        released=1;
+        for(unsigned i=0;i<snapshot.hit_count;i++) {
+            const SmbHit* hit=&snapshot.hit[i];
+            if(hit->kind!=38||hit->owner!=0||hit->damage<=0)continue;
+            float origin[3]={hit->end[0]*10,hit->end[1]*10,hit->end[2]*10};
+            const int strong=charge>=150;
+            const unsigned count=strong?5:2;
+            s16 yaw=atan2s(z,x);
+            for(unsigned j=0;j<count;j++) {
+                float side=((float)j-(count-1)*.5f)*27.f;
+                float flame[3]={origin[0]+z*side,origin[1]+12.f,origin[2]-x*side};
+                smb_host_dedede_flame(m,flame,strong?1.15f:.8f,yaw+(s16)(side*75.f),strong?9.f:5.f);
+            }
+            smb_host_smoke_at(m,origin,strong?1.22f:.75f);
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB DEDEDE JET HAMMER release charge=%u strong=%d frame=%u\n",charge,strong,frames);
+            break;
+        }
+        charge=0;
+    } else {
+        released=0;
+        if(charge&&++ticks_since_charge>12)charge=0;
+    }
+}
+
+static void smb_host_move_feedback(struct MarioState* m,unsigned previous) {
+    smb_host_dedede_feedback(m,previous);
     if(embedded_scenery_impact) {
         float point[3];int kind;
         while((kind=embedded_scenery_impact(point))) {
@@ -2317,7 +3263,74 @@ static int smb_crushing_surface(const struct Surface* surface) {
 }
 
 static int smb_crush_solid(const struct Surface* s) {
-    return s&&!(smb_host_surface_flags(s)&(1u|2u|SMB_SURFACE_VANISH));
+    return s&&s->type!=SURFACE_BURNING&&!(smb_host_surface_flags(s)&(1u|2u|SMB_SURFACE_VANISH));
+}
+
+static void smb_host_lava_contact(struct MarioState* m) {
+    if(smb_lava_contact.generation!=world_generation||!active||m->health<0x100||
+       (smb_lava_contact.in_contact&&m->pos[1]>smb_lava_contact.height+22.f)) {
+        memset(&smb_lava_contact,0,sizeof smb_lava_contact);
+        smb_lava_contact.generation=world_generation;
+    }
+    if(!embedded_step||(!active&&!smb_crush.axis)||m->health<0x100||
+       (m->action&(ACT_FLAG_RIDING_SHELL|ACT_FLAG_SWIMMING))||
+       (m->action&ACT_GROUP_MASK)==ACT_GROUP_CUTSCENE||m->action==ACT_LAVA_BOOST)return;
+    if(!smb_crush.axis&&snapshot.vy>.05f)return;
+    if(smb_lava_contact.in_contact&&frames<smb_lava_contact.retry_frame)return;
+    struct Surface* floor=NULL;
+    float height=find_floor(m->pos[0],m->pos[1]-70.f,m->pos[2],&floor);
+    if(!floor||floor->type!=SURFACE_BURNING||m->pos[1]>=height+10.f||m->pos[1]<height-35.f)return;
+    /* The host action can still be airborne or punching when the native
+     * fighter's feet contact lava. Route that contact through the same boost. */
+    m->floor=floor;m->floorHeight=height;
+    check_lava_boost(m);
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB LAVA CONTACT frame=%u crushed=%d invincibility=%d height=%.2f\n",
+        frames,smb_crush.axis,m->invincTimer,height);
+}
+
+static int smb_host_lava_escape(struct MarioState* m,float* push) {
+    if(!m->floor||m->floor->type!=SURFACE_BURNING)return 0;
+    struct Surface* roof=NULL;
+    float top=find_ceil(m->pos[0],m->pos[1]+5.f,m->pos[2],&roof);
+    const float x=m->pos[0],y=m->pos[1],z=m->pos[2];
+    int low_roof=roof&&top>y&&top-y<150.f;
+    static const float directions[8][2]={
+        {1,0},{.7071f,.7071f},{0,1},{-.7071f,.7071f},
+        {-1,0},{-.7071f,-.7071f},{0,-1},{.7071f,-.7071f}
+    };
+    if(!low_roof) {
+        /* A vertical wall can consume the bounce's horizontal momentum while
+         * the fighter is still within contact range of the lava. */
+        float nx=0.f,nz=0.f;
+        for(unsigned i=0;i<8;i++) {
+            const float dx=directions[i][0]*76.f,dz=directions[i][1]*76.f;
+            Vec3f from={x,y+42.f,z},ray={dx,0.f,dz},hit;
+            struct Surface* wall=NULL;
+            find_surface_on_ray(from,ray,&wall,hit);
+            if(wall&&fabsf(wall->normal.y)<.5f&&wall->normal.x*dx+wall->normal.z*dz<0.f&&
+               (wall->type!=SURFACE_VANISH_CAP_WALLS||!(m->flags&MARIO_VANISH_CAP))) {
+                nx+=wall->normal.x;nz+=wall->normal.z;
+            }
+        }
+        float length=hypotf(nx,nz);
+        if(length<.01f||push[0]*nx+push[2]*nz>.25f*length)return 0;
+        push[0]=2.f*nx/length;push[2]=2.f*nz/length;
+        return 1;
+    }
+    for(unsigned reach=64;reach<=384;reach+=64)for(unsigned i=0;i<8;i++) {
+        float dx=directions[i][0]*reach,dz=directions[i][1]*reach;
+        Vec3f origin={x,y+20.f,z},ray={dx,0,dz},hit;
+        struct Surface* wall=NULL;
+        find_surface_on_ray(origin,ray,&wall,hit);
+        if(wall&&fabsf(wall->normal.y)<.5f&&wall->normal.x*dx+wall->normal.z*dz<0.f)continue;
+        struct Surface* ceiling=NULL;
+        float clearance=find_ceil(x+dx,y+10.f,z+dz,&ceiling);
+        if(!ceiling||clearance>y+165.f) {
+            push[0]=2.f*directions[i][0];push[2]=2.f*directions[i][1];
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int smb_host_crush(struct MarioState* m) {
@@ -2330,6 +3343,10 @@ static int smb_host_crush(struct MarioState* m) {
     float height=snapshot.kind==5?170.f:150.f;
     struct Surface *floor=NULL,*ceiling=NULL;
     float bottom=find_floor(m->pos[0],m->pos[1]+45.f,m->pos[2],&floor);
+    if(m->action==ACT_LAVA_BOOST||(floor&&floor->type==SURFACE_BURNING&&fabsf(bottom-m->pos[1])<65.f)) {
+        smb_crush.axis=0;
+        return 0;
+    }
     float top=find_ceil(m->pos[0],m->pos[1]+4.f,m->pos[2],&ceiling);
     int axis=0;float gap=0.f;Vec3f center={0};
     if(smb_crush_solid(floor)&&smb_crush_solid(ceiling)&&
@@ -2380,7 +3397,8 @@ static int smb_host_crush(struct MarioState* m) {
         else {smb_crush.position[0]=center[0];smb_crush.position[2]=center[2];}
     }
     if(!smb_crush.axis)return 0;
-    if((unsigned)(gGlobalTimer-smb_crush.last_contact)>=60u) {
+    unsigned release_delay=smb_crush.axis==1?8u:12u;
+    if((unsigned)(gGlobalTimer-smb_crush.last_contact)>=release_delay) {
         smb_crush.axis=0;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB CRUSH RECOVERED frame=%u\n",frames);
         return 0;
@@ -2408,11 +3426,33 @@ static void smb_eyerok_attack_player(struct MarioState* m) {
 }
 
 
+int smb_host_bowser_fire_contact(struct MarioState* m,struct Object* flame) {
+#ifdef SMB_COOP_CAMPAIGN
+    if(m->playerIndex)return 0;
+#endif
+    if(m!=gMarioState||!active||!embedded_actor_world_hit||smb_bowser_tier()<0)return 0;
+    /* SM64 flame contact normally starts a burning action that drains health
+     * directly. Convert that contact into a fire hit owned by the fighter. */
+    SmbHit hit=smb_npc_environment_hit(fmaxf(1.f,flame->oDamageOrCoinValue)*8.f,1,45,60);
+    hit.source=(unsigned)(flame-gObjectPool)+1;
+    hit.start[0]=hit.end[0]=flame->oPosX*.1f;
+    hit.start[1]=hit.end[1]=flame->oPosY*.1f;
+    hit.start[2]=hit.end[2]=flame->oPosZ*.1f;
+    int result=embedded_actor_world_hit(0,0,&hit,1);
+    if(result>0) {
+        /* Stock fire can overlap for several updates during the hit. Use the
+         * same world-contact recovery interval as the other fighter hits. */
+        m->invincTimer=30;
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB BOWSER FIRE HIT frame=%u damage=%.2f result=%d\n",frames,hit.damage,result);
+    }
+    return 1;
+}
+
 void smb_host_post_interactions(struct MarioState* m) {
     smb_eyerok_attack_player(m);
     if(embedded_step&&embedded_health&&m->health>=0x100) {
         if(m->healCounter){if(water_active)air_heal_pending+=m->healCounter*64.f;embedded_health(-m->healCounter*1.25f,0,0);m->healCounter=0;}
-        if(m->hurtCounter) {
+        if(m->hurtCounter&&m->action!=ACT_LAVA_BOOST) {
             float x=0,z=-1;if(m->interactObj){x=m->pos[0]-m->interactObj->oPosX;z=m->pos[2]-m->interactObj->oPosZ;}
             embedded_health(m->hurtCounter*2.f,x,z);m->hurtCounter=0;m->health=air_remaining;m->invincTimer=30;
             /* Amp contact has already delivered the native launch. Letting
@@ -2434,7 +3474,15 @@ void smb_host_post_interactions(struct MarioState* m) {
             /* Native grabs have no preceding Mario punch animation. */
             mario_grab_used_object(m);m->actionState=1;
             m->marioBodyState->grabPos=(m->heldObj->oInteractionSubtype&INT_SUBTYPE_GRABS_MARIO)?GRAB_POS_HEAVY_OBJ:GRAB_POS_LIGHT_OBJ;
-            set_mario_animation(m,m->marioBodyState->grabPos==GRAB_POS_HEAVY_OBJ?MARIO_ANIM_GRAB_HEAVY_OBJECT:MARIO_ANIM_PICK_UP_LIGHT_OBJ);
+            if(water_active&&m->heldObj->behavior==segmented_to_virtual(bhvKoopaShellUnderwater)) {
+                /* The native grab already selected and held the shell. Enter
+                 * the stock underwater pickup phase at the current depth. */
+                set_mario_action(m,ACT_WATER_PUNCH,0);
+                m->actionState=2;
+                set_mario_animation(m,MARIO_ANIM_WATER_PICK_UP_OBJ);
+            } else {
+                set_mario_animation(m,m->marioBodyState->grabPos==GRAB_POS_HEAVY_OBJ?MARIO_ANIM_GRAB_HEAVY_OBJECT:MARIO_ANIM_PICK_UP_LIGHT_OBJ);
+            }
         }
         if(embedded_hold)embedded_hold();
         world_carry=1;active=0;fprintf(stderr,"SMB WORLD GRAB action=%08x\n",m->action);
@@ -2573,6 +3621,12 @@ int smb_host_sound(unsigned sound) {
 void smb_host_thrown(struct MarioState* m) {
     if(!embedded_step||!m->heldObj)return;
     fprintf(stderr,"SMB WORLD THROW state=%d x=%.2f y=%.2f z=%.2f holp=%.2f,%.2f,%.2f\n",m->heldObj->oHeldState,m->heldObj->oPosX,m->heldObj->oPosY,m->heldObj->oPosZ,m->marioBodyState->heldObjLastPosition[0],m->marioBodyState->heldObjLastPosition[1],m->marioBodyState->heldObjLastPosition[2]);
+}
+
+int smb_host_recovery_heart(struct MarioState* m,int picked_up) {
+    if(!embedded_recovery_heart||m!=gMarioState)return 0;
+    if(picked_up&&m->health>=0x100)embedded_recovery_heart();
+    return 1;
 }
 
 void smb_host_coin(struct MarioState* m,int value) {

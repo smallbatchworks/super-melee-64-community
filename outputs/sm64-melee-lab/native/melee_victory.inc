@@ -10,12 +10,16 @@
 #include <melee/ft/ftwaitanim.h>
 #include <melee/gm/gm_1601.h>
 #include <melee/lb/lbarchive.h>
+#include <melee/lb/types.h>
 #include <melee/pl/player.h>
 #include <melee/pl/types.h>
 #include <sysdolphin/baselib/gobjproc.h>
 #include <sysdolphin/baselib/gobjplink.h>
 static HSD_GObj* smb_victory[2];
-static int smb_victory_active,smb_victory_kind=-1;
+/* Demo costumes have persistent native archive references. Keep completed
+ * demos dormant and reuse them instead of recreating their animation tree. */
+static HSD_GObj* smb_result_costumes[40][8][2];
+static int smb_victory_active,smb_victory_kind=-1,smb_victory_costume=-1;
 static unsigned smb_victory_ticks;
 /* Host-owned interaction presentation: animate the real selected models,
  * without running input, locomotion, collision or other fighters' AI. */
@@ -38,10 +42,71 @@ int smb_native_first_idle(Fighter* fp){
 static float smb_present_heading;
 static int smb_present_heading_valid;
 int smb_embed_presentation_heading(float yaw){if(!isfinite(yaw))return -1;smb_present_heading=yaw;smb_present_heading_valid=1;return 0;}
-static void smb_present_dynamics(HSD_GObj* object){
-    /* Simulate secondary bones in the same world heading used for drawing.
-     * A render-only yaw otherwise leaves tail/cloth particles in the old
-     * frame while the scripted body turns and travels through the world. */
+static void smb_dirty_tail_branch(HSD_JObj* joint) {
+    joint->flags |= JOBJ_MTX_DIRTY;
+    for(HSD_JObj* child=joint->child;child;child=child->next)
+        smb_dirty_tail_branch(child);
+}
+static void smb_dirty_tails(Fighter* fp) {
+    HSD_JObj* tail=fp->parts[47].joint;
+    if(!tail)return;
+    /* The gameplay spin can leave the tail anchor in world-matrix mode.
+     * Scripted poses need its animated local transform and pelvis parent. */
+    tail->flags &= ~(JOBJ_USER_DEF_MTX | JOBJ_MTX_INDEP_PARENT | JOBJ_MTX_INDEP_SRT);
+    /* The skin and dynamics can evaluate different branches between root
+     * updates. Invalidate the entire tail path even if an ancestor is dirty. */
+    for(HSD_JObj* joint=tail->parent;joint;joint=joint->parent)
+        joint->flags |= JOBJ_MTX_DIRTY;
+    smb_dirty_tail_branch(tail);
+}
+void smb_native_render_scripted_tails(Fighter* fp) {
+    if(fp->kind==39&&smb_interaction_pose)smb_dirty_tails(fp);
+}
+void smb_native_render_vine_clearance(Fighter* fp,float yaw) {
+    if(smb_interaction_pose!=25||fp->player_idx!=0)return;
+    HSD_JObj* root=fp->gobj->hsd_obj;
+    Vec3 at;HSD_JObjGetTranslation(root,&at);
+    float inward_x=sinf(yaw),inward_z=cosf(yaw);
+    float near_wall=0.f;
+    const Fighter_Part points[]={FtPart_HipN,FtPart_BustN,FtPart_HeadN};
+    for(unsigned i=0;i<sizeof points/sizeof *points;i++) {
+        unsigned index=ftParts_GetBoneIndex(fp,points[i]);
+        HSD_JObj* joint=fp->parts[index].joint;
+        if(!joint)continue;
+        HSD_JObjSetupMatrix(joint);
+        float forward=(joint->mtx[0][3]-at.x)*inward_x+(joint->mtx[2][3]-at.z)*inward_z;
+        near_wall=fmaxf(near_wall,forward);
+    }
+    /* This pose comes from a ledge get-up, whose torso can travel into
+     * the cliff. Move the whole render rig outward without changing scale. */
+    float stand_off=3.2f*ftCommon_GetModelScale(fp);
+    float correction=fmaxf(1.6f*ftCommon_GetModelScale(fp),near_wall+stand_off-5.6f);
+    at.x-=correction*inward_x;at.z-=correction*inward_z;
+    HSD_JObjSetTranslate(root,&at);
+    if(fp->kind==39)smb_dirty_tails(fp);
+    if(getenv("SMB_SMOKE")&&getenv("SMB_VINE_POSE_TRACE"))
+        fprintf(stderr,"SMB VINE POSE kind=%d frame=%.2f torso_depth=%.2f correction=%.2f scale=%.2f\n",
+            fp->kind,fp->cur_anim_frame,near_wall,correction,ftCommon_GetModelScale(fp));
+}
+/* Scripted movement is a change of pose origin, not a simulated force.
+ * Carry the tail solver's world-space history along with the body. */
+static void smb_present_root(Fighter* fp,const float* position,unsigned sub) {
+    Vec3 next={position[0]+(sub?5:0),position[1],position[2]};
+    if(fp->kind==39) {
+        Vec3 delta={next.x-fp->cur_pos.x,next.y-fp->cur_pos.y,next.z-fp->cur_pos.z};
+        for(int i=0;i<fp->dynamics_num;i++) {
+            for(struct DynamicsData* bone=DP(struct DynamicsData,fp->dynamic_bone_sets[i].dyn_desc.data);bone;bone=bone->next) {
+                Vec3* point=&bone->desc.lb_unk0.unk_2C;
+                point->x+=delta.x;point->y+=delta.y;point->z+=delta.z;
+            }
+        }
+    }
+    fp->cur_pos=fp->prev_pos=next;
+    HSD_JObjSetTranslate(fp->gobj->hsd_obj,&next);
+    if(fp->kind==39)smb_dirty_tails(fp);
+}
+static void smb_present_dynamics(HSD_GObj* object) {
+    /* Use the pose's world heading for the body and its secondary bones. */
     if(smb_present_heading_valid)ftPartSetRotY_Raw(object->user_data,0,smb_present_heading);
     Fighter_procDynamics(object);
 }
@@ -60,6 +125,9 @@ static void smb_native_interaction_pose(int mode,const float* position) {
         smb_carry_restore(fp);smb_yoshi_arm_restore(fp);
         int motion=mode==14?ftCo_MS_Landing:mode==11?ftCo_MS_DamageFlyRoll:mode==12?ftCo_MS_CaptureWaitHi:mode==13?ftCo_MS_JumpF:(mode==2||mode==18)?ftCo_MS_Wait:mode==3?ftCo_MS_WalkSlow:mode==4?ftCo_MS_JumpF:holding?ftCo_MS_CatchWait:mode==6?ftCo_MS_CatchCut:mode==7?ftCo_MS_LightThrowF:mode==8?ftCo_MS_HeavyThrowF:ftCo_MS_ThrowF;
         if(mode==19)motion=ftCo_MS_Furafura;
+        if(mode==24)motion=ftCo_MS_Fall;
+        if(mode==26)motion=ftCo_MS_DamageFlyHi;
+        if(mode==25)motion=position[3]>.1f?ftCo_MS_CliffClimbSlow:ftCo_MS_CliffWait;
         if(mode==20||mode==21)motion=ftCo_MS_CliffWait;
         if(mode==22||mode==23)motion=ftCo_MS_DownWaitU;
         int yoshi_hold=holding&&fp->kind==Ft_Kind_Yoshi;
@@ -100,22 +168,30 @@ static void smb_native_interaction_pose(int mode,const float* position) {
         }
         fp->anim_cb=NULL; /* Loop the authored clip without changing action. */
         if(mode==21)ftAnim_SetAnimRate(object,1.7f);
+        if(mode==25)ftAnim_SetAnimRate(object,position[3]>.1f?fmaxf(.35f,position[3]):0);
         fp->self_vel=fp->x8c_kb_vel=fp->xD4_unk_vel=(Vec3){0};
-        fp->cur_pos=(Vec3){position[0]+(sub?5:0),position[1],position[2]};fp->prev_pos=fp->cur_pos;
-        HSD_JObjSetTranslate(object->hsd_obj,&fp->cur_pos);HSD_GObj_804D7814=object;
+        smb_present_root(fp,position,sub);HSD_GObj_804D7814=object;
         /* Pose only: do not run throw commands against a nonexistent native
          * victim/item, gameplay timers, input, locomotion or collisions. */
         /* The existing presentation scope permits visual script commands
          * only: model/texture visibility and part animation. Keep those in
          * step with the skeleton without invoking attacks, sound or items. */
-        for(unsigned tick=0;tick<2;tick++){ftAnim_8006EBA4(object);smb_present_dynamics(object);}
-        if(fp->kind==39&&(mode==4||mode==13)&&fp->x5AC.model_num>2) {
+        for(unsigned tick=0;tick<2;tick++){
+            ftAnim_8006EBA4(object);
+            smb_present_root(fp,position,sub);
+            smb_present_dynamics(object);
+        }
+        if(fp->kind==39&&(mode==2||mode==4||mode==13||mode==14||mode==24)&&fp->x5AC.model_num>2) {
             /* The scripted jump uses a special tail display group. Use the
              * costume's regular twins on the pelvis-bound dynamic chains
              * while SM64 owns the flight out of a painting or up a tree. */
             ftParts_80074B0C(object,2,fp->x5F4_arr[2].prev);
-            if(getenv("SMB_SMOKE")&&getenv("SMB_TAIL_ENTRY_TRACE"))
-                fprintf(stderr,"SMB SCRIPTED TAILS mode=%d body=%d tails=%d\n",mode,fp->x5F4_arr[0].idx,fp->x5F4_arr[2].idx);
+            if(getenv("SMB_SMOKE")&&getenv("SMB_TAIL_ENTRY_TRACE")&&fp->parts[47].joint) {
+                HSD_JObj* joint=fp->parts[47].joint;
+                HSD_JObjSetupMatrix(joint);
+                fprintf(stderr,"SMB SCRIPTED TAILS mode=%d body=%d tails=%d root=%.3f tail=%.3f\n",
+                        mode,fp->x5F4_arr[0].idx,fp->x5F4_arr[2].idx,fp->cur_pos.y,joint->mtx[1][3]);
+            }
         }
         /* A camera-held idle must not inherit a frozen damage blink or an
          * interrupted special's hide command. Native cloak remains a separate
@@ -132,13 +208,18 @@ static void smb_native_interaction_pose(int mode,const float* position) {
     HSD_GObj_804D7814=saved;smb_interaction_pose=mode;smb_interaction_kind=((Fighter*)Player_GetEntity(0)->user_data)->kind;smb_interaction_ticks+=2;
 }
 int smb_native_victory_item_hidden(HSD_GObj* owner) {
-    return !smb_victory_active&&owner&&(owner==smb_victory[0]||owner==smb_victory[1]);
+    if(!owner||owner->classifier!=HSD_GOBJ_CLASS_FIGHTER)return 0;
+    Fighter* fp=owner->user_data;
+    if(!fp||fp->kind>=40||fp->costume_id>=8)return 0;
+    HSD_GObj** demos=smb_result_costumes[fp->kind][fp->costume_id];
+    return (owner==demos[0]||owner==demos[1])&&
+        (!smb_victory_active||(owner!=smb_victory[0]&&owner!=smb_victory[1]));
 }
 HSD_GObj* smb_native_celebrant(unsigned n) {return smb_victory_active&&n<2?smb_victory[n]:NULL;}
 int smb_embed_celebrate(int enabled,const float* position) {
     HSD_GObj* live=Player_GetEntity(0);if(!live)return -1;
     Fighter* game=live->user_data;
-    if(enabled>=2&&enabled<=23&&position) {
+    if(enabled>=2&&enabled<=26&&position) {
         if(enabled>14&&enabled<18&&game->kind!=Ft_Kind_Yoshi)return -1;
         if(smb_victory_active)smb_embed_celebrate(0,NULL);
         smb_native_interaction_pose(enabled,position);return 0;
@@ -148,23 +229,25 @@ int smb_embed_celebrate(int enabled,const float* position) {
     smb_carry_finish();
     smb_interaction_pose=0;smb_interaction_ticks=0;
     if(!enabled) {
-        if(smb_victory_active)fprintf(stderr,"SMB VICTORY END kind=%d ticks=%u\n",smb_victory_kind,smb_victory_ticks);
-        smb_victory_active=0;
-        if(smb_victory[0]||smb_victory[1]) {
-            StaticPlayer* player=Player_GetPtrForSlot(0);StaticPlayer saved=*player;
-            for(unsigned i=0;i<2;i++)if(smb_victory[i]){HSD_GObjFree(smb_victory[i]);smb_victory[i]=NULL;}
-            *player=saved;smb_victory_kind=-1;
-            fprintf(stderr,"SMB VICTORY CLEANUP gameplay_preserved=%d demos_remaining=0\n",Player_GetEntity(0)==live);
+        if(smb_victory_active) {
+            fprintf(stderr,"SMB VICTORY END kind=%d ticks=%u\n",smb_victory_kind,smb_victory_ticks);
+            for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
+                Fighter* demo=smb_victory[i]->user_data;
+                demo->is_sleeping=true;
+            }
         }
+        smb_victory_active=0;
         return 0;
     }
     if(!smb_victory_active) {
-        if(smb_victory_kind!=game->kind) {
+        if(game->kind>=40||game->costume_id>=8)return -2;
+        HSD_GObj** demos=smb_result_costumes[game->kind][game->costume_id];
+        int reused=demos[0]!=NULL;
+        for(unsigned i=0;i<2;i++)smb_victory[i]=demos[i];
+        if(!reused) {
             /* Demo unload also unregisters a player's entity. These presentation
              * fighters share slot 0, so preserve the real gameplay slot. */
             StaticPlayer* player=Player_GetPtrForSlot(0);StaticPlayer saved=*player;
-            for(unsigned i=0;i<2;i++)if(smb_victory[i]){HSD_GObjFree(smb_victory[i]);smb_victory[i]=NULL;}
-            *player=saved;
             fprintf(stderr,"SMB VICTORY GAMEPLAY PRESERVED kind=%d entity=%d\n",game->kind,Player_GetEntity(0)==live);
             CharacterKind kind=Player_GetPlayerCharacter(0);
             /* Zelda/Sheik can transform without changing the select-screen ID. */
@@ -178,26 +261,29 @@ int smb_embed_celebrate(int enabled,const float* position) {
                 Fighter* fp=source->user_data;
                 plAllocInfo2 info={0};info.internal_id=fp->kind;info.slot=0;info.unk8=0;
                 info.xC.has_transformation=i!=0;
+                *player=saved;
                 smb_victory[i]=ftDemo_CreateFighter(&info);
                 HSD_GObjProc_RemoveAllProcs(smb_victory[i]);
+                demos[i]=smb_victory[i];
                 Fighter* demo=smb_victory[i]->user_data;
                 fprintf(stderr,"SMB VICTORY LOAD kind=%d sub=%u archive=%s animation=%d tree=%d\n",demo->kind,i,archive,demo->anim_id,demo->x590!=NULL);
             }
-            smb_victory_kind=game->kind;
         }
+        smb_victory_kind=game->kind;smb_victory_costume=game->costume_id;
         smb_victory_ticks=0;smb_victory_active=1;
         for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
             Fighter* fp=smb_victory[i]->user_data;fp->is_sleeping=false;
             Fighter_ChangeMotionState(smb_victory[i],0,Ft_MF_None,0,1,0,NULL);
         }
-        fprintf(stderr,"SMB VICTORY BEGIN kind=%d native_result=1\n",game->kind);
+        fprintf(stderr,"SMB VICTORY BEGIN kind=%d native_result=1 costume=%d reused=%d\n",game->kind,smb_victory_costume,reused);
     }
     HSD_GObj* previous=HSD_GObj_804D7814;
     for(unsigned t=0;t<2;t++)for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
         HSD_GObj* object=smb_victory[i];Fighter* fp=object->user_data;
-        fp->cur_pos=(Vec3){position[0]+(i?5:0),position[1],position[2]};fp->prev_pos=fp->cur_pos;
-        HSD_JObjSetTranslate(object->hsd_obj,&fp->cur_pos);
-        HSD_GObj_804D7814=object;Fighter_procAnim(object);smb_present_dynamics(object);
+        smb_present_root(fp,position,i);
+        HSD_GObj_804D7814=object;Fighter_procAnim(object);
+        smb_present_root(fp,position,i);
+        smb_present_dynamics(object);
     }
     HSD_GObj_804D7814=previous;smb_victory_ticks+=2;
     if(smb_victory_ticks%30==0) {

@@ -13,7 +13,7 @@ from urllib.request import urlopen
 import zipfile
 
 
-VERSION = '0.7.0-beta.1'
+VERSION = '0.7.0-beta.2'
 ROOT = Path(__file__).resolve().parent
 LAB = Path('outputs/sm64-melee-lab')
 MANIFEST = 'PUBLIC-SOURCE-MANIFEST.json'
@@ -27,13 +27,6 @@ BETA9_SHA256 = 'ba601c9d4c5724636f0d63b9906ef37fabccd5f61813be14684fd0dbbe918c3e
 def sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def replace_once(path, original, replacement):
-    data = path.read_bytes()
-    if data.count(original) != 1:
-        raise ValueError(f'Unexpected Beta 9 source in {path.name}.')
-    path.write_bytes(data.replace(original, replacement, 1))
 
 
 def prepare_package(package, scratch):
@@ -56,23 +49,10 @@ def prepare_package(package, scratch):
     archive = fetch(PACKAGES['git'], scratch / 'downloads')
     git = unpack('git', archive, scratch / 'tools', tools / '7zz.exe') / PACKAGES['git']['sentinel']
     patch = ROOT / 'community.patch'
-    subprocess.run([git, 'apply', '--unidiff-zero', '--check', patch], cwd=kit, check=True)
-    subprocess.run([git, 'apply', '--unidiff-zero', patch], cwd=kit, check=True)
-    replace_once(
-        kit / LAB / 'native/package_release.py',
-        b"VERSION='0.6.0-beta.9'",
-        f"VERSION='{VERSION}'".encode('ascii'),
-    )
-    replace_once(
-        kit / LAB / 'release/WindowsLauncher.cpp',
-        b'support+=L"/Super Melee 64";',
-        b'support+=L"/Super Melee 64 Community";',
-    )
-    replace_once(
-        kit / LAB / 'release/Setup.py',
-        b"SMB_RECORD_DIR='${MOVIES}/Super Melee 64'",
-        b"SMB_RECORD_DIR='${MOVIES}/Super Melee 64 Community'",
-    )
+    subprocess.run([git, '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '--check', patch], cwd=kit, check=True)
+    subprocess.run([git, '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', patch], cwd=kit, check=True)
+    if f"VERSION='{VERSION}'" not in (kit / LAB / 'native/package_release.py').read_text(encoding='utf-8'):
+        raise ValueError('The patch does not match this installer version.')
     manifest = json.loads((kit / MANIFEST).read_text(encoding='utf-8'))
     manifest['files'] = {
         path.relative_to(kit).as_posix(): sha(path)

@@ -26,14 +26,30 @@ void smb_native_vanish_scope(void* owner) {
     }
 }
 #include "melee_damage_events.inc"
+int smb_native_wall_jump_surface(Fighter* fp) {
+    if(!host_world||!(fp->coll_data.env_flags&(Collide_RightWallHug|Collide_LeftWallHug)))return 0;
+    int line=(fp->coll_data.env_flags&Collide_RightWallHug)?
+        fp->coll_data.right_facing_wall.index:fp->coll_data.left_facing_wall.index;
+    if(line<0||line>=collision_data.line_count)return 0;
+    unsigned triangle=triangle_for_line[line];
+    if(triangle>=triangle_count)return 0;
+    const DlTriangle* wall=&tris[triangle];
+    if(fabsf(wall->n.y)>.10f||(wall->flags&(3u|SMB_SURFACE_VANISH|SMB_SURFACE_NO_WALL_JUMP)))return 0;
+
+    Vec3 feet=fp->cur_pos,floor;
+    if(m3d_MapIsActive(fp))m3d_MapToWorld(&feet);
+    feet.y+=fp->coll_data.ecb.bottom.y;
+    float clearance=fmaxf(2.75f,-fp->self_vel.y-fp->x8c_kb_vel.y+.5f);
+    return !m3d_DelfinoFloor(&feet,&floor)||feet.y-floor.y>clearance;
+}
 /* Fighter attributes retain the disc's scalar byte order. Read these in the
  * GCC-compiled adapter rather than the Clang coroutine boundary. */
 float smb_native_weight(Fighter* fp) {return fp->co_attrs.weight;}
-void smb_native_attributes(Fighter* fp) {
+static void smb_native_apply_attributes(Fighter* fp,int rebuilt) {
     static struct {HSD_GObj* object;unsigned spawn;} tails_tuned[19][2];
     if(fp->kind==39&&fp->player_idx<19&&!(getenv("SMB_SMOKE")&&getenv("SMB_TAIL_SPEED_BASELINE"))){
         __typeof__(tails_tuned[0][0])* state=&tails_tuned[fp->player_idx][fp->is_sub_fighter?1:0];
-        if(state->object!=fp->gobj||state->spawn!=fp->x8_spawnNum){
+        if(rebuilt||state->object!=fp->gobj||state->spawn!=fp->x8_spawnNum){
             state->object=fp->gobj;state->spawn=fp->x8_spawnNum;
             fp->co_attrs.walk_max_vel*=1.1f;
             fp->co_attrs.slow_walk_max*=1.1f;fp->co_attrs.mid_walk_point*=1.1f;fp->co_attrs.fast_walk_min*=1.1f;
@@ -49,7 +65,7 @@ void smb_native_attributes(Fighter* fp) {
     static struct {HSD_GObj* object;unsigned spawn;} tuned[19][2];
     unsigned seat=fp->player_idx,sub=fp->is_sub_fighter?1:0;
     if(fp->kind==Ft_Kind_Luigi&&seat<19&&!(getenv("SMB_SMOKE")&&getenv("SMB_LUIGI_BASELINE"))&&
-       (tuned[seat][sub].object!=fp->gobj||tuned[seat][sub].spawn!=fp->x8_spawnNum)) {
+       (rebuilt||tuned[seat][sub].object!=fp->gobj||tuned[seat][sub].spawn!=fp->x8_spawnNum)) {
         tuned[seat][sub].object=fp->gobj;tuned[seat][sub].spawn=fp->x8_spawnNum;
         fp->co_attrs.walk_max_vel=1.155f;
         fp->co_attrs.slow_walk_max*=1.05f;fp->co_attrs.mid_walk_point*=1.05f;fp->co_attrs.fast_walk_min*=1.05f;
@@ -57,8 +73,23 @@ void smb_native_attributes(Fighter* fp) {
         fp->co_attrs.dash_initial_velocity=1.5f;fp->co_attrs.dash_max_velocity=1.575f;
         fp->co_attrs.dash_accel_mul*=1.1753731f;fp->co_attrs.dash_accel_base*=1.1753731f;
     }
+    /* Dedede's native run rate follows ground speed divided by the authored
+     * animation scale. Lower both travel and stride cadence for Adventure. */
+    static struct {HSD_GObj* object;unsigned spawn;} dedede_tuned[19][2];
+    if(fp->kind==38&&seat<19&&(rebuilt||dedede_tuned[seat][sub].object!=fp->gobj||
+       dedede_tuned[seat][sub].spawn!=fp->x8_spawnNum)) {
+        dedede_tuned[seat][sub].object=fp->gobj;
+        dedede_tuned[seat][sub].spawn=fp->x8_spawnNum;
+        fp->co_attrs.walk_max_vel*=.92f;
+        fp->co_attrs.slow_walk_max*=1.06f;fp->co_attrs.mid_walk_point*=1.06f;fp->co_attrs.fast_walk_min*=1.06f;
+        fp->co_attrs.walk_accel_mul*=.92f;fp->co_attrs.walk_accel_base*=.92f;
+        fp->co_attrs.dash_initial_velocity*=.90f;fp->co_attrs.dash_max_velocity*=.90f;
+        fp->co_attrs.dash_accel_mul*=.90f;fp->co_attrs.dash_accel_base*=.90f;
+        fp->co_attrs.run_animation_scaling*=1.07f;
+    }
     fprintf(stderr,"SMB ATTR kind=%d walk=%.6f dash_initial=%.6f run=%.6f jump_squat=%.6f jump_h=%.6f jump_v=%.6f hop_v=%.6f air_h=%.6f gravity=%.6f terminal=%.6f jumps=%d weight=%.3f walljump=%u\n",fp->kind,fp->co_attrs.walk_max_vel,fp->co_attrs.dash_initial_velocity,fp->co_attrs.dash_max_velocity,fp->co_attrs.jump_startup_time,fp->co_attrs.jump_h_max_velocity,fp->co_attrs.jump_v_initial_velocity,fp->co_attrs.hop_v_initial_velocity,fp->co_attrs.air_drift_max,fp->co_attrs.gravity,fp->co_attrs.terminal_velocity,fp->co_attrs.max_jumps,fp->co_attrs.weight,fp->can_walljump);
 }
+void smb_native_attributes(Fighter* fp) { smb_native_apply_attributes(fp,0); }
 /* Some SM64 tread triangles overlap at their endpoints. Native 2D line
  * walkers can classify that seam as a ledge even after the supported-riser
  * bevel. Reattach a walking fighter to a nearby lower tread; never apply
@@ -125,7 +156,28 @@ void smb_native_switch_support(Fighter* fp) {
     fp->prev_pos=fp->cur_pos;
     HSD_JObjSetTranslate(fp->gobj->hsd_obj,&fp->cur_pos);
 }
+/* SURFACE_VERTICAL_WIND is a stock SM64 volume defined by its floor. */
+static unsigned wind_floor_triangles[64],wind_floor_count;
+float smb_native_vertical_wind(Fighter* fp) {
+    if(!host_world||!wind_floor_count||fp->ground_or_air!=GA_Air)return 0;
+    Vec3 world=fp->cur_pos;
+    if(m3d_MapIsActive(fp))m3d_MapToWorld(&world);
+    if(world.y<=-450.f||world.y>=50.f)return 0;
+    float wind=-1e20f;
+    for(unsigned i=0;i<wind_floor_count;i++) {
+        DlTriangle* t=&tris[wind_floor_triangles[i]];
+        float height;
+        if(triangle_height(t,&world,&height)&&height<=world.y)wind=fmaxf(wind,height);
+    }
+    if(wind<-1e19f||height_node(0,&world,2,world.y,wind)>wind+.1f)return 0;
+    float offset=world.y*10.f+1500.f;
+    return .05f*(offset<0.f?50.f:10000.f/(offset+200.f));
+}
 static void host_bounds(void) {
+    wind_floor_count=0;
+    for(unsigned i=0;i<triangle_count;i++)if(tris[i].surface==0x0038&&tris[i].n.y>.01f&&
+        !(tris[i].flags&3)&&wind_floor_count<sizeof wind_floor_triangles/sizeof wind_floor_triangles[0])
+        wind_floor_triangles[wind_floor_count++]=i;
     map_min=(Vec3){1e20f,1e20f,1e20f};map_max=(Vec3){-1e20f,-1e20f,-1e20f};
     for(unsigned i=0;i<triangle_count;i++) {
         tri_lo[i]=tri_hi[i]=tris[i].p[0];order[i]=i;

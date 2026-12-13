@@ -19,6 +19,15 @@ def embedded_slide_air_source(source):
     if source.count(boundary)!=1:raise ValueError('Native airborne slide physics boundary')
     return '#include <melee/ft/types.h>\n'+declaration+'\n'+source.replace(boundary,boundary+'\n            smb_native_slide_air(fp);',1)
 
+def embedded_ledge_spark_source(source):
+    spawn='        efAsync_Spawn(gobj, &fp->x60C, 2, 1052, 0, &vec);'
+    if source.count(spawn)!=1:raise ValueError('Native ledge sparkle placement boundary')
+    return source.replace(spawn,'''        /* The queued sparkle has a world-space position and no joint. */
+        if (m3d_MapIsActive(fp)) {
+            m3d_MapToWorld(&vec);
+        }
+'''+spawn,1)
+
 def embedded_shadow_ball_source(source):
     start=source.index('void it_802C53F0(')
     end=source.index('\nvoid it_2725_Logic101_Destroyed',start)
@@ -162,17 +171,34 @@ def embedded_charizard_smoke_source(source):
     float lane_x, lane_z;
     if (fighter->kind != 35 || !m3d_FighterIs3D(fighter) ||
         !m3d_GetLane(fighter, &lane_x, &lane_z)) return;
-    generator->appsrt->rot.y += atan2f(-lane_z, lane_x);
+    Vec3 origin = generator->appsrt->translate;
+    float yaw;
+    if (effect != 0x42E && effect != 0x430 && smb_charizard_trail(gobj, &origin, &yaw)) {
+        generator->appsrt->translate = origin;
+        generator->appsrt->rot.y = yaw + (fighter->facing_dir < 0.f ? -M_PI_2_F : M_PI_2_F);
+    } else {
+        generator->appsrt->rot.y += atan2f(-lane_z, lane_x);
+    }
     if (getenv("SMB_SMOKE") && getenv("SMB_ARTICLE_RENDER_TRACE"))
         fprintf(stderr, "SMB CHARIZARD SMOKE effect=%x motion=%d lane=%.3f,%.3f yaw=%.3f\n",
                 effect, fighter->motion_id, lane_x, lane_z, generator->appsrt->rot.y);
 }
 
 ''' + boundary, 1)
+    boundary = '        ret_obj = efLib_CreateGenerator(0x50, &translate);'
+    if source.count(boundary) != 1:
+        raise ValueError('Charizard motion dust origin boundary')
+    source = source.replace(boundary, '''        float trail_yaw;
+        bool trail = smb_charizard_trail(gobj, &translate, &trail_yaw);
+''' + boundary, 1)
     boundary = '                psAppSRT->rot.y = rot_y;'
     if source.count(boundary) != 1:
         raise ValueError('Charizard motion dust orientation boundary')
-    source = source.replace(boundary, boundary + '\n                smb_charizard_smoke(gobj, generator, gfx_id);', 1)
+    source = source.replace(boundary, boundary + '''
+                if (trail) psAppSRT->rot.y += trail_yaw;''', 1)
+    # The declaration belongs to the case block, local to the compound effect.
+    source = source.replace('    case 0x3ED:\n', '    case 0x3ED: {\n', 1)
+    source = source.replace('    case 0x3EE:\n', '    }\n    case 0x3EE:\n', 1)
     start=source.index('    case 0x3FF:')
     end=source.index('    case 0x400:',start)
     source=source[:start]+r'''    case 0x3FF: {
@@ -185,6 +211,9 @@ def embedded_charizard_smoke_source(source):
             ((fighter->kind==4&&(fighter->motion_id==354||fighter->motion_id==357))||
              (fighter->kind==38&&fighter->motion_id>=345&&fighter->motion_id<=352))&&
             m3d_GetLane(fighter,&x,&z);
+        float trail_yaw;
+        bool trail=smb_charizard_trail(gobj,&position,&trail_yaw);
+        if(trail)facing=fighter->facing_dir;
         if(inhale){
             position.x=fighter->cur_pos.x-x*fighter->facing_dir*5;
             position.z=fighter->cur_pos.z-z*fighter->facing_dir*5;
@@ -196,10 +225,10 @@ def embedded_charizard_smoke_source(source):
             effect->state_flags|=EF_STATE_ASYNC;
             Effect_SetFacingDir(effect,facing);
             Effect_SetRotationZ(effect,tilt);
-            if(inhale){
+            if(trail||inhale){
                 HSD_JObj* root=GET_JOBJ(effect->gobj);
-                HSD_JObjSetRotationY(root,HSD_JObjGetRotationY(root)+atan2f(-z,x));
-                if(getenv("SMB_SMOKE")&&getenv("SMB_INHALE_TRACE"))fprintf(stderr,
+                HSD_JObjSetRotationY(root,HSD_JObjGetRotationY(root)+(trail?trail_yaw:atan2f(-z,x)));
+                if(inhale&&getenv("SMB_SMOKE")&&getenv("SMB_INHALE_TRACE"))fprintf(stderr,
                     "SMB INHALE REAR SMOKE kind=%d xyz=%.3f,%.3f,%.3f lane=%.3f,%.3f\n",
                     fighter->kind,position.x,position.y,position.z,x,z);
             }
@@ -217,7 +246,7 @@ def embedded_charizard_smoke_source(source):
         break;
     }
 ''' + boundary, 1)
-    return '#include <pc/world/m3d.h>\n#include <melee/ft/ftlib.h>\n#include <melee/ft/inlines.h>\n#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + embedded_kirby_jab_trace(source)
+    return '#include "melee_charizard_trail.inc"\n#include <melee/ft/ftlib.h>\n#include <melee/ft/inlines.h>\n#include <stdio.h>\n#include <stdlib.h>\n' + embedded_kirby_jab_trace(source)
 
 def embedded_kirby_inhale_effect_source(source):
     dash_start=source.index('    case 0x495:')
@@ -500,6 +529,257 @@ def embedded_peach_steering_source(source):
             fp->motion_id==ftPe_MS_SpecialAirHiEnd||fp->motion_id==ftPe_MS_ItemParasolOpen||
             fp->motion_id==ftPe_MS_ItemParasolFall))) {''',1)
 
+def embedded_course_air_source(source):
+    boundary='        if (fp->ground_or_air==GA_Air && smb_charizard_wing_jump(fp)) {'
+    if source.count(boundary)!=1:raise ValueError('Course jump steering boundary')
+    source=source.replace(boundary,'''        float course_drive=0;
+        if (smb_embed_active() && fp->player_idx==0 && fp->ground_or_air==GA_Air &&
+            ((fp->motion_id>=ftCo_MS_JumpF && fp->motion_id<=ftCo_MS_FallAerialB) ||
+             fp->phys_cb==ftLk_SpecialAirHi_Phys || fp->phys_cb==ftCo_CliffJump2_Phys)) {
+            /* Rotate the direction of travel through the full circle. A
+             * back jump still moves backward relative to its animation. */
+            float direction=fabsf(fp->self_vel.x)>.05f?copysignf(1.f,fp->self_vel.x):fp->facing_dir;
+            m3d_TurnToward(m,direction*ux,direction*uz,m3d_air_turn*mag);
+            course_drive=direction*mag;
+        } else if (fp->ground_or_air==GA_Air && smb_charizard_wing_jump(fp)) {''',1)
+    source=source.replace('        local_x = (ux * m->lx + uz * m->lz) * mag;',
+                          '        local_x = course_drive ? course_drive : (ux * m->lx + uz * m->lz) * mag;',1)
+    source=source.replace('fp->ground_or_air==GA_Air && fp->can_walljump &&',
+                          'fp->ground_or_air==GA_Air && fp->phys_cb!=ftCo_CliffJump2_Phys &&\n'
+                          '               fp->phys_cb!=ftLk_SpecialAirHi_Phys && smb_native_can_walljump(fp) &&',1)
+    return ('#include <melee/ft/types.h>\n#include <melee/ft/kinds/ftLink/ftlinkspecialhi.h>\n'
+            '#include <melee/ft/kinds/ftCommon/ftCo_CliffJump.h>\n'
+            'extern int smb_native_can_walljump(Fighter*);\n'+source)
+
+
+def embedded_bowser_hud_source(source):
+    def replace(text, boundary, updated):
+        if text.count(boundary) != 1:
+            raise ValueError(f'Bowser HUD boundary missing or ambiguous: {boundary}')
+        return text.replace(boundary, updated, 1)
+
+    source = replace(source, 'HudIndex* ifStatus_GetHUDInfo(void)',
+        'static IfDamageState smb_bowser_panel;\nstatic int smb_bowser_max_hp;\n\nHudIndex* ifStatus_GetHUDInfo(void)')
+    source = replace(source, '        if (Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            if ((clamped_damage = state->damage_percent) > 100) {',
+        '        if (state == &smb_bowser_panel || Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            if ((clamped_damage = state->damage_percent) > 100) {')
+    source = replace(source, '        if (Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            HSD_TObjReqAnimAll(tobj, 1.0F);',
+        '        if (state == &smb_bowser_panel || Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            HSD_TObjReqAnimAll(tobj, 1.0F);')
+    source = replace(source, '            if ((clamped_damage = state->damage_percent) > 100) {',
+        '            if ((clamped_damage = state->damage_percent) > maximum) {')
+    source = replace(source, '                clamped_damage = 100;',
+        '                clamped_damage = maximum;')
+    source = replace(source, '        if (state == &smb_bowser_panel || Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            if ((clamped_damage = state->damage_percent) > maximum) {',
+        '        if (state == &smb_bowser_panel || Player_GetMoreFlagsBit2((s8) state->player_slot)) {\n            int maximum = state == &smb_bowser_panel ? smb_bowser_max_hp : 100;\n            if ((clamped_damage = state->damage_percent) > maximum) {')
+    source = replace(source, '            factor = 1.0F - ((f32) clamped_damage / 100.0F);',
+        '            factor = 1.0F - ((f32) clamped_damage / (f32) maximum);')
+    source = replace(source, '    jobj = gobj->hsd_obj;\n    for (i = 0, ptr = hud->players;',
+        '''    jobj = gobj->hsd_obj;
+    if (gobj == smb_bowser_panel.HUD_parent_entity) {
+        i = 3;
+        ptr = state = &smb_bowser_panel;
+        goto found_player;
+    }
+    for (i = 0, ptr = hud->players;''')
+    source = replace(source, '    s32 var_ctr;\n    for (var_ctr = 0;',
+        '    s32 var_ctr;\n    if (parent == smb_bowser_panel.HUD_parent_entity) return &smb_bowser_panel;\n    for (var_ctr = 0;')
+    source = replace(source, 'static inline IfDamageState* getPlayerByNext(HSD_GObj* gobj)\n{\n    s32 i;',
+        '''static inline IfDamageState* getPlayerByNext(HSD_GObj* gobj)
+{
+    s32 i;
+    if (gobj == smb_bowser_panel.next) return &smb_bowser_panel;''')
+    source = replace(source, '''        HSD_GObj_SetupProc(gobj, ifStatus_802F5B48, 0x11);
+        HSD_GObj_SetupProc(gobj, ifStatus_802F4EDC, 0x11);''',
+        '''        if (state != &smb_bowser_panel) {
+            HSD_GObj_SetupProc(gobj, ifStatus_802F5B48, 0x11);
+            HSD_GObj_SetupProc(gobj, ifStatus_802F4EDC, 0x11);
+        }''')
+    source = replace(source, '    ifStatus_802F5B48(state->HUD_parent_entity);',
+        '    if (state != &smb_bowser_panel) ifStatus_802F5B48(state->HUD_parent_entity);')
+    source = replace(source, '    ifStatus_GetPlayerCharacter(player_idx, &chara);',
+        '    if (state == &smb_bowser_panel) chara = CKind_Koopa;\n    else ifStatus_GetPlayerCharacter(player_idx, &chara);')
+    source = replace(source, '    HSD_TObjReqAnimAll(tobj, 0.5f + m3d_HudEmblemFrame(player_idx,gm_80168B34(chara, 0, 0)));',
+        '''    int emblem = gm_80168B34(chara, 0, 0);
+    HSD_TObjReqAnimAll(tobj, 0.5f + (state == &smb_bowser_panel ? emblem : m3d_HudEmblemFrame(player_idx, emblem)));''')
+    source = replace(source, '    mobj->mat->diffuse.r = color.r;\n    mobj->mat->diffuse.g = color.g;\n    mobj->mat->diffuse.b = color.b;\n    return state->next;',
+        '''    if (state == &smb_bowser_panel) color = (GXColor){ 110, 78, 47, 255 };
+    mobj->mat->diffuse.r = color.r;
+    mobj->mat->diffuse.g = color.g;
+    mobj->mat->diffuse.b = color.b;
+    return state->next;''')
+    source = replace(source, '            memzero(ifStatus_GetHUDInfo()->players, sizeof(hud->players));',
+        '''            memzero(ifStatus_GetHUDInfo()->players, sizeof(hud->players));
+            memzero(&smb_bowser_panel, sizeof(smb_bowser_panel));''')
+    return source + '''
+/* The boss panel uses the fighter HUD assets without allocating a player slot. */
+IfDamageState* smb_native_bowser_panel(int hp, int maximum)
+{
+    IfDamageState* state = &smb_bowser_panel;
+    if (!ifStatus_GetHUDInfo()->damage_num_joint) return NULL;
+    int scale_changed = maximum != smb_bowser_max_hp;
+    smb_bowser_max_hp = maximum;
+    if (!state->HUD_parent_entity) {
+        state->player_slot = 3;
+        state->damage_percent = hp;
+        ifStatus_802F61FC(state, 3);
+        ifStatus_802F5EC0(state, 3);
+    } else if (state->damage_percent != hp || scale_changed) {
+        state->old_damage = scale_changed ? !hp : state->damage_percent;
+        state->damage_percent = hp;
+        ifStatus_802F4EDC(state->HUD_parent_entity);
+    }
+    HSD_JObjAnimAll(state->HUD_parent_entity->hsd_obj);
+    return state;
+}
+'''
+
+def embedded_dedede_turn_source(source):
+    at='    if(m3d_akaneia_roll_steering(fp)) {'
+    if source.count(at)!=1:raise ValueError('Dedede jump steering boundary')
+    swim_at='    } else if (mag > m3d_stick_deadzone) {\n        ux = dx / mag;'
+    if source.count(swim_at)!=1:raise ValueError('Adventure swim steering boundary')
+    source=source.replace(swim_at,'''    } else if (smb_native_swim_steering(fp)) {
+        /* Water owns the heading throughout neutral swimming, including
+         * when native drift would steer backward relative to the animation. */
+        if (mag > .1f) {
+            m3d_TurnToward(m,fp->facing_dir*dx/mag,fp->facing_dir*dz/mag,.22f);
+            local_x=fp->facing_dir*mag;
+        }
+'''+swim_at,1)
+    return ('extern int smb_native_dedede_air_phase(struct Fighter*);\n'+source.replace(at,r"""
+    int dedede_jump=smb_embed_active()?smb_native_dedede_air_phase(fp):0;
+    if(dedede_jump) {
+        /* Keep the chosen heading during takeoff. Once airborne, use the
+         * full world-space stick and keep the native horizontal input forward. */
+        if(dedede_jump==2&&mag>m3d_stick_deadzone) {
+            m3d_TurnToward(m,fp->facing_dir*dx/mag,fp->facing_dir*dz/mag,m3d_air_turn*mag);
+            local_x=fp->facing_dir*mag;
+        }
+    } else if(m3d_akaneia_roll_steering(fp)) {""",1)).replace(
+        'extern int smb_native_dedede_air_phase(struct Fighter*);\n',
+        '#include <melee/ft/forward.h>\nextern int smb_native_dedede_air_phase(Fighter*);\nextern int smb_native_swim_steering(Fighter*);\n',1)
+
+
+def embedded_dedede_recovery_source(source):
+    at='static void move_phys(HSD_GObj* object) { move_callback(object,2); }'
+    if source.count(at)!=1:raise ValueError('Dedede jump travel boundary')
+    return source.replace(at,r"""extern int smb_native_dedede_air_phase(Fighter*);
+extern int smb_embed_active(void);
+static void move_phys(HSD_GObj* object)
+{
+    move_callback(object,2);
+    Fighter* fp=object->user_data;
+    if(smb_embed_active()&&fp->ground_or_air==GA_Air&&smb_native_dedede_air_phase(fp)==2) {
+        float target=1.25f*fp->input.lstick[0].x;
+        float acceleration=.14f;
+        fp->self_vel.x+=fmaxf(-acceleration,fminf(acceleration,target-fp->self_vel.x));
+        fp->x74_self_accel.x=0;
+    }
+}""",1)
+
+
+def embedded_recovery_source(relative, source):
+    patches = {
+        'src/pc/world/m3d_recovery.c': (
+            '    Vec2 world,cstick;bool throttle;',
+            '    if(smb_embed_active()&&smb_native_rising_recovery_aim(fp))return true;\n',
+            'extern int smb_native_rising_recovery_aim(Fighter*);',
+        ),
+        'src/pc/world/m3d_move.c': (
+            '                      m->vanilla_rot + atan2f(m->lx, m->lz) - M3D_PI / 2);',
+            '\n    if(smb_embed_active())smb_native_fire_launch_pose(fp);',
+            'extern void smb_native_fire_launch_pose(Fighter*);',
+        ),
+        'src/pc/m3d_akaneia.c': (
+            'static void move_anim(HSD_GObj* object) { move_callback(object,0); }',
+            'static void move_anim(HSD_GObj* object) {\n'
+            '    if(smb_embed_active())smb_native_wolf_recovery_aim(object->user_data);\n'
+            '    move_callback(object,0);\n}',
+            'extern void smb_native_wolf_recovery_aim(Fighter*);',
+        ),
+    }
+    anchor, addition, declaration = patches[relative]
+    if declaration in source:
+        return source
+    if source.count(anchor)!=1:
+        raise ValueError(f'Cannot locate the recovery hook in {relative}')
+    if relative.endswith('m3d_recovery.c'):
+        updated=source.replace(anchor,addition+anchor)
+    elif relative.endswith('m3d_move.c'):
+        updated=source.replace(anchor,anchor+addition)
+    else:
+        updated=source.replace(anchor,addition)
+    return '#include <melee/ft/forward.h>\nextern int smb_embed_active(void);\n'+declaration+'\n'+updated
+
+
+def embedded_dedede_hammer_source(source):
+    at='    } else if(m3d_akaneia_roll_steering(fp)) {'
+    if source.count(at)!=1:raise ValueError('Dedede Jet Hammer steering boundary')
+    return '#include <melee/ft/forward.h>\nextern int smb_native_dedede_hammer_steering(Fighter*);\n'+source.replace(at,r'''
+    } else if(smb_embed_active()&&smb_native_dedede_hammer_steering(fp)) {
+        if(mag>m3d_stick_deadzone) {
+            /* Keep the native reverse walk/turn input when crossing behind
+             * Dedede, while letting perpendicular inputs steer the lane. */
+            float along=dx*m->lx+dz*m->lz;
+            bool grounded=fp->ground_or_air==GA_Ground;
+            float sign=grounded&&along*fp->facing_dir<m3d_back_cos*mag?-fp->facing_dir:fp->facing_dir;
+            m3d_TurnToward(m,sign*dx/mag,sign*dz/mag,grounded?.23f:.16f);
+            local_x=grounded?dx*m->lx+dz*m->lz:sign*mag;
+        }
+'''.lstrip('\n')+at,1)
+
+
+def embedded_dedede_brake_source(source):
+    boundary='    getAccelAndTarget(fp, &accel, &target_vel);'
+    if source.count(boundary)!=1:raise ValueError('Dedede turnaround braking boundary')
+    return 'extern int smb_embed_active(void);\n'+source.replace(boundary,boundary+'''
+    if(smb_embed_active()&&fp->kind==38&&accel*fp->gr_vel<0.f)accel*=1.20f;''',1)
+
+
+def embedded_dedede_idle_source(source):
+    at='    if (!ftAnim_IsFramesRemaining(gobj)) {'
+    if source.count(at)!=1:raise ValueError('Dedede idle timing boundary')
+    return ('#include <melee/gm/gmvs.h>\n#include <melee/ft/kinds/ftCommon/forward.h>\n'
+            'extern int smb_embed_active(void);\n'+source.replace(at,r"""
+    if (smb_embed_active()&&fp->kind==38&&fp->motion_id==ftCo_MS_Wait&&
+        !fp->item_gobj&&arg1&&fp->player_idx<19) {
+        static struct {HSD_GObj* object;u32 frame,rest;} idle[19];
+        __typeof__(idle[0])* clock=&idle[fp->player_idx];
+        u32 frame=gm_GetFrameCount();
+        if(clock->object!=gobj||frame-clock->frame>1) {
+            clock->object=gobj;
+            clock->rest=0;
+        } else if(clock->frame!=frame&&fp->anim_id==2&&clock->rest<420) {
+            clock->rest++;
+        }
+        clock->frame=frame;
+        if (!ftAnim_IsFramesRemaining(gobj)&&(fp->anim_id!=2||clock->rest<420)) {
+            if(fp->anim_id!=2)clock->rest=0;
+            ftCo_8008A6D8(gobj,2);
+            return;
+        }
+    }
+    if (!ftAnim_IsFramesRemaining(gobj)) {""",1))
+
+
+def embedded_charizard_air_source(source):
+    boundary='static bool m3d_CanSteerAir(Fighter* fp)\n{'
+    if source.count(boundary)!=1:raise ValueError('Charizard aerial jump eligibility boundary')
+    source=source.replace(boundary,'''static bool smb_charizard_wing_jump(const Fighter* fp)
+{
+    /* Charizard's first two added motion slots are his two wing jumps. */
+    return fp->kind==35 && (fp->motion_id==fp->x18 || fp->motion_id==fp->x18+1);
+}
+
+'''+boundary+'\n    if(smb_charizard_wing_jump(fp))return true;',1)
+    boundary='''        if (dot > m3d_back_cos) {
+            if (fp->ground_or_air == GA_Ground) {'''
+    if source.count(boundary)!=1:raise ValueError('Charizard aerial steering boundary')
+    return source.replace(boundary,'''        if (fp->ground_or_air==GA_Air && smb_charizard_wing_jump(fp)) {
+            m3d_TurnToward(m, fp->facing_dir * ux, fp->facing_dir * uz,
+                           m3d_air_turn);
+        } else if (dot > m3d_back_cos) {
+            if (fp->ground_or_air == GA_Ground) {''',1)
+
 
 def embedded_charizard_custom_smoke_source(source):
     boundary = 'return efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);'
@@ -507,17 +787,22 @@ def embedded_charizard_custom_smoke_source(source):
     if marker in source:return source
     if source.count(boundary) != 1:
         raise ValueError('Charizard particle facing boundary')
-    return '#include <pc/world/m3d.h>\n#include <stdlib.h>\n' + source.replace(boundary, r'''generator=efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);
-            if(generator&&generator->appsrt&&final_id==24013&&object->classifier==HSD_GOBJ_CLASS_FIGHTER){
+    return '#include "melee_charizard_trail.inc"\n#include <stdlib.h>\n' + source.replace(boundary, r'''{
+            float yaw;
+            bool trail=final_id==24013&&smb_charizard_trail(object,&pos,&yaw);
+            if(trail){
                 Fighter* fighter=object->user_data;
-                float lane_x,lane_z;
-                if(m3d_FighterIs3D(fighter)&&m3d_GetLane(fighter,&lane_x,&lane_z)){
-                    generator->appsrt->rot.y+=atan2f(-lane_z,lane_x);
-                    if(getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE"))
-                        fprintf(stderr,"SMB CHARIZARD AUTHORED SMOKE lane=%.4f,%.4f yaw=%.4f\n",lane_x,lane_z,generator->appsrt->rot.y);
-                }
+                facing=fighter->facing_dir;
             }
-            return generator;''',1)
+            generator=efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);
+            if(trail&&generator&&generator->appsrt){
+                generator->appsrt->rot.y+=yaw;
+                if(getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE"))
+                    fprintf(stderr,"SMB CHARIZARD AUTHORED SMOKE xyz=%.4f,%.4f,%.4f yaw=%.4f\n",
+                        pos.x,pos.y,pos.z,generator->appsrt->rot.y);
+            }
+            return generator;
+        }''',1)
 
 def embedded_vanish_geometry_source(source):
     """Keep vanish-only surfaces in the map, filtering per fighter scope."""
@@ -597,9 +882,249 @@ bool smb_dynamics_swordfighter_cape(void)
     if source.count(before)!=1:raise ValueError('Native cloth heading boundary')
     return embedded_cloth_frame_source(source.replace(before,after))
 
+def embedded_ganondorf_cape_frame(source):
+    if 'smb_dynamics_ganondorf_cape' in source:
+        return source
+    at='    m->dyn_position=fp->cur_pos;'
+    assert source.count(at)==1
+    source=source.replace(at,'''    Vec3 previous_position=m->dyn_position;
+    m->dyn_position=fp->cur_pos;''')
+    at='                float x=p->x-fp->cur_pos.x,z=p->z-fp->cur_pos.z,ax=a->x,az=a->z;\n                p->x=fp->cur_pos.x+c*x-s*z;p->z=fp->cur_pos.z+s*x+c*z;'
+    assert source.count(at)==1
+    source=source.replace(at,'''                /* Ganondorf's wide cape turns around its previous anchor.
+                 * Translational lag remains separate from changing direction. */
+                Vec3 pivot=fp->kind==Ft_Kind_Ganon?previous_position:fp->cur_pos;
+                float x=p->x-pivot.x,z=p->z-pivot.z,ax=a->x,az=a->z;
+                p->x=pivot.x+c*x-s*z;p->z=pivot.z+s*x+c*z;''')
+    at='bool m3d_DynamicsActive(void) {return dynamics_owner!=NULL;}'
+    assert source.count(at)==1
+    return source.replace(at,at+'''
+bool smb_dynamics_ganondorf_cape(void)
+{
+    return dynamics_owner && dynamics_owner->kind == Ft_Kind_Ganon;
+}''')
+
+
+def embedded_ganondorf_cape_solver(source):
+    if 'smb_dynamics_ganondorf_cape' in source:
+        return source
+    at='        lbVector_Normalize(&link_dir);\n\n        /* Save link direction */'
+    assert source.count(at)==1
+    source=source.replace(at,'''        lbVector_Normalize(&link_dir);
+
+        bool ganondorf_cape = smb_dynamics_ganondorf_cape();
+        if (ganondorf_cape) {
+            /* Follow the animated cloth anchor promptly through large
+             * windups while retaining lag, gravity and floor contact. */
+            f32 lag = loop_index == 0 ? .54f : .68f;
+            link_dir.x = current_dir.x + lag * (link_dir.x - current_dir.x);
+            link_dir.y = current_dir.y + lag * (link_dir.y - current_dir.y);
+            link_dir.z = current_dir.z + lag * (link_dir.z - current_dir.z);
+            lbVector_Normalize(&link_dir);
+        }
+
+        /* Save link direction */''')
+    at='                f32 angle = lbVector_Angle(&natural_dir, &link_dir);\n                const f32 cape_limit = loop_index == 0 ? .33f : .27f;'
+    assert source.count(at)==1
+    source=source.replace(at,'''                Vec3 rest = ganondorf_cape ? current_dir : natural_dir;
+                f32 angle = lbVector_Angle(&rest, &link_dir);
+                const f32 cape_limit = loop_index == 0 ? .33f : .27f;''')
+    at='                    PSVECCrossProduct(&natural_dir, &link_dir, &deviation_axis);\n                    link_dir = natural_dir;'
+    assert source.count(at)==1
+    source=source.replace(at,'''                    PSVECCrossProduct(&rest, &link_dir, &deviation_axis);
+                    link_dir = rest;''')
+    at='                if (smb_dynamics_swordfighter_cape() && ang_vel2 > .045f) ang_vel2 = .045f;'
+    assert source.count(at)==1
+    source=source.replace(at,'''                const f32 cloth_speed = ganondorf_cape ? .026f : .045f;
+                if (smb_dynamics_swordfighter_cape() && ang_vel2 > cloth_speed) ang_vel2 = cloth_speed;''')
+    return 'extern _Bool smb_dynamics_ganondorf_cape(void);\n'+source
+
+
+def embedded_pause_overlay_source(source):
+    if 'smb_native_pause_overlay' in source:
+        return source
+    source = '''#include <string.h>
+#include <sysdolphin/baselib/cobj.h>
+#include <sysdolphin/baselib/lobj.h>
+#include <sysdolphin/baselib/dobj.h>
+#include <sysdolphin/baselib/pobj.h>
+#include <sysdolphin/baselib/tobj.h>
+#include <melee/lb/lb_00B0.h>
+static HSD_CObj* smb_pause_camera;
+static HSD_LObj* smb_pause_light;
+''' + source
+    at = '        lbArchive_80016DBC("GmPause", &scene, "ScGamPause_scene_data", 0);'
+    assert source.count(at) == 1
+    source = source.replace(at, at + '''
+    smb_pause_camera = HSD_CObjLoadDesc(DP(HSD_CObjDesc, GM_SCENE_CAMERA(scene)[0].desc));
+    smb_pause_light = lb_80011AC4(GM_SCENE_LIGHTS(scene));''')
+    return source + r'''
+/* Use the scene shipped with the local pause assets. */
+int smb_native_pause_camera_begin(void)
+{
+    if (!smb_pause_camera || !HSD_CObjSetCurrent(smb_pause_camera)) return 0;
+    if (smb_pause_light) {
+        HSD_LObj_803668EC(smb_pause_light);
+        HSD_LObjSetupInit(smb_pause_camera);
+    }
+    return 1;
+}
+
+static void smb_native_pause_two_sided(HSD_JObj* joint)
+{
+    for (; joint; joint=joint->next) {
+        for (HSD_DObj* draw=joint->u.dobj; draw; draw=draw->next) {
+            if (!(joint->flags & JOBJ_HIDDEN)) draw->flags &= ~DOBJ_HIDDEN;
+            for (HSD_PObj* mesh=draw->pobj; mesh; mesh=mesh->next)
+                mesh->flags &= ~(POBJ_CULLFRONT | POBJ_CULLBACK);
+        }
+        smb_native_pause_two_sided(joint->child);
+    }
+}
+
+static int smb_pause_texel_index(int index, int last)
+{
+    return index < 0 ? 0 : index > last ? last : index;
+}
+
+static void smb_native_pause_menu_guide(void)
+{
+    static HSD_ImageDesc guide;
+    static u16 pixels[160 * 72] __attribute__((aligned(32)));
+    /* Match the native label's heavy strokes and ten-pixel cap height. */
+    static const char menu[][67] = {
+        "000003ccccc400000bccccccccccccccccc000005ccc50000bcc00002cccc20000",
+        "0000004ccc5000000bccccccccccccccccc0000007cc50000bcc00002cccc20000",
+        "00000006c70000000bccccccccccccccccc00000009c50000bcc00002cccc20000",
+        "00000000500000000bccccccccccccccccc00000001a50000bcc00002cccc20000",
+        "00000000000000000bccccccccccccccccc00000000240000bcc00002cccc20000",
+        "00002600000520000bccccccccccccccccc00003300000000bcc00002cccc20000",
+        "00002c40003c20000bccccccccccccccccc00004b20000000bcc00002cccc20000",
+        "00002cc302bc20000bccccccccccccccccc00004ca1000000bcc000019cca10000",
+        "00002cccbccc20000bccccccccccccccccc00004cc9000000bcc50000000000004",
+        "00002ccccccc20000bccccccccccccccccc00004ccc800000bccc720000000027c",
+    };
+    HSD_JObj* z = lbl_80479B10.z;
+    HSD_TObj* texture = z->u.dobj->mobj->tobj;
+    if (texture->imagedesc != &guide) {
+        HSD_ImageDesc* source = texture->imagedesc;
+        if (!source || source->width != 80 || source->height != 36 ||
+            source->format != GX_TF_IA4) return;
+        /* Change only the lettering. The original material supplies the
+         * GameCube Z-button color and the texture supplies its highlights. */
+        const u8* original = DP(HSD_ImageData, source->image_ptr);
+        u8 lettering[10][80];
+        memset(lettering, 12, sizeof lettering);
+        for (unsigned y = 0; y < 10; y++) {
+            for (unsigned x = 8; x < 74; x++) {
+                if (x >= 27 && x < 39) {
+                    /* Use the E from the original RETRY lettering. */
+                    unsigned source_x = x - 27 + 20;
+                    unsigned source_y = y + 25;
+                    unsigned source_pixel = 32 * ((source_y / 4) * 10 + source_x / 8) +
+                                            (source_y % 4) * 8 + source_x % 8;
+                    lettering[y][x] = original[source_pixel] & 0xf;
+                } else {
+                    char shade = menu[y][x - 8];
+                    lettering[y][x] = shade <= '9' ? shade - '0' : shade - 'a' + 10;
+                }
+            }
+        }
+        /* Sample at double resolution with 8-bit edge coverage. The 1.5 texel
+         * centering shift no longer requires a blur at the original resolution. */
+        for (int y = 0; y < 72; y++) {
+            int y0 = (y + 1) / 2 - 1, wy = (y & 1) ? 1 : 3;
+            for (int x = 0; x < 160; x++) {
+                int x0 = (x + 1) / 2 - 1, wx = (x & 1) ? 1 : 3;
+                unsigned light = 0, alpha = 0, text_light = 0;
+                for (int j = 0; j < 2; j++) {
+                    int sy = smb_pause_texel_index(y0 + j, 35);
+                    for (int i = 0; i < 2; i++) {
+                        int sx = smb_pause_texel_index(x0 + i, 79);
+                        unsigned texel = original[32 * ((sy / 4) * 10 + sx / 8) +
+                                                  (sy % 4) * 8 + sx % 8];
+                        unsigned weight = (j ? wy : 4 - wy) * (i ? wx : 4 - wx);
+                        light += weight * (texel & 0xf);
+                        alpha += weight * (texel >> 4);
+                        if (y >= 50 && y < 70 && x >= 6 && x < 154) {
+                            int glyph_y = smb_pause_texel_index(y0 + j - 25, 9);
+                            /* At the shifted position the horizontal weights swap. */
+                            int glyph_x = smb_pause_texel_index(x / 2 + 1 + i, 79);
+                            text_light += (j ? wy : 4 - wy) * (i ? 4 - wx : wx) *
+                                          lettering[glyph_y][glyph_x];
+                        }
+                    }
+                }
+                if (y >= 50 && y < 70 && x >= 6 && x < 154) light = text_light;
+                unsigned pixel = 16 * ((y / 4) * 40 + x / 4) + (y % 4) * 4 + x % 4;
+                pixels[pixel] = (((light * 17 + 8) / 16) << 8) | ((alpha * 17 + 8) / 16);
+            }
+        }
+        guide = *source;
+        guide.width = 160;
+        guide.height = 72;
+        guide.format = GX_TF_IA8;
+        DP_SET(guide.image_ptr, pixels);
+        HSD_TObjRemoveAnim(texture);
+        texture->imagedesc = &guide;
+    }
+    HSD_JObjClearFlagsAll(z, JOBJ_HIDDEN);
+}
+
+/* Render the pause panel without entering the donor match pause state. */
+HSD_GObj* smb_native_pause_overlay(int show)
+{
+    static int shown;
+    if (lbl_804D6704 && show != shown) {
+        if (show) {
+            gm_801A0FEC(0, 0x80);
+            big_pause_hints(0);
+            HSD_JObjClearFlagsAll(lbl_80479B10.lras, JOBJ_HIDDEN);
+            HSD_JObjClearFlagsAll(lbl_80479B10.analog_stick, JOBJ_HIDDEN);
+            HSD_JObjClearFlagsAll(lbl_80479B10.analog_stick_outline, JOBJ_HIDDEN);
+            smb_native_pause_menu_guide();
+            smb_native_pause_two_sided(lbl_80479B10.background);
+            lbl_80479B10.slot = 99;
+        } else {
+            gm_801A10FC(0);
+        }
+        shown = show;
+    }
+    return show ? lbl_804D6704 : NULL;
+}
+
+void smb_native_pause_stick(float x, float y)
+{
+    if (lbl_804D6704) {
+        HSD_JObjSetRotationX(lbl_80479B10.analog_stick, -MTXDegToRad(10.f * y));
+        HSD_JObjSetRotationY(lbl_80479B10.analog_stick, MTXDegToRad(10.f * x));
+    }
+}
+
+'''
+
+
+def embedded_ganondorf_tint_source(source):
+    if 'smb_full_model_light' in source:
+        return source
+    at='        if (!(rendermode & RENDER_XLU) && !fp->x2223_b2) {'
+    assert source.count(at)==1
+    source=source.replace(at,'''        /* Warlock Punch uses the light color during its windup. A
+         * per-vertex light mask leaves parts of the armor uncolored. */
+        GXColor light = overlay->x50_light_color;
+        bool smb_full_model_light = smb_native_rendering && fp->kind == Ft_Kind_Ganon &&
+            (fp->motion_id == ftCa_MS_SpecialN || fp->motion_id == ftCa_MS_SpecialAirN) &&
+            !fp->is_metal && fp->x61D == 255 && light.b > light.r && light.b > light.g;
+        if ((smb_full_model_light || !(rendermode & RENDER_XLU)) && !fp->x2223_b2) {''')
+    at='            sp_tevdesc.u.tevconf.clr_c = GX_CC_RASA;'
+    assert source.count(at)==1
+    return '#include <melee/ft/kinds/ftCaptain/forward.h>\n'+source.replace(at,
+        '            sp_tevdesc.u.tevconf.clr_c = smb_full_model_light ? GX_CC_HALF : GX_CC_RASA;')
+
+
 def embedded_cape_solver_source(source):
     if 'smb_dynamics_swordfighter_cape' in source:
-        return source
+        return embedded_ganondorf_cape_solver(source)
     boundary = '            /* Compute angular difference and rotation axis */'
     if source.count(boundary) != 1:
         raise ValueError('Swordfighter cloth solver boundary')
@@ -627,7 +1152,7 @@ def embedded_cape_solver_source(source):
         raise ValueError('Swordfighter cloth damping boundary')
     source = source.replace(boundary, boundary + '''
                 if (smb_dynamics_swordfighter_cape() && ang_vel2 > .045f) ang_vel2 = .045f;''', 1)
-    return 'extern _Bool smb_dynamics_swordfighter_cape(void);\n' + source
+    return embedded_ganondorf_cape_solver('extern _Bool smb_dynamics_swordfighter_cape(void);\n' + source)
 
 def embedded_tails_flight_source(source):
     """Tails' authored flight loop accepts the engine's normal 3D air steering."""
@@ -681,7 +1206,7 @@ def embedded_sonic_turn_source(source):
     } else if(spatial && (pad->trigger&(HSD_PAD_A|HSD_PAD_B)) && mag>m3d_stick_deadzone &&""",1)
 
 def embedded_vanish_scope_source(source):
-    source=embedded_sonic_turn_source(embedded_cloth_frame_source(source))
+    source=embedded_sonic_turn_source(embedded_ganondorf_cape_frame(embedded_cloth_frame_source(source)))
     if 'smb_native_vanish_scope(owner)' in source:return source
     return 'void smb_native_vanish_scope(void*);\n'+source.replace('        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);',
         '        smb_native_vanish_scope(owner);\n        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);')
@@ -870,7 +1395,11 @@ def build():
     # aiming remains enabled; it cannot steer the player's dash attack.
     source=source.replace('        if(fp->is_sleeping||fp->motion_id<14',
         '        if((smb_embed_active()&&fp->player_idx==0)||fp->is_sleeping||fp->motion_id<14')
-    compile_game('src/pc/world/m3d_move.c',embedded_peach_steering_source(embedded_vanish_scope_source(source)))
+    source=embedded_dedede_turn_source(embedded_course_air_source(embedded_charizard_air_source(embedded_peach_steering_source(embedded_vanish_scope_source(source)))))
+    relative='src/pc/world/m3d_move.c'
+    compile_game(relative,embedded_recovery_source(relative,embedded_dedede_hammer_source(source)))
+    relative='src/pc/world/m3d_recovery.c'
+    compile_game(relative,embedded_recovery_source(relative,(OUT/'abi'/relative).read_text()))
 
     # The donor plaza normally exposes only the local viewer's HUD. This
     # adventure has up to four visible combatants, using Melee's four anchors.
@@ -881,6 +1410,7 @@ def build():
         # return to native four-player layout in the embedded adventure.
         for predicate in ('m3d_DelfinoActive','m3d_ReferenceOverlayActive'):
             source=source.replace(predicate+'()', '('+predicate+'()&&!smb_embed_hud_all())')
+        if filename=='ifstatus.c':source=embedded_bowser_hud_source(source)
         if filename=='ifstatus.c':source=source.replace('(m3d_room_enabled() || (s32) ifStatus_804D6D60 > arg0)', '(smb_embed_hud_all() || m3d_room_enabled() || (s32) ifStatus_804D6D60 > arg0)')
         compile_game('src/melee/if/'+filename,source)
     source=(OUT/'abi/src/pc/paths.c').read_text()
@@ -967,7 +1497,9 @@ def build():
     boundary='\n}\n\nHSD_TExp* ftMaterial_800BF534'
     assert source.count(boundary)==1
     source=source.replace(boundary,'\n    if(smb_native_rendering && fp->x2226_b4)fp->x2223_b2=smb_cap_overlay;'+boundary)
-    compile_game('src/melee/ft/ftmaterial.c',source)
+    compile_game('src/melee/ft/ftmaterial.c',embedded_ganondorf_tint_source(source))
+    pause=(OUT/'abi/src/melee/gm/gmpause.c').read_text()
+    compile_game('src/melee/gm/gmpause.c',embedded_pause_overlay_source(pause))
     source='extern int smb_native_effect_depth;\n'+(OUT/'abi/src/sysdolphin/baselib/psdisp.c').read_text()
     source=source.replace('GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);',
         'GXSetZMode(GX_TRUE, GX_LEQUAL, smb_native_effect_depth?GX_TRUE:GX_FALSE);')
@@ -1023,6 +1555,8 @@ def build():
     source='#include <pc/world/m3d.h>\n'+source.replace('bool ftWallJump_8008169C(HSD_GObj* gobj)', 'bool ftWallJump_8008169C_2D(HSD_GObj* gobj)').replace('bool ftWallJump_8008169C(Fighter_GObj* gobj)', 'bool ftWallJump_8008169C_2D(Fighter_GObj* gobj)')
     source+='\n#include "melee_walljump.inc"\n'
     compile_game('src/melee/ft/ftwalljump.c',source)
+    relative='src/melee/ft/ftcliffcommon.c'
+    compile_game(relative,embedded_ledge_spark_source((OUT/'abi'/relative).read_text()))
     source=(OUT/'abi/src/melee/ft/kinds/ftCommon/ftCo_Ottotto.c').read_text()
     source=source.replace('/* 09A410 */ static void',
         'extern int smb_native_step_down(Fighter*);\n\n/* 09A410 */ static void')
@@ -1043,7 +1577,12 @@ def build():
     source+='\nextern unsigned smb_native_added_motion_count(unsigned);\nunsigned smb_native_motion_count(unsigned kind){static const unsigned count[]={'+counts+'};return kind>=33&&kind<40?341+smb_native_added_motion_count(kind):kind<sizeof(count)/sizeof(count[0])?341+count[kind]:0;}\n'
     compile_game('src/melee/ft/ftdata.c',source)
     source=embedded_sonic_roll_source(embedded_tails_flight_source((OUT/'abi/src/pc/m3d_akaneia.c').read_text()))+'\nunsigned smb_native_added_motion_count(unsigned kind){return kind>=33&&kind<40?move_counts[kind-33]:0;}\n'
-    compile_game('src/pc/m3d_akaneia.c',source)
+    relative='src/pc/m3d_akaneia.c'
+    compile_game(relative,embedded_recovery_source(relative,embedded_dedede_recovery_source(source)))
+    relative='src/melee/ft/ftwaitanim.c'
+    compile_game(relative,embedded_dedede_idle_source((OUT/'abi'/relative).read_text()))
+    relative='src/melee/ft/kinds/ftCommon/ftCo_TurnRun.c'
+    compile_game(relative,embedded_dedede_brake_source((OUT/'abi'/relative).read_text()))
     # Remote actors import presentation; authored gameplay commands still run
     # only on their owner (or on a temporary native grab borrower).
     source=(OUT/'abi/src/melee/ft/ftaction.c').read_text()
@@ -1095,8 +1634,8 @@ def build():
     source=source.replace(boundary,'        smb_native_damage_applied(fp,damage_amount);\n'+boundary)
     source='#include <melee/ft/types.h>\nextern void smb_native_slide_velocity(Fighter*);\nextern int smb_native_travel_physics(Fighter*);\nextern void smb_native_water_physics(Fighter*);\nextern int smb_native_remote_controlled(Fighter*);\n'+source
     source=source.replace('        if (fp->phys_cb) {','        if (!smb_native_travel_physics(fp) && fp->phys_cb) {')
-    source='#include <melee/ft/types.h>\nextern int smb_native_wall_before_input(Fighter*);\nextern int smb_native_water_before_input(Fighter*);\n'+source
-    source=source.replace('            if (fp->input_cb) {','            if (!smb_native_water_before_input(fp) && !smb_native_wall_before_input(fp) && fp->input_cb) {')
+    source='#include <melee/ft/types.h>\nextern int smb_native_water_before_input(Fighter*);\n'+source
+    source=source.replace('            if (fp->input_cb) {','            if (!smb_native_water_before_input(fp) && fp->input_cb) {')
     source=source.replace('    ftCo_800D3158(gobj);','    smb_native_slide_velocity(fp);\n    ftCo_800D3158(gobj);')
     source=embedded_slide_air_source(source.replace('            fp->phys_cb(gobj);','            fp->phys_cb(gobj);\n            smb_native_water_physics(fp);'))
     source=source.replace('    m3d_EnterLocal(fp);\n    Fighter_procUpdate2D(gobj);','    if(smb_native_remote_controlled(fp))return;\n    m3d_EnterLocal(fp);\n    Fighter_procUpdate2D(gobj);')
@@ -1134,7 +1673,7 @@ def build():
     compile_game(relative,embedded_cape_solver_source((OUT/'abi'/relative).read_text()))
     if not os.environ.get('SMB_SKIP_GPU_BUILD'):subprocess.run([sys.executable,str(HERE/'build_compositor.py')],check=True)
     exports=['init','step','shutdown','render','world','contact','impact','health','actor_state','actor_environment','actor_world_hit','actor_world_ko','actor_damage','ledge','wall','support','stair','camera','celebrate','hold','npc','npc_wait','encounter','npc_ko','npc_configure','npc_add','remote','remote_articles','campaign_snapshot','campaign_remote','campaign_release','net_snapshot','net_hits','net_event','sounds','remote_sounds','audio_enabled','grab_begin','grab_present','grab_snapshot','grab_mash','grab_input','grab_end','grab_cancel_all','audio_sink','switch','costumes','powerups']
-    exports+=['presentation_heading','crush','slide_profile','scenery_impact']
+    exports+=['presentation_heading','crush','slide_profile','scenery_impact','recovery_heart','pause_audio']
     (OUT/'exports.txt').write_text(''.join('_smb_embed_'+name+'\n' for name in exports))
     subprocess.run([sys.executable,str(HERE/'relink_embedded.py')],check=True)
     subprocess.run([sys.executable,str(HERE/'prepare_sm64_host.py')],check=True)

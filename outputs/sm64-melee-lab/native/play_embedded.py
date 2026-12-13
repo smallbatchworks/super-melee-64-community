@@ -393,9 +393,8 @@ def run(args):
         for key in ('fighter','airborne','active_attack','world_movement'):checks.pop(key)
         kicked={int(k) for k in re.findall(r'SMB WALL KICK kind=(\d+)',text)}
         checks['wall_jump']=bool(kicked)
-        checks['initial_jump_animation']=all(int(a) in (25,26) for a in re.findall(r'SMB WALL KICK .*animation=(\d+)',text))
-        trajectory=[(int(t),float(x),float(y)) for t,x,y in re.findall(r'SMB WALL TRAJECTORY .*tick=(\d+) vx=([\d.-]+) vy=([\d.-]+)',text)]
-        checks['sm64_wall_kick_trajectory']=bool(trajectory) and all(abs(y-(3.1-.2*(t//2)))<.001 and abs(x-(1.2-.0175*(1+t//2)))<.001 for t,x,y in trajectory)
+        states=re.findall(r'SMB WALL KICK .*animation=(\d+) repeat=(\d+)',text)
+        checks['native_wall_jump_state']=bool(states) and all(int(animation)==203 and int(repeat)>0 for animation,repeat in states)
         if args.scenario=='walls-all':checks['all_33_forms_wall_jump']=kicked=={r[2] for r in BY_NAME.values()}
     if args.scenario=='ground-pound':
         for key in ('airborne','active_attack','world_movement'):checks.pop(key)

@@ -8,6 +8,11 @@
 #include <melee/ft/ft_0892.h>
 #include <melee/ft/ftcommon.h>
 #include <melee/ft/kinds/ftKirby/forward.h>
+#include <melee/ef/efasync.h>
+#include <melee/ef/efsync.h>
+#include <sysdolphin/baselib/generator.h>
+#include <sysdolphin/baselib/psappsrt.h>
+#include <sysdolphin/baselib/psstructs.h>
 #include <m3d_vm.h>
 
 enum { SMB_MOUTH_SWALLOW, SMB_MOUTH_HOLD, SMB_MOUTH_SPIT };
@@ -130,6 +135,76 @@ static int smb_native_inhaling(const Fighter* fp) {
     const SmbMouthMotions* motions=smb_mouth_motions(fp->kind);
     return motions&&(fp->motion_id==motions->inhale[0]||fp->motion_id==motions->inhale[1]);
 }
+
+extern HSD_Particle* hsd_804D0908[16];
+
+static void smb_dedede_inhale_effect(unsigned seat) {
+    enum { KirbyEffectBank=5, KirbyInhaleEffect=0x49A };
+    static unsigned ids[4];
+    HSD_GObj* object=Player_GetEntity(seat);
+    Fighter* fp=object?object->user_data:NULL;
+    int inhaling=fp&&fp->kind==38&&!fp->is_sleeping&&smb_native_inhaling(fp);
+    if(!ids[seat]&&!inhaling)return;
+
+    /* Kirby's startup generator lasts one tick. Its script hands the same
+     * allocation ID and transform to the wind generators and particles. */
+    HSD_psAppSRT* srt=NULL;
+    if(ids[seat]) {
+        for(HSD_Generator* gen=hsd_804D78FC;gen;gen=gen->next) {
+            if(gen->idnum!=ids[seat]||gen->bank!=KirbyEffectBank)continue;
+            if(inhaling) {
+                if(gen->appsrt)srt=gen->appsrt;
+            } else {
+                gen->random=0;
+                gen->count=0;
+                gen->genLife=1;
+            }
+        }
+        for(HSD_Particle* particle=hsd_804D0908[0];particle;particle=particle->next) {
+            if(particle->idnum!=ids[seat]||particle->bank!=KirbyEffectBank)continue;
+            if(inhaling) {
+                if(!srt&&particle->appsrt)srt=particle->appsrt;
+                if(particle->size>0) {
+                    /* Keep the wind pale where Kirby's texture uses its
+                     * dark color, and preserve its soft alpha edge. */
+                    particle->envCol=(GXColor){215,231,240,0};
+                    particle->envColTarget=particle->envCol;
+                }
+            } else {
+                particle->cmdList=NULL;
+                particle->life=1;
+            }
+        }
+    }
+    if(!inhaling) {
+        ids[seat]=0;
+        return;
+    }
+
+    float lx,lz;
+    if(!m3d_GetLane(fp,&lx,&lz))return;
+    if(!srt) {
+        /* Kirby normally loads EfKbData with his fighter assets. */
+        efAsync_LoadSync(KirbyEffectBank);
+        HSD_Generator* gen=efSync_Spawn(KirbyInhaleEffect,object,
+            fp->parts[FtPart_YRotN].joint,&fp->facing_dir);
+        if(!gen||!gen->appsrt)return;
+        gen->type&=~PSAPPSRT_UNK_B11;
+        ids[seat]=gen->idnum;
+        srt=gen->appsrt;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_INHALE_TRACE"))
+            fprintf(stderr,"SMB DEDEDE INHALE EFFECT seat=%u motion=%d id=%u\n",seat,fp->motion_id,gen->idnum);
+    }
+    /* The wind converges at the local origin. Put it at Dedede's beak
+     * and stretch the cone forward without lowering it into the floor. */
+    float scale=fp->x34_scale.y;
+    float forward=6.4f*scale*fp->facing_dir;
+    srt->translate=(Vec3){fp->cur_pos.x+forward*lx,
+        fp->cur_pos.y+8.5f*scale,fp->cur_pos.z+forward*lz};
+    srt->scale=(Vec3){1.35f*scale,1.18f*scale,1.55f*scale};
+    srt->rot.y=atan2f(-lz,lx)+fp->facing_dir*1.57079632679f;
+}
+
 static void smb_native_inhale_start(HSD_GObj* object,unsigned flags) {
     Fighter* fp=object->user_data;
     unsigned prey=flags&SMB_ENV_INHALE_MASK;

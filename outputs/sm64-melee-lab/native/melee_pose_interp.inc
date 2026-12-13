@@ -46,7 +46,7 @@ static void smb_pose_capture(void) {
         h->next=(h->next+1)%3;if(h->valid<3)h->valid++;
     }
 }
-static void smb_pose_apply(HSD_GObj* object,float alpha,const float* platform_position) {
+static void smb_pose_apply(HSD_GObj* object,float alpha,int host_controls_root) {
     if(!object||!smb_pose_enabled()||alpha>=.999999f)return;
     int flat=((Fighter*)object->user_data)->kind==24;
     for(unsigned slot=0;slot<GM_MAX_PLAYERS*2;slot++) {
@@ -66,14 +66,14 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,const float* platform_po
         if(distance>10000.f)return;
         float t=fmaxf(0,fminf(1,alpha))*2;
         if(t>1){p=q;q=current;t-=1;}
-        /* The platform moves once per host frame, while the native pose
-         * history includes a middle tick. Interpolate the rider's world
-         * position on the platform's clock and keep the animated pose. */
-        float drift[3]={0};
-        if(platform_position) {
-            drift[0]=platform_position[0]-(p->position.x+t*(q->position.x-p->position.x));
-            drift[1]=platform_position[1]-(p->position.y+t*(q->position.y-p->position.y));
-            drift[2]=platform_position[2]-(p->position.z+t*(q->position.z-p->position.z));
+        /* Drawing already puts the rider at the interpolated host position.
+         * Remove the native history's world displacement from the pose blend
+         * so only motion relative to that root is added to the live joints. */
+        float position_correction[3]={0};
+        if(host_controls_root) {
+            position_correction[0]=current->position.x-(p->position.x+t*(q->position.x-p->position.x));
+            position_correction[1]=current->position.y-(p->position.y+t*(q->position.y-p->position.y));
+            position_correction[2]=current->position.z-(p->position.z+t*(q->position.z-p->position.z));
         }
         for(unsigned i=0;i<current->count;i++) {
             HSD_JObj* node=live.nodes[i];
@@ -87,7 +87,7 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,const float* platform_po
                     node->mtx[r][3]+=p->matrices[0][r][3]+t*(q->matrices[0][r][3]-p->matrices[0][r][3])-current->matrices[0][r][3];
             } else for(unsigned r=0;r<3;r++)for(unsigned c=0;c<4;c++)
                 node->mtx[r][c]+=p->matrices[i][r][c]+t*(q->matrices[i][r][c]-p->matrices[i][r][c])-current->matrices[i][r][c];
-            for(unsigned r=0;r<3;r++)node->mtx[r][3]+=drift[r];
+            for(unsigned r=0;r<3;r++)node->mtx[r][3]+=position_correction[r];
             node->flags=(node->flags|JOBJ_USER_DEF_MTX)&~JOBJ_MTX_DIRTY;
         }
         if(flat&&getenv("SMB_SMOKE")&&getenv("SMB_FLAT_MOTION_TRACE"))
@@ -97,8 +97,9 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,const float* platform_po
                     live.nodes[0]->mtx[1][3]-live.matrices[0][1][3],
                     live.nodes[0]->mtx[2][3]-live.matrices[0][2][3]);
         if(getenv("SMB_SMOKE")&&getenv("SMB_ROOT_DIAGNOSTIC"))fprintf(stderr,"SMB POSE ROOT tick=%u motion=%d alpha=%.4f live_y=%.5f old_y=%.5f middle_y=%.5f current_y=%.5f rendered_y=%.5f\n",ticks,((Fighter*)object->user_data)->motion_id,alpha,live.matrices[0][1][3],h->frames[h->next].matrices[0][1][3],h->frames[(h->next+1)%3].matrices[0][1][3],current->matrices[0][1][3],live.nodes[0]->mtx[1][3]);
-        if(platform_position&&getenv("SMB_SMOKE")&&getenv("SMB_ROOT_DIAGNOSTIC"))
-            fprintf(stderr,"SMB WHEEL RENDER tick=%u alpha=%.4f correction=%.5f,%.5f,%.5f\n",ticks,alpha,drift[0],drift[1],drift[2]);
+        if(host_controls_root&&getenv("SMB_SMOKE")&&getenv("SMB_ROOT_DIAGNOSTIC"))
+            fprintf(stderr,"SMB WHEEL RENDER tick=%u alpha=%.4f correction=%.5f,%.5f,%.5f\n",ticks,alpha,
+                    position_correction[0],position_correction[1],position_correction[2]);
         /* The platform is a separate joint tree. Its root must receive the
          * same render-time translation as the rider during descent. */
         Fighter* fighter=object->user_data;

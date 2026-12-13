@@ -6,6 +6,8 @@
 #include <melee/ft/ftmetal.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Jump.h>
 #include <melee/ft/kinds/ftCommon/ftCo_AttackAir.h>
+#include <melee/ft/kinds/ftCommon/ftCo_Attack100.h>
+#include <melee/ft/kinds/ftCommon/ftCo_JumpAerial.h>
 #include <melee/ft/kinds/ftKirby/forward.h>
 static struct {HSD_GObj* object;unsigned active,ticks;float horizontal,vertical;} cannon_flights[2];
 static unsigned hosted_poses[2];
@@ -47,7 +49,7 @@ void smb_native_stomp_start(HSD_GObj* object,const float* v) {
 #endif
 extern int smb_native_remote_controlled(Fighter*);
 static struct {HSD_GObj* object;unsigned flags;float water_level;} actor_environment[GM_MAX_PLAYERS][2];
-static struct {HSD_GObj* object;unsigned wet,escaping,driving,cutter_active;float horizontal,cutter_frame,cutter_elapsed;} swim_state[GM_MAX_PLAYERS][2];
+static struct {HSD_GObj* object;unsigned wet,escaping,driving,cutter_active,paddle_ticks,paddle_exit;float horizontal,cutter_frame,cutter_elapsed;} swim_state[GM_MAX_PLAYERS][2];
 int smb_embed_actor_environment(unsigned seat,unsigned sub,unsigned flags,float water_level) {
     if(seat>=19||sub>1||(flags&~(SMB_ENV_WATER|SMB_ENV_METAL|SMB_ENV_CAP_MANAGED))||!isfinite(water_level)||fabsf(water_level)>10000)return -1;
     HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);
@@ -101,16 +103,30 @@ static int smb_native_swim_prepare(Fighter* fp,float* level) {
     unsigned seat=fp->player_idx,sub=fp->is_sub_fighter?1:0;
     __typeof__(swim_state[0][0])* state=&swim_state[seat][sub];
     if(state->object!=fp->gobj){memset(state,0,sizeof *state);state->object=fp->gobj;}
+    if(!((fp->input.held_buttons[0]|fp->input.pressed_buttons)&HSD_PAD_XY))state->paddle_exit=0;
     int wet=host_world&&smb_native_actor_water(fp,level)&&!fp->is_metal&&
         (seat||!(host_environment.flags&SMB_ENV_HOSTED));
-    if(!wet){state->wet=state->escaping=state->driving=state->cutter_active=0;return 0;}
+    if(!wet){state->wet=state->escaping=state->driving=state->cutter_active=state->paddle_ticks=0;return 0;}
     if(!state->wet){smb_native_swim_resources(fp);state->wet=1;}
     return 1;
 }
+static int smb_native_swim_multijump(Fighter* fp) {
+    return fp->x2D0&&(fp->kind==Ft_Kind_Kirby||fp->kind==38);
+}
+static int smb_native_swim_flutter(Fighter* fp) {
+    return smb_native_swim_multijump(fp)&&fp->motion_id>=fp->x18&&
+        fp->motion_id<fp->x18+5;
+}
 static int smb_native_swim_neutral(Fighter* fp) {
-    return fp->motion_id>=ftCo_MS_Wait&&fp->motion_id<=ftCo_MS_FallSpecialB&&
+    return ((fp->motion_id>=ftCo_MS_Wait&&fp->motion_id<=ftCo_MS_FallSpecialB)||
+        smb_native_swim_flutter(fp))&&
         !fp->stamina_dead&&!fp->x221C_b6&&fp->dmg.x195c_hitlag_frames<=0&&
         !fp->input_disabled&&!fp->victim_gobj&&!fp->x1A5C;
+}
+int smb_native_swim_steering(Fighter* fp) {
+    float level;
+    return !fp->player_idx&&!fp->is_sub_fighter&&fp->pad_port<4&&
+        smb_native_swim_neutral(fp)&&smb_native_swim_prepare(fp,&level);
 }
 int smb_native_water_before_input(Fighter* fp) {
     float level;if(!smb_native_swim_prepare(fp,&level))return 0;
@@ -148,11 +164,35 @@ int smb_native_water_before_input(Fighter* fp) {
         ftCo_Fall_Enter(fp->gobj);smb_native_swim_resources(fp);
         if(getenv("SMB_SCENARIO"))fprintf(stderr,"SMB WATER RECOVERY seat=%u sub=%u native_fall=1\n",fp->player_idx,fp->is_sub_fighter?1:0);
     }
-    if(fp->input.pressed_buttons&HSD_PAD_XY) {
+    int jump=!!(fp->input.pressed_buttons&HSD_PAD_XY);
+    if(smb_native_swim_multijump(fp)&&fp->ground_or_air==GA_Air&&!state->escaping) {
+        /* Reset the authored jump index before its IASA can advance it.
+         * Holding Jump repeats the first flap near the end of its rise. */
+        int attacking=!!(fp->input.pressed_buttons&(HSD_PAD_A|HSD_PAD_B));
+        int held=!!((fp->input.held_buttons[0]|fp->input.pressed_buttons)&HSD_PAD_XY);
+        if(state->paddle_ticks)state->paddle_ticks--;
+        fp->x1968_jumpsUsed=1;
+        if(!attacking&&held&&!state->paddle_ticks&&!state->paddle_exit&&
+            (jump||fp->self_vel.y<=.8f||fp->cur_pos.y>=level-14.f)) {
+            if(fp->cur_pos.y<level-14.f) {
+                ftCommon_8007D5D4(fp);
+                ftCo_800D74A4(fp->gobj);
+                state->paddle_ticks=8;
+                if(getenv("SMB_SCENARIO"))fprintf(stderr,"SMB WATER FLUTTER kind=%d motion=%d y=%.3f vy=%.3f\n",fp->kind,fp->motion_id,fp->cur_pos.y,fp->self_vel.y);
+                return 1;
+            }
+            jump=1;
+        } else if(held) {
+            fp->input.pressed_buttons&=~HSD_PAD_XY;
+            jump=0;
+        }
+    }
+    if(jump) {
         smb_native_swim_resources(fp);
         if(fp->cur_pos.y>=level-14) {
             ftCo_Jump_Enter(fp->gobj);fp->self_vel.y=3.1f;
-            swim_state[fp->player_idx][fp->is_sub_fighter?1:0].escaping=1;
+            state->escaping=1;
+            state->paddle_exit=smb_native_swim_multijump(fp);
             if(getenv("SMB_SCENARIO"))fprintf(stderr,"SMB WATER JUMP seat=%u sub=%u y=%.3f surface=%.3f vy=%.3f\n",fp->player_idx,fp->is_sub_fighter?1:0,fp->cur_pos.y,level,fp->self_vel.y);
             return 1;
         }
@@ -175,17 +215,6 @@ static void smb_native_actor_environments(void) {
         }
         float level,along;int depth;
         if(!smb_native_swim_prepare(fp,&level))continue;
-        if(!seat&&!sub&&smb_native_swim_neutral(fp)) {
-            Vec3 intent=smb_native_swim_intent();
-            if(hypotf(intent.x,intent.z)>.1f){
-                float lx,lz;m3d_GetLane(fp,&lx,&lz);
-                float desired=atan2f(intent.x,intent.z);
-                float facing=atan2f(lx*fp->facing_dir,lz*fp->facing_dir);
-                float delta=atan2f(sinf(desired-facing),cosf(desired-facing));
-                facing+=fmaxf(-.22f,fminf(.22f,delta));
-                m3d_SetLane(fp,sinf(facing)*fp->facing_dir,cosf(facing)*fp->facing_dir);
-            }
-        }
         smb_native_water_stick(fp,&along,&depth);
         if(fp->ground_or_air==GA_Ground&&depth>0&&smb_native_swim_neutral(fp)) {
             ftCommon_8007D5D4(fp);ftCo_Fall_Enter(object);fp->self_vel.y=0;
@@ -220,7 +249,7 @@ int smb_native_travel_physics(Fighter* fp) {
             return 1;
         }
     }
-    return smb_native_wall_physics(fp);
+    return 0;
 }
 /* Override only the vertical component after the fighter's normal air
  * physics. Steering, attacks, jumps and damage retain their authored behavior. */
@@ -236,15 +265,41 @@ static void smb_native_stomp_physics(Fighter* fp) {
 }
 /* Apply buoyancy after the authored callback, before velocity integration.
  * No terminal-speed clamp is applied to specials: their launch stays useful. */
+extern float smb_native_vertical_wind(Fighter*);
+extern int smb_native_water_blaster(Fighter*);
 void smb_native_water_physics(Fighter* fp) {
     smb_native_stomp_physics(fp);
+    float gust=smb_native_vertical_wind(fp);
+    if(gust>0&&fp->self_vel.y<gust) {
+        /* Translate the original per-frame lift to the native 60 Hz step.
+         * Equal lift in the wind column keeps different fighter gravities
+         * from turning this route into a character-specific jump check. */
+        fp->self_vel.y=fminf(gust,fp->self_vel.y+fp->co_attrs.gravity+gust*.0625f);
+        fp->fall_fast=false;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_WIND_TRACE"))
+            fprintf(stderr,"SMB TTM WIND kind=%d y=%.3f vy=%.3f target=%.3f\n",fp->kind,fp->cur_pos.y,fp->self_vel.y,gust);
+    }
     float level;
     if(!host_world||!smb_native_actor_water(fp,&level)||fp->is_metal||
        (!fp->player_idx&&(host_environment.flags&SMB_ENV_HOSTED)))return;
     float along;int depth;float mag=smb_native_water_stick(fp,&along,&depth);
     int neutral=smb_native_swim_neutral(fp);
     unsigned seat=fp->player_idx,sub=fp->is_sub_fighter?1:0;
-    int jump_motion=fp->motion_id>=ftCo_MS_JumpF&&fp->motion_id<=ftCo_MS_JumpAerialB;
+    if(fp->ground_or_air==GA_Air&&smb_native_water_blaster(fp)) {
+        /* Firing a blaster keeps the fighter suspended. Continue to honor
+         * deliberate swim-depth input while the shot animation plays. */
+        float target=depth*.65f;
+        fp->self_vel.y=depth?target+fmaxf(-.24f,fminf(.24f,fp->self_vel.y-target))*.5f:
+            fmaxf(-.025f,fminf(.08f,fp->self_vel.y*.4f));
+        fp->x74_self_accel.y=0.f;
+        fp->fall_fast=false;
+        swim_state[seat][sub].driving=0;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_BLASTER_WATER_TRACE"))
+            fprintf(stderr,"SMB WATER BLASTER kind=%d motion=%d y=%.3f speed=%.3f depth=%d\n",
+                fp->kind,fp->motion_id,fp->cur_pos.y,fp->self_vel.y,depth);
+        return;
+    }
+    int jump_motion=(fp->motion_id>=ftCo_MS_JumpF&&fp->motion_id<=ftCo_MS_JumpAerialB)||smb_native_swim_flutter(fp);
     if(swim_state[seat][sub].escaping&&(!jump_motion||fp->self_vel.y<=0))swim_state[seat][sub].escaping=0;
     int rising_jump=jump_motion&&fp->self_vel.y>.8f;
     if(fp->ground_or_air==GA_Air&&neutral&&!rising_jump&&!swim_state[seat][sub].escaping) {

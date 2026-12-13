@@ -1,4 +1,4 @@
-SUPER MELEE 64 COMMUNITY — 0.7.0-beta.1
+SUPER MELEE 64 COMMUNITY — 0.7.0-beta.2
 
 This source-only beta builds the game locally from your own game files. It
 includes the installer, original integration source and project artwork. No
@@ -88,26 +88,15 @@ not need to find a compiler traceback to understand the problem. If the message
 does not identify the cause, send the latest setup log and error details.
 
 WINDOWS — NATIVE x64 WINDOWS 10/11 BETA
-1. Download the Windows Setup.exe from the release page and run it.
-2. Install for your account. Open Super Melee 64 from the Start menu.
-3. Drag in your original game files, or choose them, then Install / Resume.
-   The helper downloads verified private tools and builds both games locally.
-   No Ubuntu, WSL, separately installed Python or administrator access is needed.
-4. Choose Play. After the first setup, the normal shortcut opens the game.
+Download the Windows Standalone Setup ZIP from the community release, extract
+it, and run Install Community Patch.cmd. Select the two original game files
+when prompted. Open Super Melee 64 Community from the Start menu after setup.
+Back up your saves before installing an update.
 
-The Start menu also has Set up or repair Super Melee 64. Use it to resume a
-stopped import or rebuild after an update. Cancellation keeps verified downloads.
-App updates and uninstall preserve user data. To remove imported files manually,
-close the game and setup, then remove %LOCALAPPDATA%\Memelees\SuperMelee64.
-Saves remain in %APPDATA%\Super Melee 64. Back them up before deleting that folder.
-
-Setup log: %LOCALAPPDATA%\Memelees\SuperMelee64\setup-gui.log
-Detailed build log: the Workspace\setup.log file inside that same folder.
-Errors also appear as setup-error.txt beside setup-gui.log.
-
-Requires DirectX 12 for Melee and working OpenGL for the SM64 host. Windows
-remains an experimental beta; graphics, controllers and online play still need
-verification on Windows hardware. CrossOver tests do not cover every PC driver.
+CHARACTER SELECT
+Each launch starts with a random fighter. Squeeze LT or RT to cycle modes.
+Hold D-pad left or right to scroll through starting locations. The mouse
+wheel cycles the setting under the glove.
 
 PLAY / SAVES
 New Playthrough starts from zero stars; Continue resumes it. Unlocked is a

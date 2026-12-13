@@ -29,10 +29,127 @@
 #include <dolphin/os.h>
 #include <melee/ft/ftcommon.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
+#include <melee/ft/kinds/ftFox/forward.h>
 #include <melee/mp/mpcoll.h>
 #include <melee/ef/eflib.h>
+#include <melee/lb/lbaudio_ax.h>
 #include <math.h>
 #include "melee_inhale.inc"
+
+static int smb_wolf_motion(Fighter* fp) {
+    if(fp->kind!=33||fp->motion_id<fp->x18)return 0;
+    uint32_t table=m3d_vm_slot(0,3),end=m3d_vm_symbol_end(0,table);
+    uint32_t row=table+(fp->motion_id-fp->x18)*32;
+    if(!table||row+32>end)return 0;
+    static uint32_t charge[2],launch[2],blaster[2];
+    if(!charge[0]) {
+        charge[0]=m3d_vm_symbol(0,"SpecialHi_Anim");
+        charge[1]=m3d_vm_symbol(0,"SpecialAirHi_Anim");
+        launch[0]=m3d_vm_symbol(0,"SpecialHiLaunch_Anim");
+        launch[1]=m3d_vm_symbol(0,"SpecialAirHiLaunch_Anim");
+        blaster[0]=m3d_vm_symbol(0,"SpecialNStart_Anim");
+        blaster[1]=m3d_vm_symbol(0,"SpecialAirNStart_Anim");
+    }
+    uint32_t animation=m3d_vm_read32(row+12);
+    if(!animation)return 0;
+    if(animation==charge[0]||animation==charge[1])return 1;
+    if(animation==launch[0]||animation==launch[1])return 2;
+    return animation==blaster[0]||animation==blaster[1]?3:0;
+}
+int smb_native_rising_recovery_aim(Fighter* fp) {
+    if(fp->kind!=Ft_Kind_Fox&&fp->kind!=Ft_Kind_Falco&&smb_wolf_motion(fp)!=1)return 0;
+    if(fp->player_idx||fp->pad_port>=4||!m3d_FighterIs3D(fp))return 0;
+    Vec2 world,cstick;bool throttle;
+    if(!m3d_GetMoveInput(fp,&world,&cstick,&throttle))return 0;
+    float magnitude=hypotf(world.x,world.y);
+    float horizontal=magnitude>=p_ftCommonData->x218?fminf(1.f,magnitude):0.f;
+    float vertical=m3d_GetVerticalInput(fp)<0.f?-1.f:1.f;
+    if(horizontal>0.f)m3d_SetLane(fp,fp->facing_dir*world.x/magnitude,fp->facing_dir*world.y/magnitude);
+    fp->input.lstick[0].x=horizontal*fp->facing_dir;
+    fp->input.lstick[0].y=vertical;
+    return 1;
+}
+void smb_native_wolf_recovery_aim(Fighter* fp) {
+    if(smb_wolf_motion(fp)==1)smb_native_rising_recovery_aim(fp);
+}
+void smb_native_fire_launch_pose(Fighter* fp) {
+    int fox_or_falco=fp->kind==Ft_Kind_Fox||fp->kind==Ft_Kind_Falco;
+    if(fox_or_falco?(fp->motion_id!=ftFx_MS_SpecialHi&&fp->motion_id!=ftFx_MS_SpecialAirHi):smb_wolf_motion(fp)!=2)return;
+    if(fp->ground_or_air!=GA_Air)return;
+    float lx,lz;
+    if(!m3d_GetLane(fp,&lx,&lz))return;
+    float vx=fp->self_vel.x*lx,vz=fp->self_vel.x*lz;
+    float flat=hypotf(vx,vz);
+    if(flat>.025f)ftPartSetRotY_Raw(fp,0,atan2f(vx,vz));
+    if(flat>.025f||fabsf(fp->self_vel.y)>.025f)
+        ftPartSetRotX(fp,ftParts_GetBoneIndex(fp,FtPart_XRotN),-atan2f(fp->self_vel.y,flat));
+    if(getenv("SMB_SMOKE")&&getenv("SMB_FIRE_LAUNCH_TRACE"))
+        fprintf(stderr,"SMB FIRE LAUNCH kind=%d motion=%d vector=%.3f,%.3f,%.3f facing=%.3f pitch=%.3f\n",
+            fp->kind,fp->motion_id,vx,fp->self_vel.y,vz,atan2f(vx,vz),atan2f(fp->self_vel.y,flat));
+}
+int smb_native_water_blaster(Fighter* fp) {
+    if(fp->kind==Ft_Kind_Fox||fp->kind==Ft_Kind_Falco)
+        return fp->motion_id>=ftFx_MS_SpecialAirNStart&&fp->motion_id<=ftFx_MS_SpecialAirNEnd;
+    return smb_wolf_motion(fp)==3;
+}
+
+typedef struct {
+    uint32_t startup,turn,jump,dive,landing,swing,air_swing;
+} SmbDededeCallbacks;
+
+static uint32_t smb_dedede_animation_callback(Fighter* fp) {
+    if(fp->kind!=38||fp->motion_id<fp->x18)return 0;
+    uint32_t table=m3d_vm_slot(5,3),end=m3d_vm_symbol_end(5,table);
+    uint32_t row=table+(fp->motion_id-fp->x18)*32;
+    return table&&row+32<=end?m3d_vm_read32(row+12):0;
+}
+
+static const SmbDededeCallbacks* smb_dedede_callbacks(void) {
+    static SmbDededeCallbacks motion;
+    if(!motion.startup) {
+        motion.startup=m3d_vm_symbol(5,"SpecialHi_Start_Anim");
+        motion.turn=m3d_vm_symbol(5,"SpecialHiTurn_Anim");
+        motion.jump=m3d_vm_symbol(5,"SpecialHiJump_Anim");
+        motion.dive=m3d_vm_symbol(5,"SpecialHiLoop_Anim");
+        motion.landing=m3d_vm_symbol(5,"SpecialHiLanding_Anim");
+        motion.swing=m3d_vm_symbol(5,"SpecialLw_Anim");
+        motion.air_swing=m3d_vm_symbol(5,"SpecialAirLw_Anim");
+    }
+    return &motion;
+}
+
+int smb_native_dedede_air_phase(Fighter* fp) {
+    uint32_t callback=smb_dedede_animation_callback(fp);
+    if(!callback)return 0;
+    const SmbDededeCallbacks* motion=smb_dedede_callbacks();
+    if(callback==motion->jump||callback==motion->dive)return 2;
+    return callback==motion->startup||callback==motion->turn;
+}
+
+int smb_native_dedede_hammer_steering(Fighter* fp) {
+    if(fp->kind!=38)return 0;
+    int index=fp->motion_id-fp->x18;
+    /* Jet Hammer startup, hold, walk, turn and jump. The swing keeps the
+     * heading selected during charge. */
+    return index==41||(index>=44&&index<=52);
+}
+
+static unsigned smb_dedede_feedback_flags(Fighter* fp,unsigned hitboxes) {
+    if(fp->kind!=38)return 0;
+    if(fp->motion_id==ftCo_MS_AttackDash&&hitboxes&&fp->ground_or_air==GA_Ground)
+        return SMB_DEDEDE_DASH_IMPACT;
+    uint32_t callback=smb_dedede_animation_callback(fp);
+    if(!callback)return 0;
+    const SmbDededeCallbacks* motion=smb_dedede_callbacks();
+    if(callback==motion->landing&&fp->ground_or_air==GA_Ground)return SMB_DEDEDE_JUMP_LAND;
+    if(callback==motion->swing||callback==motion->air_swing)return SMB_DEDEDE_HAMMER_RELEASE;
+    /* The original table places all grounded and airborne charge poses
+     * between Jet Hammer's ground startup and aerial swing. */
+    int index=fp->motion_id-fp->x18;
+    if(index>=41&&index<=52)return SMB_DEDEDE_HAMMER_CHARGE;
+    return 0;
+}
+
 
 /* The DLL is loaded early to reserve guest memory, before the picker changes
  * launch settings. Its static CRT must then refresh its own environment. */
@@ -146,6 +263,9 @@ extern void smb_native_encounter_test(void);
 extern void smb_native_ko_audio_tick(void);
 extern void smb_native_npc_levels(void);
 extern void smb_native_environment(const SmbInput*,Fighter*);
+static void smb_native_lava_bounce(Fighter*,const float*);
+static float smb_native_lava_steer(Fighter*,const SmbInput*);
+static void smb_native_bully_shove(Fighter*,const float*);
 extern void smb_native_trails(void);
 extern void smb_native_begin_respawn(HSD_GObj*,float);
 extern void smb_native_begin_launch(HSD_GObj*,const float*,int);
@@ -194,6 +314,7 @@ static void bones(HSD_JObj* joint,SmbOutput* out,uintptr_t root_id,int hidden) {
     }
 }
 
+#include "melee_ganondorf_run.inc"
 #include "melee_pose_interp.inc"
 #include "melee_effect_interp.inc"
 /* Runs after GObj physics, animation, and collision have all completed. */
@@ -223,6 +344,7 @@ void smb_embed_after_tick(void) {
             HSD_GObj* npc=Player_GetEntityAtIndex(seat+1,sub);
             if(npc&&npc==tick_npc[seat][sub]&&!((Fighter*)npc->user_data)->is_sleeping&&!smb_native_remote_controlled(npc->user_data)&&!smb_native_grab_borrowed(seat+1,sub))smb_native_constrain(npc->user_data,&npc_origin[seat][sub]);
         }
+        for(unsigned seat=0;seat<4;seat++)smb_dedede_inhale_effect(seat);
         if(getenv("SMB_EFFECT_PROBE")&&ticks%20==0) {
             Vec3 point=fp->cur_pos;point.x+=20;point.y+=10;
             efLib_CreateGenerator(0x3f,&point);
@@ -244,9 +366,11 @@ void smb_embed_after_tick(void) {
         out.shielding=ftLib_IsShielding(object)||fp->motion_id==ftCo_MS_GuardReflect;
         float lx=1,lz=0;m3d_GetLane(fp,&lx,&lz);
         out.facing[0]=lx*fp->facing_dir;out.facing[2]=lz*fp->facing_dir;
+        smb_ganondorf_run_pose();
         out.percent=fp->dmg.x1830_percent;out.animation=fp->cur_anim_frame;
         if(getenv("SMB_INPUT_TRACE"))fprintf(stderr,"SMB NATIVE INPUT seq=%u buttons=%x trigger=%x local_y=%.3f move=%d motion=%d y=%.3f\n",input.sequence,input.buttons,command_pad.trigger,fp->input.lstick[0].y,fp->x2068_attackID,fp->motion_id,fp->cur_pos.y);
         for(int i=0;i<4;i++)if(fp->x914[i].state)out.hitboxes|=1u<<i;
+        out.abilities|=smb_dedede_feedback_flags(fp,out.hitboxes);
         HSD_GObj* synced_partner=smb_partner();
         if(synced_partner&&!((Fighter*)synced_partner->user_data)->is_sleeping){out.partner_active=1;smb_native_remote_state(synced_partner->user_data,&out.partner);}
         smb_collect_items(&out,fp);
@@ -266,6 +390,7 @@ void smb_embed_after_tick(void) {
         smb_effect_capture();
     }
     if(swapcontext(&melee_context,&host_context))abort();
+    smb_ganondorf_run_restore();
     if(input.magic!=SMB_MAGIC)abort();
     int replaced=switch_pending;
     if(switch_pending) {
@@ -301,8 +426,9 @@ void smb_embed_after_tick(void) {
     command_pad.trigger=pad_buttons&~previous_buttons;
     command_pad.release=previous_buttons&~pad_buttons;
     command_pad.repeat=command_pad.trigger;
-    command_pad.nml_stickX=input.stick_x;command_pad.nml_stickY=input.stick_y;
-    command_pad.stickX=(int8_t)(input.stick_x*80);command_pad.stickY=(int8_t)(input.stick_y*80);
+    float steering=smb_native_lava_steer(fp,&input);
+    command_pad.nml_stickX=input.stick_x*steering;command_pad.nml_stickY=input.stick_y*steering;
+    command_pad.stickX=(int8_t)(command_pad.nml_stickX*80);command_pad.stickY=(int8_t)(command_pad.nml_stickY*80);
     command_pad.nml_subStickX=input.look_x;command_pad.nml_subStickY=input.look_y;
     command_pad.subStickX=(int8_t)(input.look_x*80);command_pad.subStickY=(int8_t)(input.look_y*80);
     previous_buttons=pad_buttons;
@@ -366,6 +492,10 @@ void smb_embed_after_tick(void) {
         smb_native_stomp_start(object,input.slope_velocity);
         /* Nana bounces only after her own collision, not her partner's. */
     }
+    if(input.flags&SMB_ENV_LAVA_BOUNCE)
+        smb_native_lava_bounce(fp,input.slope_velocity);
+    if(input.flags&SMB_ENV_BULLY_SHOVE)
+        smb_native_bully_shove(fp,input.slope_velocity);
     smb_native_environment(&input,fp);
     smb_native_inhale_start(object,input.flags);
     if(input.flags&SMB_ENV_WING_EXIT) {
@@ -483,6 +613,39 @@ extern int smb_gpu_end(float*,float*,unsigned char*);
 extern int smb_native_npc_visible(unsigned);
 extern void smb_native_ground_markers(void);
 #include "melee_hud_layout.inc"
+extern IfDamageState* smb_native_bowser_panel(int hp,int maximum);
+extern HSD_GObj* smb_native_pause_overlay(int);
+extern void smb_native_pause_stick(float,float);
+extern int smb_native_pause_camera_begin(void);
+void smb_embed_pause_audio(int paused) {
+    if(!ready)return;
+    lbAudioAx_80024E84(paused!=0);
+    if(paused)lbAudioAx_80024030(5);
+}
+static void smb_render_bowser_hud(const SmbRender* request) {
+    if(!(request->flags&SMB_RENDER_BOWSER_HUD))return;
+    int health=(int)request->position[0];
+    IfDamageState* panel=smb_native_bowser_panel(health,(int)request->position[2]);
+    if(!panel)return;
+    HSD_GObj* objects[]={panel->next,panel->HUD_parent_entity};
+    smb_set_bowser_emblem(panel->next);
+    Vec3 anchor=*ifAll_GetPlayerHUDPosition(3);
+    int boss_row=(int)request->position[1];
+    float row=boss_row?9.5f+5.f*(boss_row-1):0.f;
+    for(unsigned i=0;i<2;i++) {
+        Vec3 position={anchor.x+(i==0?.25f:0.f),anchor.y+row,anchor.z};
+        HSD_JObjSetTranslate(objects[i]->hsd_obj,&position);
+    }
+    for(int pass=0;pass<3;pass++)for(unsigned i=0;i<2;i++) {
+        HSD_GObj_804D7814=objects[i];
+        objects[i]->render_cb(objects[i],pass);
+    }
+    static int previous=-1,previous_count=-1;
+    if(getenv("SMB_SMOKE")&&(previous!=health||previous_count!=(int)hud_count)) {
+        fprintf(stderr,"SMB BOWSER HUD hp=%d players=%u x=%.2f y=%.2f\n",health,hud_count,anchor.x,anchor.y+row);
+        previous=health;previous_count=hud_count;
+    }
+}
 static void smb_render_hud(const SmbRender* request) {
     smb_hud_layout_begin(request);
     /* Draw only the real damage digits and character emblem using Melee's
@@ -517,13 +680,40 @@ static void smb_render_hud(const SmbRender* request) {
                 logged_icons|=1u<<data->player;fprintf(stderr,"SMB HUD ICON slot=%u character=%d native_stock=1\n",data->player,Player_GetPlayerCharacter(data->player));
             }
         }
+        smb_render_bowser_hud(request);
         smb_hud_layout_end();
         smb_native_hud_rendering=0;
         HSD_CObjEndCurrent();HSD_GObj_804D7814=previous;
         static int logged;if(!logged++){fprintf(stderr,"SMB NATIVE HUD damage_digits=%d emblem=%d\n",hud->HUD_parent_entity!=NULL,hud->next!=NULL);}
     }
-    smb_draw_lives_icon((float)request->width/request->height);HSD_GObj_804D7814=previous;
+    float aspect=(float)request->width/request->height;
+    if(request->flags&SMB_RENDER_BOWSER_HUD)
+        smb_draw_bowser_stock_icon(aspect,(unsigned)request->position[1]);
+    smb_draw_lives_icon(aspect);HSD_GObj_804D7814=previous;
 }
+static void smb_render_pause_hud(const SmbRender* request) {
+    if(!smb_native_pause_camera_begin())return;
+    HSD_GObj* previous=HSD_GObj_804D7814;
+    smb_native_hud_rendering=1;
+    GXSetViewport(0,0,640,480,0,1);
+    GXSetScissor(0,0,640,480);
+    HSD_StateInvalidate(-1);HSD_StateInitTev();
+    HSD_GObj* pause=smb_native_pause_overlay(1);
+    static int checked;
+    if(!checked&&getenv("SMB_SMOKE")) {
+        checked=1;
+        fprintf(stderr,"SMB PAUSE PANEL native=%d\n",pause!=NULL);
+    }
+    smb_native_pause_stick(request->position[0],request->position[1]);
+    if(pause)for(int pass=0;pass<3;pass++) {
+        HSD_GObj_804D7814=pause;
+        pause->render_cb(pause,pass);
+    }
+    HSD_CObjEndCurrent();
+    smb_native_hud_rendering=0;
+    HSD_GObj_804D7814=previous;
+}
+
 static void smb_render_world_article(HSD_GObj* object,int pass,int native_pass) {
     int flat=0;
     if(object->p_link==9) {
@@ -552,7 +742,12 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     if(smb_gpu_begin(request->width,request->height))return -2;
     smb_native_rendering=1;
     if(request->flags&2) {
-        HSD_StartRender(HSD_RP_SCREEN);smb_render_hud(request);
+        HSD_StartRender(HSD_RP_SCREEN);
+        if(request->flags&SMB_RENDER_MELEE_PAUSE)smb_render_pause_hud(request);
+        else {
+            smb_native_pause_overlay(0);
+            smb_render_hud(request);
+        }
         int result=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;return result;
     }
     static HSD_CObj* camera;
@@ -609,6 +804,29 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         HSD_JObjSetTranslate(fighter->hsd_obj,&fp->cur_pos);
         if(partner){Fighter* p=partner->user_data;p->cur_pos.x+=delta.x;p->cur_pos.y+=delta.y;p->cur_pos.z+=delta.z;HSD_JObjSetTranslate(partner->hsd_obj,&p->cur_pos);}
     }
+    for(unsigned i=0;i<2;i++) {
+        Fighter* fp=render_roots[i].fp;
+        if(!fp||fp->kind!=38||fp->ground_or_air!=GA_Ground||
+           (fp->motion_id!=ftCo_MS_TurnRun&&fp->motion_id!=ftCo_MS_Turn))continue;
+        int left_index=ftParts_GetBoneIndex(fp,FtPart_LFootJ);
+        int right_index=ftParts_GetBoneIndex(fp,FtPart_RFootJ);
+        if(left_index==FTPART_INVALID||right_index==FTPART_INVALID)continue;
+        HSD_JObj* left=fp->parts[left_index].joint;
+        HSD_JObj* right=fp->parts[right_index].joint;
+        if(!left||!right)continue;
+        Vec3 a,b;
+        lb_8000B1CC(left,NULL,&a);lb_8000B1CC(right,NULL,&b);
+        HSD_JObj* root=render_roots[i].root;
+        Vec3 translation=root->translate;
+        /* Grounded turn clips lift both shoes during the pivot. Keep the
+         * lower shoe close to the floor without changing collision or timing. */
+        float height=fminf(a.y,b.y)-translation.y;
+        float correction=fminf(5.f,fmaxf(0.f,height-1.6f))*.8f;
+        translation.y-=correction;
+        HSD_JObjSetTranslate(root,&translation);
+        if(getenv("SMB_SMOKE")&&getenv("SMB_DEDEDE_TURN_TRACE"))
+            fprintf(stderr,"SMB DEDEDE TURN motion=%d shoe=%.3f correction=%.3f\n",fp->motion_id,height,correction);
+    }
     HSD_GObj* previous=HSD_GObj_804D7814;
     HSD_GObj* fighters[GM_MAX_PLAYERS*2]={fighter,partner};unsigned fighter_count=2;
     for(unsigned seat=1;seat<GM_MAX_PLAYERS;seat++)for(unsigned sub=0;sub<2;sub++) {
@@ -620,6 +838,10 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         Fighter* fp=fighters[i]->user_data;HSD_JObj* root=fp->parts[0].joint;
         posed_yaw[i]=HSD_JObjGetRotationY(root);
         ftPartSetRotY_Raw(fp,0,request->yaw);
+        extern void smb_native_render_scripted_tails(Fighter*);
+        smb_native_render_scripted_tails(fp);
+        extern void smb_native_render_vine_clearance(Fighter*,float);
+        smb_native_render_vine_clearance(fp,request->yaw);
     }
     /* Melee's camera normally runs a separate outline/material pass before
      * its normal fighter pass. Game & Watch's authored visibility group lives
@@ -668,7 +890,7 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         }
     }
     if(request->flags&8)for(unsigned i=0;i<fighter_count;i++)
-        smb_pose_apply(fighters[i],request->yaw,i==0&&(request->flags&SMB_RENDER_PLATFORM_ROOT)?request->position:NULL);
+        smb_pose_apply(fighters[i],request->yaw,i==0&&(request->flags&SMB_RENDER_PLATFORM_ROOT));
     int native_pass=Camera_80031060();
     for(int i=0;i<fighter_count;i++)if(fighters[i]&&((Fighter*)fighters[i]->user_data)->x5AC.xC[4]) {
         Camera_80031074(1);HSD_GObj_804D7814=fighters[i];

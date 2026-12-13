@@ -8,6 +8,30 @@
 static int smb_small_breakable_box(const struct Object* object) {
     return object->behavior==segmented_to_virtual(bhvBreakableBoxSmall);
 }
+static int smb_bully_accepts_hit(const struct Object* bully) {
+    return bully->oIntangibleTimer>=0&&bully->oAction!=BULLY_ACT_INACTIVE&&
+        bully->oAction<BULLY_ACT_LAVA_DEATH&&!(bully->oInteractStatus&INT_STATUS_INTERACTED);
+}
+static void smb_bully_attack_push(struct Object* bully,const SmbHit* hit) {
+    /* A capsule can be stationary on contact. For a melee strike, push away
+     * from the attacker. A moving projectile supplies its own direction. */
+    float x=bully->oPosX-snapshot.x*10.f,z=bully->oPosZ-snapshot.z*10.f;
+    if(hit->flags&1) {
+        x=hit->end[0]-hit->start[0];z=hit->end[2]-hit->start[2];
+        if(hypotf(x,z)<.001f){x=bully->oPosX-hit->end[0]*10.f;z=bully->oPosZ-hit->end[2]*10.f;}
+    }
+    if(hypotf(x,z)<.001f){x=snapshot.facing[0];z=snapshot.facing[2];}
+    bully->oMoveAngleYaw=atan2s(z,x);
+    /* The behavior consumes INTERACTED to play the stumble. Its knockback
+     * loop does not clear WAS_ATTACKED, so use the native victim ledger to
+     * suppress duplicate hits and let the next move connect. */
+    bully->oInteractStatus=INT_STATUS_INTERACTED;
+    int big=bully->oBehParams2ndByte==BULLY_BP_SIZE_BIG;
+    bully->oForwardVel=fminf(big?64.f:76.f,(big?12.f:16.f)+hit->damage*(big?2.2f:2.6f));
+    bully->oBullyKBTimerAndMinionKOCounter=0;
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB BULLY ATTACK big=%d damage=%.2f speed=%.2f yaw=%d\n",
+        big,hit->damage,bully->oForwardVel,bully->oMoveAngleYaw);
+}
 static void smb_box_mark_broken(struct Object* object) {
     object->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|
         (smb_small_breakable_box(object)?(ATTACK_KICK_OR_TRIP|INT_STATUS_STOP_RIDING):ATTACK_GROUND_POUND_OR_TWIRL);
@@ -30,6 +54,7 @@ static void smb_host_heavy_box_contact(int previously_plunging) {
 }
 static unsigned smb_victims[OBJECT_POOL_CAPACITY][8],smb_victim_cursor[OBJECT_POOL_CAPACITY];
 static unsigned char smb_was_active[OBJECT_POOL_CAPACITY];
+static float smb_bobomb_damage[OBJECT_POOL_CAPACITY];
 static int smb_touch(const SmbHit* hit,const struct Object* object) {
     float a[3],b[3];for(int k=0;k<3;k++){a[k]=hit->start[k]*10;b[k]=hit->end[k]*10;}
     float dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
@@ -139,6 +164,11 @@ int smb_host_pound_object(struct Object* object) {
     if(smb_pound_until[i]&&(int)(smb_pound_until[i]-smb_attack_clock)>=0){smb_pound_until[i]=0;return 1;}
     smb_pound_until[i]=0;return 0;
 }
+int smb_host_metal_switch(struct Object* object) {
+    struct MarioState* m=gMarioState;
+    return embedded_step&&active&&m&&m->health>=0x100&&(m->flags&MARIO_METAL_CAP)&&
+        snapshot.grounded&&m->floor&&m->floor->object==object&&fabsf(m->pos[1]-m->floorHeight)<6.f;
+}
 static void smb_post_completion(struct Object* object,unsigned i) {
     if(object->behavior!=segmented_to_virtual(bhvWoodenPost)||object->oWoodenPostOffsetY> -190.f)return;
     if(!smb_post_finished[i]) {
@@ -178,19 +208,27 @@ static void smb_native_grabs(void) {
         }
     }
 }
+#include "sm64_bowser.inc"
 static void smb_host_apply_hits(void) {
     smb_pound_reset();
     smb_native_grabs();
     for(unsigned i=0;i<OBJECT_POOL_CAPACITY;i++) {
         struct Object* object=&gObjectPool[i];
         if(!(object->activeFlags&ACTIVE_FLAG_ACTIVE)) {smb_was_active[i]=0;smb_pound_until[i]=smb_post_finished[i]=0;continue;}
-        if(!smb_was_active[i]||smb_target_behavior[i]!=object->behavior){smb_target_behavior[i]=object->behavior;smb_pound_until[i]=smb_post_finished[i]=smb_eye_hit_until[i]=0;memset(smb_victims[i],0,sizeof smb_victims[i]);smb_victim_cursor[i]=0;smb_was_active[i]=1;}
+        if(!smb_was_active[i]||smb_target_behavior[i]!=object->behavior){smb_target_behavior[i]=object->behavior;smb_pound_until[i]=smb_post_finished[i]=smb_eye_hit_until[i]=0;smb_bobomb_damage[i]=0;memset(smb_victims[i],0,sizeof smb_victims[i]);smb_victim_cursor[i]=0;smb_was_active[i]=1;}
         if(object==gMarioObject||smb_host_inhale_protected(object))continue;
         if(object->behavior==segmented_to_virtual(bhvEyerokHand)){smb_eyerok_receive_hits(object,i);continue;}
+        if(object->behavior==segmented_to_virtual(bhvBowser)){smb_bowser_combat(object);continue;}
+        if(object->behavior==segmented_to_virtual(bhvBowserBomb)){smb_bowser_attack_mine(object);continue;}
         if(object->oInteractStatus&INT_STATUS_WAS_ATTACKED)continue;
+        int bobomb=object->behavior==segmented_to_virtual(bhvBobomb);
+        if(bobomb&&(object->oHeldState!=HELD_FREE||object->oAction==BOBOMB_ACT_EXPLODE||
+            object->oAction==BOBOMB_ACT_LAVA_DEATH||object->oAction==BOBOMB_ACT_DEATH_PLANE_DEATH))continue;
         smb_post_completion(object,i);
         int pound=smb_pound_target(object);if(smb_post_finished[i])continue;
         unsigned type=object->oInteractType;
+        int bully=(type&INTERACT_BULLY)!=0;
+        if(bully&&!smb_bully_accepts_hit(object))continue;
         unsigned target=INTERACT_BOUNCE_TOP|INTERACT_BOUNCE_TOP2|INTERACT_HIT_FROM_BELOW|INTERACT_BREAKABLE|INTERACT_BULLY|INTERACT_KOOPA|INTERACT_MR_BLIZZARD|INTERACT_GRABBABLE;
         if(!pound&&!(type&(target|INTERACT_DOOR|INTERACT_WARP_DOOR)))continue;
         if(object->oInteractionSubtype&INT_SUBTYPE_HOLDABLE_NPC)continue;
@@ -219,10 +257,26 @@ static void smb_host_apply_hits(void) {
             if(pound){smb_pound_until[i]=smb_attack_clock+3;fprintf(stderr,"SMB POUND HIT source=%u object=%u projectile=%d\n",hit->source,i,!!(hit->flags&1));}
             if(type&target) {
                 unsigned attack=(hit->flags&(2|32))?ATTACK_GROUND_POUND_OR_TWIRL:(hit->flags&1)?ATTACK_FAST_ATTACK:ATTACK_PUNCH;
-                object->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|attack;
+                if(bobomb) {
+                    /* Lasers can reach the fuse through repeated hits. A
+                     * stronger hit reaches the same threshold immediately. */
+                    const float detonation_damage=12.f;
+                    smb_bobomb_damage[i]+=hit->damage;
+                    if(smb_bobomb_damage[i]>=detonation_damage) {
+                        object->oBobombFuseLit=1;
+                        object->oAction=BOBOMB_ACT_EXPLODE;
+                        object->oTimer=0;
+                        object->oInteractStatus=0;
+                    } else if(!(hit->flags&1)) {
+                        object->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|attack;
+                    }
+                    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB BOBOMB DAMAGE object=%u damage=%.2f total=%.2f explode=%d\n",
+                        i,hit->damage,smb_bobomb_damage[i],object->oAction==BOBOMB_ACT_EXPLODE);
+                } else object->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|attack;
                 if(smb_small_breakable_box(object)&&((hit->flags&(2|32))||(snapshot.abilities&SMB_HEAVY_BOX_IMPACT)))
                     smb_box_mark_broken(object);
-                object->oMoveAngleYaw=atan2s(hit->end[2]-hit->start[2],hit->end[0]-hit->start[0]);
+                if(bully)smb_bully_attack_push(object,hit);
+                else object->oMoveAngleYaw=atan2s(hit->end[2]-hit->start[2],hit->end[0]-hit->start[0]);
                 if(embedded_impact) {
                     float point[3]={object->oPosX*.1f,(object->oPosY+object->hitboxHeight*.5f)*.1f,object->oPosZ*.1f};
                     embedded_impact(hit->source,hit->index,point);

@@ -5,6 +5,7 @@
 #define SMB_BONES 128
 #define SMB_ITEMS 64
 #define SMB_HITS 268
+#define SMB_HIT_LIGHT_PROJECTILE 64u
 #define SMB_SOUNDS 128
 typedef struct {uint32_t sequence,source,sound;uint8_t owner,owner_sub,type,volume,pan,flags;uint16_t duration;float position[3];} SmbSound;
 typedef struct {uint32_t id,kind,motion,flags;float position[3],velocity[3],frame,rotation[4],scale[3];uint32_t animation_index,model_flags,owner,owner_sub,joint_hidden[4],dobj_hidden[4];} SmbItem;
@@ -33,6 +34,10 @@ static inline int smb_slide_locomotion(unsigned motion) {
 #define SMB_INHALE_SWALLOWED 128u
 #define SMB_INHALE_OCCUPIED 256u
 #define SMB_HEAVY_BOX_IMPACT 512u
+#define SMB_DEDEDE_JUMP_LAND 1024u
+#define SMB_DEDEDE_DASH_IMPACT 2048u
+#define SMB_DEDEDE_HAMMER_CHARGE 4096u
+#define SMB_DEDEDE_HAMMER_RELEASE 8192u
 #define SMB_ENV_INHALE_SMALL 0x4000u
 #define SMB_ENV_INHALE_KOOPA 0x8000u
 #define SMB_ENV_INHALE_MASK (SMB_ENV_INHALE_SMALL|SMB_ENV_INHALE_KOOPA)
@@ -43,9 +48,11 @@ static inline int smb_slide_locomotion(unsigned motion) {
 #define SMB_ENV_HARD_LANDING 0x01000000u
 #define SMB_ENV_DIALOG_SUPPORT 0x00800000u
 #define SMB_ENV_WING_EXIT 0x00400000u
+#define SMB_ENV_BULLY_SHOVE 0x00200000u /* slope_velocity carries away direction and knockback. */
 #define SMB_ENV_BOUNCE 0x20000000u
 #define SMB_ENV_RESUME_FACING 0x10000000u /* platform_yaw holds one-shot world yaw on flag-4 resume. */
 #define SMB_ENV_NO_LEDGE 0x40000000u
+#define SMB_ENV_LAVA_BOUNCE 0x80000000u /* slope_velocity holds horizontal launch heading and damage, with heading length 2 for wall or ceiling escape. */
 #define SMB_ENV_WATER 512u
 #define SMB_ENV_SHELL 1024u
 #define SMB_ENV_WING 2048u
@@ -55,6 +62,7 @@ static inline int smb_slide_locomotion(unsigned motion) {
 /* Existing triangle flag: solid/standable, but never a native cliff target. */
 #define SMB_SURFACE_NO_LEDGE 4u
 #define SMB_SURFACE_VANISH 16u
+#define SMB_SURFACE_NO_WALL_JUMP 32u
 typedef struct {
     uint32_t magic, sequence, buttons, flags;
     float stick_x, stick_y, camera_yaw, x, y, z, platform_yaw;
@@ -111,6 +119,8 @@ typedef struct {
     float vertices[9],normal[3];uint32_t type,flags;
 } SmbSurface;
 #define SMB_RENDER_PLATFORM_ROOT (1u<<4)
+#define SMB_RENDER_BOWSER_HUD (1u<<5)
+#define SMB_RENDER_MELEE_PAUSE (1u<<6) /* position[0..1] holds the main stick for the HUD. */
 typedef struct {
     uint32_t width,height;
     float view[12],projection[16],position[3],yaw;uint32_t flags;

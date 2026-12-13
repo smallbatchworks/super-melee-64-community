@@ -46,9 +46,9 @@ void allocate(unsigned w,unsigned h) {
  transmittance=webgpu::g_device.CreateTexture(&desc);
  desc.label="SM64 native Melee depth";desc.format=wgpu::TextureFormat::Depth32Float;
  depth=webgpu::g_device.CreateTexture(&desc);
- wgpu::BufferDescriptor buffer{};buffer.label="SM64 Melee frame transfer";
- buffer.size=uint64_t(colorPitch+pitch*2)*h;buffer.usage=wgpu::BufferUsage::CopyDst|wgpu::BufferUsage::MapRead;
- readback=webgpu::g_device.CreateBuffer(&buffer);
+ /* The sparse transfer normally needs only a fraction of a full frame.
+    Leave the full fallback buffer unallocated until it is actually used. */
+ readback=nullptr;
  bank={color,depth,transmittance,readback,width,height,pitch,colorPitch};
 }
 }
@@ -104,6 +104,14 @@ extern "C" int smb_gpu_end(float* rgba,float* depths,unsigned char* transmission
  {std::lock_guard lock(mutex);mapped=false;failed=false;}
  const bool region=half_output==3;
  if(region)region_initialize();
+ else if(!readback) {
+  wgpu::BufferDescriptor buffer{};
+  buffer.label="SM64 Melee full frame transfer";
+  buffer.size=uint64_t(colorPitch+pitch*2)*height;
+  buffer.usage=wgpu::BufferUsage::CopyDst|wgpu::BufferUsage::MapRead;
+  readback=webgpu::g_device.CreateBuffer(&buffer);
+  target_banks[desired_bank].readback=readback;
+ }
  gfx::end_frame([region](wgpu::CommandEncoder& encoder,std::vector<gfx::AfterSubmitCallback> callbacks) {
   if(region)region_find(encoder);
   else {

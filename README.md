@@ -1,8 +1,10 @@
-# Super Melee 64 0.7.0-beta.1 - Community Stability & Fighter Update
+# Super Melee 64 0.7.0-beta.2 - Character Select and Adventure Update
 
-An unofficial community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.1 community edition supports Windows x64 and has a macOS preview for Apple Silicon. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
+An unofficial community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.2 community edition supports Windows x64 and has a macOS preview for Apple Silicon. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
 
-This beta reshapes how you start and play an adventure. Choose a fighter in a redesigned Character Select screen, switch fighters and tune opponents from inside Peach’s Castle, and set the resolution and frame rate that suit your PC.
+Character Select opens on a random fighter. Both the selector and Castle Fighter Room now put controls beside each setting. Hold D-pad left or right to scroll through stages. A light squeeze of either trigger changes modes. This release also introduces Bowser stamina battles, a free pause camera and fixes for climbing, floating platforms and star celebrations.
+
+[Read the Beta 2 release notes](docs/COMMUNITY-RELEASE-NOTES.md)
 
 ## What’s in this beta
 
@@ -16,7 +18,7 @@ The update also fixes castle stair collision, adds overhead-grate hanging in the
 
 ## Install on Windows
 
-1. Download and extract the [Standalone Windows Setup ZIP](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.7.0-beta.1/SuperMelee64-0.7.0-beta.1-Windows-Standalone-Setup.zip).
+1. Download and extract the [Standalone Windows Setup ZIP](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.7.0-beta.2/SuperMelee64-0.7.0-beta.2-Windows-Standalone-Setup.zip).
 2. Open **Install Community Patch.cmd**. Choose your own US Super Mario 64 `.z64` ROM and USA Rev 2 Melee `.iso` or `.gcm` disc image when prompted. Keep the window open while setup builds the game. An internet connection is required, and 20 GiB of free space is recommended.
 3. Open **Super Melee 64 Community** from the Windows Start menu. The community edition starts with a fresh save and has its own saves, settings and recordings.
 
@@ -30,7 +32,7 @@ To open Display Settings, press **Windows + R**, paste the following line, and p
 
 ## Install the macOS preview
 
-1. On an Apple Silicon Mac with macOS 15 or later, download and extract the Mac source kit from the [macOS preview release](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.1-macos-preview.1).
+1. On an Apple Silicon Mac with macOS 15 or later, download and extract the Mac source kit from the [macOS preview release](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.2).
 2. Open **Install Super Melee 64.app** from the extracted preview kit. Select your US Super Mario 64 ROM and USA Rev 2 Melee disc image, then choose **Build / Resume**. Setup guides you through any missing Apple or Homebrew prerequisites. Allow 20 GiB of free space. Setup builds both renderers locally and checks that each starts before installing the app.
 3. Open **Super Melee 64 Community** in Applications. Hold **Option** while opening it to choose Classic or Smooth mode, display resolution and fullscreen. Classic and Smooth keep separate saves.
 

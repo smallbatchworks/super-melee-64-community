@@ -1,5 +1,146 @@
+def fighter_shadow_sources(read):
+    files={}
+    header='src/game/shadow.h'
+    text=read(header)
+    if 'SHADOW_CIRCLE_FIGHTER' not in text:
+        text=text.replace('SHADOW_CIRCLE_PLAYER = 99','SHADOW_CIRCLE_PLAYER = 99,\n    SHADOW_CIRCLE_FIGHTER = 100',1)
+    files[header]=text
+    name='src/game/shadow.c'
+    text=read(name)
+    if 'smb_fighter_shadow' in text:
+        files[name]=text
+        return files
+    init='s8 init_shadow(struct Shadow *s,'
+    assert text.count(init)==1
+    text=text.replace(init,'''static int smb_fighter_shadow;
+
+'''+init,1)
+    text=text.replace('s->parentX, s->parentY, s->parentZ, &floorGeometry',
+        's->parentX, s->parentY - (smb_fighter_shadow ? 73.0f : 0.0f), s->parentZ, &floorGeometry',1)
+    text=text.replace('s.parentY + 1, *zPosVtx, &dummy',
+        's.parentY + 1 - (smb_fighter_shadow ? 63.0f : 0.0f), *zPosVtx, &dummy',1)
+    vertex='    calculate_vertex_xyz(index, s, &xPosVtx, &yPosVtx, &zPosVtx, shadowVertexType);'
+    assert text.count(vertex)==1
+    text=text.replace(vertex,vertex+'''
+    if (smb_fighter_shadow) {
+        /* Use the support at each sample to fade a shadow over actual edges,
+         * allowing for quantized and slightly offset render/collision meshes. */
+        if (!gShadowAboveWaterOrLava) {
+            f32 expected = extrapolate_vertex_y_position(s, xPosVtx, zPosVtx);
+            f32 mismatch = fabsf(yPosVtx - expected);
+            if (mismatch > 5.0f) {
+                solidity = (u8)(solidity * fmaxf(0.0f, 1.0f - (mismatch - 5.0f) / 18.0f));
+            }
+            yPosVtx = expected + 3.0f;
+        }
+        make_shadow_vertex_at_xyz(vertices, index, xPosVtx - s.parentX, yPosVtx - s.parentY,
+                                  zPosVtx - s.parentZ, solidity, shadowVertexType);
+        return;
+    }
+''',1)
+    for argument in ('playerIndex','isLuigi'):
+        original=f'switch (correct_shadow_solidity_for_animations({argument}, solidity, &shadow))'
+        text=text.replace(original,f'switch (smb_fighter_shadow ? SHADOW_SOLIDITY_NOT_YET_SET : correct_shadow_solidity_for_animations({argument}, solidity, &shadow))',1)
+    signature='Gfx *create_shadow_below_xyz(f32 xPos, f32 yPos, f32 zPos, s16 shadowScale, u8 shadowSolidity,'
+    start=text.index(signature)
+    prefix,body=text[:start],text[start:]
+    body=body.replace(signature,'static '+signature.replace('create_shadow_below_xyz','create_shadow_below_xyz_internal'),1)
+    body=body.replace('find_floor(xPos, yPos, zPos, &pfloor)',
+        'find_floor(xPos, yPos - (smb_fighter_shadow ? 73.0f : 0.0f), zPos, &pfloor)',1)
+    text=prefix+body+'''
+Gfx *create_shadow_below_xyz(f32 xPos, f32 yPos, f32 zPos, s16 shadowScale,
+                             u8 shadowSolidity, s8 shadowType) {
+    smb_fighter_shadow = shadowType == SHADOW_CIRCLE_FIGHTER;
+    Gfx *shadow = create_shadow_below_xyz_internal(xPos, yPos, zPos, shadowScale,
+        shadowSolidity, smb_fighter_shadow ? SHADOW_CIRCLE_PLAYER : shadowType);
+    smb_fighter_shadow = 0;
+    return shadow;
+}
+'''
+    files[name]=text
+    return files
+
+
+def stamina_bowser_source(text):
+    if 'smb_host_bowser_push' in text:return text
+    declarations='''struct Object;
+int smb_host_bowser_push(struct Object*);
+void smb_host_bowser_cross_edge(struct Object*);
+void smb_host_bowser_mine_damage(struct Object*);
+int smb_host_bowser_melee_phase(const struct Object*);
+int smb_host_bowser_melee_ko(const struct Object*);
+'''
+    launch=text.index('void bowser_fly_back_dead(void)')
+    speed=text.index('    if (BITS)',launch)
+    text=text[:speed]+text[speed:].replace('    if (BITS)',
+        '''    if (smb_host_bowser_melee_ko(o))
+        o->oForwardVel = -145.0f;
+    else if (BITS)''',1)
+    start=text.index('void bowser_act_hit_mine(void)')
+    end=text.index('s32 bowser_set_anim_in_air',start)
+    phase=text[start:end]
+    phase=phase.replace('o->oForwardVel = -400.0f;','o->oForwardVel = smb_host_bowser_melee_phase(o) ? -155.0f : -400.0f;',1)
+    phase=phase.replace('o->oVelY = 100.0f;','o->oVelY = smb_host_bowser_melee_phase(o) ? 77.0f : 100.0f;',1)
+    phase=phase.replace('if (o->oHealth == 1)','if (o->oHealth == 1 && (!smb_host_bowser_melee_phase(o) || BITS))',1)
+    text=text[:start]+phase+text[end:]
+    mine='        if (o->oHealth <= 0)\n            o->oAction = 4;\n        else\n            o->oAction = 12;'
+    assert text.count(mine)==1
+    text=text.replace(mine,mine+'\n        smb_host_bowser_mine_damage(o);',1)
+    action='CUR_OBJ_CALL_ACTION_FUNCTION' if 'CUR_OBJ_CALL_ACTION_FUNCTION(sBowserActions)' in text else 'cur_obj_call_action_function'
+    exact=f'    {action}(sBowserActions);\n    cur_obj_move_standard(-78);'
+    assert text.count(exact)==1
+    update=exact.replace('    cur_obj_move_standard(-78);','''    int melee_push = smb_host_bowser_push(o);
+    cur_obj_move_standard(melee_push == 1 ? 78 : -78);
+    if (melee_push == 1) smb_host_bowser_cross_edge(o);
+    if (melee_push && o->oAction != 4 && o->oAction != 12 && bowser_check_hit_mine()) {
+        o->oHealth--;
+        o->oAction = o->oHealth <= 0 ? 4 : 12;
+        smb_host_bowser_mine_damage(o);
+    }''')
+    text=text.replace(exact,update,1)
+    text=text.replace('    if (bowser_check_fallen_off_stage())',
+                      '    if (!smb_host_bowser_melee_ko(o) && bowser_check_fallen_off_stage())',1)
+    # Melee can finish Bowser while pivoting independently of his attack
+    # lane. Nearby fighters should be able to trigger the reward dialog.
+    before='&& abs_angle_diff(player->oMoveAngleYaw, angleToPlayer) > 0x6000'
+    if before not in text:
+        before='&& abs_angle_diff(gMarioObject->oMoveAngleYaw, o->oAngleToMario) > 0x6000'
+    assert text.count(before)==1
+    text=text.replace(before,'&& (smb_host_bowser_melee_ko(o) || '+before[3:]+')',1)
+    return declarations+text
+
+
+def stamina_bowser_hud_source(text):
+    if 'static void render_bowser_portrait(void)' in text:
+        # Retire the host-side raster now that the portrait uses the same
+        # overlay renderer and materials as the other stock icons.
+        start=text.index('#include "pc/sm64_bowser_portrait.inc"')
+        end=text.index('void render_hud(void) {',start)
+        text=text[:start]+text[end:]
+        for condition in ('showHud','configHUD'):
+            text=text.replace(f'        if ({condition}) render_bowser_portrait();\n\n','',1)
+    if 'int smb_host_bowser_hud_row(void);' in text:
+        for previous_offset in (32, 47):
+            text = text.replace(f'(row ? {previous_offset} + 25 * (row - 1) : 0)', '(row ? 49 + 25 * (row - 1) : 0)')
+        return text
+    camera='void render_hud_camera_status(void) {'
+    before,after=text.split(camera,1)
+    position='    y = 205;'
+    assert position in after
+    after=after.replace(position,position+'''
+    if (smb_host_bowser_health() >= 0) {
+        int row = smb_host_bowser_hud_row();
+        y = SCREEN_HEIGHT - 61 - (row ? 49 + 25 * (row - 1) : 0);
+    }''',1)
+    return 'int smb_host_bowser_health(void);\nint smb_host_bowser_hud_row(void);\n'+before+camera+after
+
+
 def world_repair_sources(read):
-    result={}
+    result=fighter_shadow_sources(read)
+    bowser='src/game/behaviors/bowser.inc.c'
+    result[bowser]=stamina_bowser_source(read(bowser))
+    hud='src/game/hud.c'
+    result[hud]=stamina_bowser_hud_source(read(hud))
     name='src/engine/behavior_script.c';s=read(name)
     declaration='struct Object;\nint smb_host_inhale_update_object(struct Object*);\n'
     if declaration not in s:

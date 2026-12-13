@@ -1,5 +1,7 @@
 #include <melee/ft/ftmetal.h>
 #include <melee/ft/ft_0C88.h>
+#include <melee/ft/ft_081B.h>
+#include <melee/ft/ftchangeparam.h>
 static unsigned smb_cap_flags;
 int smb_embed_cloak_active(void) {
     for(unsigned seat=0;seat<19;seat++)for(unsigned sub=0;sub<2;sub++){
@@ -18,8 +20,20 @@ void smb_native_powerups(void) {
         int was_metal=fp->is_metal,was_cloak=fp->x2226_b4;
         /* SM64's timer is authoritative: native damage and timers cannot
          * prematurely consume a world cap. Native rendering/physics still run. */
-        if(metal)ftCo_800C8348(object,4,1000000);
-        else if(was_metal)ftCo_800C8540(object);
+        if(metal) {
+            ftCo_800C8348(object,4,1000000);
+            if(!was_metal) {
+                /* Metal Box pickup rebuilds the fighter's attributes after
+                 * setting the metal state. Refreshing the timer alone
+                 * leaves the original gravity, jump height and weight. */
+                ftCo_800D105C(object);
+                ft_80081C88(object,fp->x34_scale.y);
+                smb_native_apply_attributes(fp,1);
+            }
+        } else if(was_metal&&!fp->is_always_metal) {
+            ftCo_800C8540(object);
+            smb_native_apply_attributes(fp,1);
+        }
         if(cloak)ftCo_800C88D4(object,4,false);
         else if(was_cloak)ftCo_800C8A64(object);
         if(was_metal!=metal||was_cloak!=cloak)fprintf(stderr,"SMB POWERUP kind=%d sub=%u metal=%d cloak=%d native_metal=%d native_cloak=%d\n",fp->kind,sub,metal,cloak,fp->is_metal,fp->x2226_b4);

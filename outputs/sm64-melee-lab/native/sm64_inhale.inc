@@ -146,8 +146,10 @@ static int smb_inhale_projectile_hit(const float* from,const float* to,struct Ob
         struct Object* victim=&gObjectPool[i];
         unsigned targets=INTERACT_BOUNCE_TOP|INTERACT_BOUNCE_TOP2|INTERACT_KOOPA|INTERACT_BREAKABLE|INTERACT_BULLY|INTERACT_MR_BLIZZARD;
         int whomp=smb_whomp(victim);
+        int bully=(victim->oInteractType&INTERACT_BULLY)!=0;
         if(victim==projectile||!(victim->activeFlags&ACTIVE_FLAG_ACTIVE)||(!whomp&&victim->oIntangibleTimer)||victim->oHeldState!=HELD_FREE||
             victim->oInteractionSubtype&INT_SUBTYPE_HOLDABLE_NPC||victim->oInteractStatus&INT_STATUS_WAS_ATTACKED)continue;
+        if(bully&&!smb_bully_accepts_hit(victim))continue;
         enum SmbMealKind prey=smb_inhale_prey(victim);
         if(prey==SMB_MEAL_PENGUIN||(victim->behavior==segmented_to_virtual(bhvKoopa)&&prey!=SMB_MEAL_KOOPA))continue;
         if(!whomp&&!(victim->oInteractType&targets)&&prey!=SMB_MEAL_BOMB&&prey!=SMB_MEAL_BOX)continue;
@@ -164,10 +166,12 @@ static int smb_inhale_projectile_hit(const float* from,const float* to,struct Ob
         } else if(prey==SMB_MEAL_BOMB) {
             victim->oAction=BOBOMB_ACT_EXPLODE;
             victim->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED;
+        } else if(bully) {
+            smb_bully_attack_push(victim,&hit);
         } else {
             victim->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|ATTACK_FAST_ATTACK;
         }
-        victim->oMoveAngleYaw=projectile->oMoveAngleYaw;
+        if(!bully)victim->oMoveAngleYaw=projectile->oMoveAngleYaw;
         int small=prey==SMB_MEAL_ENEMY||prey==SMB_MEAL_BOMB||prey==SMB_MEAL_KOOPA;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB INHALE PROJECTILE target=%u mode=%s stops=%d\n",i,
             prey==SMB_MEAL_BOX?"box":whomp?"whomp":small?"small":"large",box||!small);

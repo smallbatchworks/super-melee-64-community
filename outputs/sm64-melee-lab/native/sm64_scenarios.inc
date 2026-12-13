@@ -507,18 +507,20 @@ static void smb_scenario(struct MarioState* m,SmbInput* cmd) {
         if(frames>5)fprintf(stderr,"SMB BARRIER frame=%u clearance=%.4f y=%.2f\n",frames,14+(m->pos[0]*.1f-start[0])*normal[0]+(m->pos[2]*.1f-start[2])*normal[2],m->pos[1]);
     } else if(!strcmp(test,"walls")||!strcmp(test,"walls-all")) {
         static float start[3],normal[3];
-        int all=!strcmp(test,"walls-all");unsigned phase=frames/70,t=all?frames%70:frames;
+        if(frames<27)return;
+        int all=!strcmp(test,"walls-all");unsigned tick=frames-27,phase=tick/70,t=all?tick%70:tick;
         if(t==0) {
             static const unsigned roster[]={8,2,0,1,4,5,6,19,11,12,14,13,16,17,15,10,7,9,18,21,22,20,24,3,25,23,34,35,36,37,38,39,40};
             if(all&&phase<33&&embedded_switch(roster[phase],0)){fprintf(stderr,"SMB HOST FAIL wall roster switch\n");exit(2);}
             if(!embedded_wall||embedded_wall(0,start,normal)){fprintf(stderr,"SMB HOST FAIL no live wall\n");exit(2);}
-            for(int k=0;k<3;k++)m->pos[k]=start[k]*10;m->pos[1]+=100;
+            for(int k=0;k<3;k++)m->pos[k]=(start[k]-normal[k]*7.f)*10.f;
+            m->pos[1]+=180.f;
             active=0;cmd->flags=12;
             fprintf(stderr,"SMB SCENARIO WALL start=%.2f,%.2f,%.2f normal=%.2f,%.2f\n",start[0],start[1],start[2],normal[0],normal[2]);
         }
-        cmd->camera_yaw=atan2f(normal[2],normal[0]);
-        cmd->stick_y=t<3?.9f:t<8?-.9f:0;
-        if(t==3)cmd->buttons=0x400;
+        cmd->camera_yaw=(float)atan2((double)normal[0],(double)normal[2]);
+        cmd->buttons=0;
+        cmd->stick_y=t<4?1.f:t<9?-1.f:0.f;
     } else if(!strcmp(test,"ledges")) {
         static float edge[3],inward[3];
         if(frames==0) {

@@ -110,16 +110,23 @@ static void smb_castle_arrow(float x,float y,int right,float size){
 }
 
 
-static void smb_castle_slashes(float x,float y,float h){
-    glDisable(GL_TEXTURE_2D);glBegin(GL_QUADS);
+static void smb_castle_slashes(float x,float y,float h,float pixel){
+    /* Feather both diagonal edges in drawable pixels, even without MSAA.
+     * Keep the center of each stripe opaque and the space between them clear. */
+    float edge=fminf(.62f*pixel,h*.06f),width=h*.23f;
+    float stops[]={-edge,edge,width-edge,width+edge};
+    glDisable(GL_TEXTURE_2D);
     for(int i=0;i<3;i++,x+=h*.36f){
-        glColor4f(.54f+i*.23f,.07f+i*.06f,.19f+i*.05f,1);
-        glVertex2f(x+h*.27f,y);glVertex2f(x+h*.5f,y);
-        glVertex2f(x+h*.23f,y+h);glVertex2f(x,y+h);
+        glBegin(GL_QUAD_STRIP);
+        for(int k=0;k<4;k++){
+            glColor4f(.54f+i*.23f,.07f+i*.06f,.19f+i*.05f,k==0||k==3?0:1);
+            glVertex2f(x+stops[k]+h*.27f,y);
+            glVertex2f(x+stops[k],y+h);
+        }
+        glEnd();
     }
-    glEnd();
 }
-static void smb_castle_section(GLuint font,const char* name,float y){
+static void smb_castle_section(GLuint font,const char* name,float y,float pixel){
     /* Follow the bevel of the parent panel, right up to its top edge. */
     glDisable(GL_TEXTURE_2D);glBegin(GL_POLYGON);
     glColor4f(.16f,.21f,.32f,1);
@@ -127,7 +134,7 @@ static void smb_castle_section(GLuint font,const char* name,float y){
     glColor4f(.042f,.065f,.135f,1);
     glVertex2f(617,y+30);glVertex2f(438,y+30);
     glEnd();
-    smb_castle_slashes(449,y+10,11);
+    smb_castle_slashes(449,y+10,11,pixel);
     smb_castle_title(font,name,533,y+8,16);
     smb_select_rect(438,y+29,179,1,.5f,.57f,.73f,.5f);
     smb_select_rect(438,y+29,28,1,.86f,.18f,.28f,1);
@@ -176,8 +183,9 @@ void smb_host_castle_draw(void) {
     int pad=menu->pad!=NULL,action=menu->action,unlocked=smb_host_castle_can_enter();
     unsigned count=menu->cells[menu->selected].costumes;
     int hover=smb_castle_hit(menu->mx,menu->my,count);
-    smb_castle_slashes(52,21,22);
-    smb_castle_slashes(400,21,22);
+    float pixel=(640+2*ex)/dw;
+    smb_castle_slashes(52,21,22,pixel);
+    smb_castle_slashes(400,21,22,pixel);
     smb_castle_title(font,"CASTLE FIGHTER ROOM",239,18,30);
     smb_castle_plate(488,20,130,30,action==2||hover==42,0);
     smb_castle_key(font,pad?"B":"ESC",496,27,30);
@@ -216,7 +224,7 @@ void smb_host_castle_draw(void) {
     for(int i=0;i<3;i++)smb_castle_arrow(382+i*10,412,1,7);
 
     smb_castle_plate(437,62,181,223,0,0);
-    smb_castle_section(font,"CPU OPPONENTS",62);
+    smb_castle_section(font,"CPU OPPONENTS",62,pixel);
     for(int i=0;i<2;i++){
         int y=99+i*66;
         smb_castle_key(font,pad?(i?"LT / RT":"LB / RB"):(i?"L":"N"),453,y,48);
@@ -234,7 +242,7 @@ void smb_host_castle_draw(void) {
     if(menu->cpu_error)smb_castle_bold(font,menu->cpu_error==-2?"HOST IN OTHER AREA":"COULD NOT APPLY",528,268,10,1);
 
     smb_castle_plate(437,297,181,132,action==1||hover==41,0);
-    smb_castle_section(font,"CASTLE PORTAL",297);
+    smb_castle_section(font,"CASTLE PORTAL",297,pixel);
     /* Preserve the visible bounds of the previous 17-unit radius star. */
     smb_select_sprite(font,457,338,32,31,1664,16,128,128,2048,1024);
     smb_castle_bold(font,"SUNLIGHT TOWER",548,338,14,1);

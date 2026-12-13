@@ -161,6 +161,10 @@ INPUT_PREFIX = r'''
 #define SMB_COOP_CAMPAIGN 1
 typedef int16_t s16;
 enum {SDL_SCANCODE_F6=63,SDL_SCANCODE_F7,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F10,SDL_SCANCODE_F11};
+enum {SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_B,SDL_CONTROLLER_BUTTON_X,SDL_CONTROLLER_BUTTON_Y,
+      SDL_CONTROLLER_BUTTON_START,SDL_CONTROLLER_BUTTON_DPAD_LEFT,SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+      SDL_CONTROLLER_BUTTON_DPAD_UP,SDL_CONTROLLER_BUTTON_DPAD_DOWN};
+enum {START_BUTTON=1,A_BUTTON=2,B_BUTTON=4,L_CBUTTONS=8,R_CBUTTONS=16,U_CBUTTONS=32,D_CBUTTONS=64};
 static unsigned char host_keys[512],physical_keys[512];
 static int embedded_step=1,active=1,character_menu_open,character_input_latch,round_input_pending,character_menu_requested;
 static float controller_look[2];static int controller_vertical;static unsigned controller_buttons;
@@ -189,6 +193,16 @@ int main(void) {
     assert(smb_select_row(cell,1)==32&&smb_select_row(cell,0)==19&&outfit==3);
     smb_select_pick(&cell,12,NULL,&saved);
     assert(smb_select_row(cell,1)==12&&saved==3);
+    /* Start confirms the castle selection. Only a new press can pause. */
+    unsigned start=1u<<SDL_CONTROLLER_BUTTON_START;
+    character_menu_open=3;
+    smb_host_castle_consume_start();
+    assert(!smb_host_camera_pad(start));
+    character_menu_open=0;
+    assert(!smb_host_camera_pad(start));
+    assert(smb_host_camera_pad(start|(1u<<SDL_CONTROLLER_BUTTON_A))==A_BUTTON);
+    assert(!smb_host_camera_pad(0));
+    assert(smb_host_camera_pad(start)==START_BUTTON);
     /* The picker owns its SDL event loop. Its F8 keydown never reaches the
      * normal host callback; closing the picker must sample the physical key. */
     physical_keys[SDL_SCANCODE_F8]=1;host_keys[SDL_SCANCODE_F8]=0;
@@ -237,7 +251,8 @@ def main():
     cpu_rules = cpu[cpu.index("static int smb_cpu_value("):cpu.index("static unsigned smb_cpu_encounter_count(")]
     selector = (HERE / "sm64_character_select.inc").read_text(encoding="utf-8")
     form = selector[selector.index("enum { SMB_ZELDA_CELL"):selector.index("static void smb_select_named(")]
-    input_source = INPUT_PREFIX + ready + key + close + form + INPUT_TEST
+    pad = bridge[bridge.index("static int castle_start_consumed;"):bridge.index('#include "sm64_options.inc"')]
+    input_source = INPUT_PREFIX + ready + key + close + form + pad + INPUT_TEST
     with tempfile.TemporaryDirectory(prefix="sm64-round-test-") as folder:
         folder = Path(folder)
         test, binary = folder / "rounds.c", folder / "rounds"

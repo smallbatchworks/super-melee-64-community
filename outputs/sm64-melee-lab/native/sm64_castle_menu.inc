@@ -3,6 +3,7 @@ int smb_host_castle_available(void);
 int smb_host_castle_requirement(void);
 int smb_host_castle_enter(void);
 int smb_host_castle_can_enter(void);
+void smb_host_castle_consume_start(void);
 void produce_one_frame(void);
 unsigned smb_host_castle_ticks(void);
 int smb_host_cpu_settings(int,int);
@@ -220,7 +221,7 @@ void smb_host_castle_draw(void) {
         if(!selected)smb_select_hover(menu->mx,menu->my,x,332,35,48.4f,3,.2f);
     }
     smb_castle_plate(50,395,378,34,action==0||hover==40,1);
-    smb_castle_key(font,pad?"A":"ENTER",65,404,44);
+    smb_castle_key(font,pad?"A / START":"ENTER",65,404,pad?66:44);
     smb_castle_title(font,"CONFIRM FIGHTER",239,402,20);
     for(int i=0;i<3;i++)smb_castle_arrow(382+i*10,412,1,7);
 
@@ -309,11 +310,18 @@ static void smb_host_castle_menu(SDL_Window* window) {
         if(pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=NULL;session.pad=NULL;}
         if(!pad){int index=smb_controller_choose(0);if(index>=0){pad=SDL_GameControllerOpen(index);blocked=0;for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(pad,b))blocked|=1u<<b;session.pad=pad;session.pointer=1;}}
         mx=session.mx;my=session.my;
-        int move=0,color=0,choose=0,cancel=0,transform=0;
+        int move=0,color=0,choose=0,cancel=0,transform=0,confirm_fighter=0;
         if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_FORM_TEST")&&select_tested<3&&session.draws>=60u+25u*select_tested){
             const Uint8 buttons[]={SDL_CONTROLLER_BUTTON_RIGHTSTICK,SDL_CONTROLLER_BUTTON_DPAD_RIGHT,SDL_CONTROLLER_BUTTON_DPAD_LEFT};
             SDL_Event press={0};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.which=-98;
             press.cbutton.button=buttons[select_tested++];SDL_PushEvent(&press);
+        }
+        if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_START_TEST")&&!automated&&session.draws>=150){
+            /* Confirm the fighter even with the portal focused. */
+            action=1;session.mx=535;session.my=380;
+            SDL_Event start={0};start.type=SDL_CONTROLLERBUTTONDOWN;
+            start.cbutton.which=-97;start.cbutton.button=SDL_CONTROLLER_BUTTON_START;
+            SDL_PushEvent(&start);automated=1;
         }
 
         if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_CPU_TEST")&&!select_tested&&session.draws>=90){
@@ -339,11 +347,12 @@ static void smb_host_castle_menu(SDL_Window* window) {
             if(e.type==SDL_MOUSEMOTION){smb_host_castle_event(&e);mx=session.mx;my=session.my;}
             int click=e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT;
             int physical=pad&&e.cbutton.which==SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
-            int synthetic=getenv("SMB_SMOKE")&&((getenv("SMB_CASTLE_SELECT_TEST")&&e.cbutton.which==-99)||(getenv("SMB_CASTLE_FORM_TEST")&&e.cbutton.which==-98));
+            int synthetic=getenv("SMB_SMOKE")&&((getenv("SMB_CASTLE_SELECT_TEST")&&e.cbutton.which==-99)||(getenv("SMB_CASTLE_FORM_TEST")&&e.cbutton.which==-98)||(getenv("SMB_CASTLE_START_TEST")&&e.cbutton.which==-97));
             if(e.type==SDL_CONTROLLERBUTTONUP&&physical)blocked&=~(1u<<e.cbutton.button);
             if(e.type==SDL_CONTROLLERBUTTONDOWN&&(synthetic||(physical&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)))&&!(blocked&(1u<<e.cbutton.button))){
                 switch(e.cbutton.button){
                     case SDL_CONTROLLER_BUTTON_A:click=1;break;
+                    case SDL_CONTROLLER_BUTTON_START:smb_host_castle_consume_start();confirm_fighter=1;break;
                     case SDL_CONTROLLER_BUTTON_B:cancel=1;break;
                     case SDL_CONTROLLER_BUTTON_X:color=1;break;
                     case SDL_CONTROLLER_BUTTON_Y:color=-1;break;
@@ -424,6 +433,7 @@ static void smb_host_castle_menu(SDL_Window* window) {
             action=atoi(getenv("SMB_CASTLE_AUTOMATE"));choose=1;automated=1;
             if(costume<0||costume>=(int)cells[selected].costumes)costume=0;
         }
+        if(confirm_fighter){action=0;choose=1;}
         if(action==1&&!smb_host_castle_can_enter()){
             if(choose)fprintf(stderr,"SMB CASTLE PORTAL DISABLED required=%d\n",smb_host_castle_requirement());
             action=2;if(automated)choose=1;else choose=0;

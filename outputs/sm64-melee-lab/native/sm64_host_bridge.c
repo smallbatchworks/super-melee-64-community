@@ -253,11 +253,16 @@ void smb_host_controller_state(unsigned physical,float left,float right,int conn
     if(left>.3f)controller_buttons|=0x20;
     if(right>.3f)controller_buttons|=0x20;
 }
+/* The menu handles button events, but gameplay polls the physical pad.
+ * Wait for release so the confirming press cannot also open Pause. */
+static int castle_start_consumed;
+void smb_host_castle_consume_start(void){castle_start_consumed=1;}
 /* This is also the SDL backend's only host-button mapping while embedded. */
 unsigned smb_host_camera_pad(unsigned physical) {
+    if(!(physical&(1u<<SDL_CONTROLLER_BUTTON_START)))castle_start_consumed=0;
     if(character_menu_open==3)return 0;
     unsigned buttons=0;
-    if(physical&(1u<<SDL_CONTROLLER_BUTTON_START))buttons|=START_BUTTON;
+    if(!castle_start_consumed&&(physical&(1u<<SDL_CONTROLLER_BUTTON_START)))buttons|=START_BUTTON;
     if(physical&((1u<<SDL_CONTROLLER_BUTTON_A)|(1u<<SDL_CONTROLLER_BUTTON_X)|(1u<<SDL_CONTROLLER_BUTTON_Y)))buttons|=A_BUTTON; /* SM64 dialogs/star menus. */
     if(physical&(1u<<SDL_CONTROLLER_BUTTON_B))buttons|=B_BUTTON;
     if(physical&(1u<<SDL_CONTROLLER_BUTTON_DPAD_LEFT))buttons|=L_CBUTTONS;

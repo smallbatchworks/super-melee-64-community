@@ -192,6 +192,21 @@ static void smb_select_backdrop(float ex,float ey) {
     glEnd();
 }
 
+static void smb_select_roster(GLuint bg,GLuint atlas,const SmbSelectCell* tile,int sheik) {
+    if(!sheik){
+        smb_select_sprite(bg,0,0,960,720,0,0,960,720,960,720);
+        return;
+    }
+    /* Zelda is baked into the roster. Leave her cell out so the transparent
+     * parts of Sheik's frame reveal the same backdrop as the other fighters. */
+    float x=tile->x,y=tile->y,w=tile->w,h=tile->h,right=x+w,bottom=y+h;
+    smb_select_sprite(bg,0,0,960,y,0,0,960,y,960,720);
+    smb_select_sprite(bg,0,y,x,h,0,y,x,h,960,720);
+    smb_select_sprite(bg,right,y,960-right,h,right,y,960-right,h,960,720);
+    smb_select_sprite(bg,0,bottom,960,720-bottom,0,bottom,960,720-bottom,960,720);
+    smb_select_sprite(atlas,x,y,w,h,0,3900,80,70,512,4096);
+}
+
 static int smb_select_boot_cell(void) {
     /* Mix the platform clock without reseeding the simulation's random stream. */
     Uint64 seed=SDL_GetPerformanceCounter();
@@ -652,7 +667,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         glViewport(0,0,w,h);glClearColor(.025f,.035f,.055f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(-ex,960+ex,720+ey,-ey,-1,1);glMatrixMode(GL_MODELVIEW);glLoadIdentity();
         smb_select_backdrop(ex,ey);
-        smb_select_sprite(bg,0,0,960,720,0,0,960,720,960,720);
+        smb_select_roster(bg,atlas,&cells[SMB_ZELDA_CELL],sheik[slot]);
         int keys=!pad;
         int form=cells[pick[0]].character==18;
         SmbSelectHit hot=smb_select_control(cursor_x,cursor_y,runtime,course,cells[pick[0]].costumes,form);
@@ -672,11 +687,10 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         }
         SmbSelectCell* c=&cells[pick[slot]];
         if(puck->placed||(!puck->recalling&&token_hover>=0))smb_select_rect(c->x-3,c->y-3,c->w+6,c->h+6,1,.75f,.2f,puck->placed?.95f:.50f);
-        smb_select_sprite(bg,c->x,c->y,c->w,c->h,c->x,c->y,c->w,c->h,960,720);
-        if(sheik[slot]){
-            SmbSelectCell* tile=&cells[SMB_ZELDA_CELL];
-            smb_select_sprite(atlas,tile->x,tile->y,tile->w,tile->h,0,3900,80,70,512,4096);
-        }
+        if(sheik[slot]&&pick[slot]==SMB_ZELDA_CELL)
+            smb_select_sprite(atlas,c->x,c->y,c->w,c->h,0,3900,80,70,512,4096);
+        else
+            smb_select_sprite(bg,c->x,c->y,c->w,c->h,c->x,c->y,c->w,c->h,960,720);
         for(int i=0;i<(course?1:4);i++) {
             int x=40+i*226;
             smb_select_ui(ui,x-2,372,216,268,0,128);

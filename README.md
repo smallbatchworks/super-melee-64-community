@@ -18,7 +18,7 @@ Both downloads build locally from your own **US Super Mario 64 ROM** and **USA R
 
 - **Character Select** opens on a random fighter. Light trigger presses change modes, holding the D-pad scrolls through stages and the mouse wheel adjusts settings.
 - **Zelda and Sheik** share one slot in Character Select and the Castle Fighter Room. Click the right stick or press Z to switch forms. Both menus show all five Sheik portraits and remember your form and color as you browse.
-- **Castle Fighter Room** puts fighters and costumes beside CPU controls and the Sunlight Tower portal. Find it on the sun tile in Peach’s Castle.
+- **Castle Fighter Room** puts fighters and costumes beside CPU controls and the Sunlight Tower portal. Find it on the sun tile in Peach’s Castle. Press Start to confirm your fighter and costume from anywhere in the room menu.
 - **Bowser battles** give the three bosses 110, 180 and 285 HP. Mine hits count and the original throws still work.
 - **Pause camera** lets you inspect the action from any angle. Press Z to switch pause screens or Start to resume.
 - **Adventure fixes** cover mountain winds, climbing, floating platforms, lava damage, castle stairs and star celebrations. [Read the full update](docs/COMMUNITY-RELEASE-NOTES.md).

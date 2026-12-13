@@ -587,7 +587,17 @@ def sheik_art(files,portraits):
         raise ValueError('Duplicate Sheik costume previews')
     # Keep the native silver frame and use the matching roster glyphs.
     tile=portraits[19].copy()
-    tile.paste((10,14,25,255),(2,2,62,41))
+    # Match the other roster tiles: the menu backdrop shows through the frame.
+    tile.paste((0,0,0,0),(2,2,62,41))
+    # Give the small headshot a soft shadow and deepen the lower folds.
+    # Keep the highlights on the hair and the full costume renders intact.
+    alpha=head.getchannel('A')
+    shadow=alpha.filter(ImageFilter.GaussianBlur(.85)).point(lambda a:round(a*.46))
+    tile.paste((0,0,0,255),(2,3,62,41),shadow.crop((0,0,60,38)))
+    shade=Image.new('L',head.size)
+    shade.putdata([round(34*(y/39)**1.6) for y in range(40) for x in range(60)])
+    head.paste((4,7,18,255),(0,0,60,40),shade)
+    head.putalpha(alpha)
     tile.alpha_composite(head,(2,2))
     tile.paste((27,3,4,255),(3,42,61,52))
     for src,left,width,x in [(8,5,9,7),(4,48,10,17),(4,16,10,28),(5,52,6,39),(16,7,10,47)]:

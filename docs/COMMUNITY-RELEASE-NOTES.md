@@ -8,6 +8,7 @@ This unofficial community fork builds on [Memelees’ Super Melee 64 Beta 9](htt
 - A random fighter greets you at startup. Continue stays selected when an adventure save is available.
 - Both menus put shortcuts beside their settings. Hold D-pad left or right on Character Select to scroll through starting locations, or use the mouse wheel over a setting.
 - Light LT and RT presses cycle modes once per squeeze. In the Castle Fighter Room they change CPU level.
+- In the Castle Fighter Room, press Start to switch to the previewed fighter and costume, even when the cursor is over another control.
 - Portraits no longer pick up the edges of neighboring fighters. Quitting from Character Select returns the Windows pointer to the glove’s position.
 - In Peach’s Castle, preview fighters and colors on the left. Apply CPU changes or enter the unlocked Sunlight Tower portal on the right.
 

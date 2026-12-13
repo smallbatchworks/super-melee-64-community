@@ -1652,7 +1652,7 @@ index 1b1fa66f462bba68f936487d010409ace0864432..53897bfd159d90a539859295bcfafa88
 -    support=Path.home()/'Library/Application Support/Super Melee 64'
 +    support=Path.home()/'Library/Application Support'/APP_NAME
 diff --git a/outputs/sm64-melee-lab/native/build_selection_art.py b/outputs/sm64-melee-lab/native/build_selection_art.py
-index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102e228b3cb 100644
+index a62db7cbd39c448fd6beb90e569fd83d07c996cc..14c3c917cb5444b6ee34b7b51dca37395e3b2110 100644
 --- a/outputs/sm64-melee-lab/native/build_selection_art.py
 +++ b/outputs/sm64-melee-lab/native/build_selection_art.py
 @@ -9,2 +9,3 @@ from build_paths import project_root
@@ -1734,7 +1734,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 +                                value=d[at];at+=1;alpha=(value>>4)*17;intensity=(value&15)*17
 +                            if bx+x<w and by+y<h:pixels[(by+y)*w+bx+x]=(intensity,intensity,intensity,alpha)
 +            result=Image.new('RGBA',(w,h));result.putdata(pixels);return result
-@@ -42,0 +115,483 @@ class Archive:
+@@ -42,0 +115,493 @@ class Archive:
 +def native_cursor_images(archive):
 +    """Melee's actual three CSS hand states and original player label."""
 +    root=archive.public['MnSelectChrDataTable']
@@ -2210,7 +2210,17 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 +        raise ValueError('Duplicate Sheik costume previews')
 +    # Keep the native silver frame and use the matching roster glyphs.
 +    tile=portraits[19].copy()
-+    tile.paste((10,14,25,255),(2,2,62,41))
++    # Match the other roster tiles: the menu backdrop shows through the frame.
++    tile.paste((0,0,0,0),(2,2,62,41))
++    # Give the small headshot a soft shadow and deepen the lower folds.
++    # Keep the highlights on the hair and the full costume renders intact.
++    alpha=head.getchannel('A')
++    shadow=alpha.filter(ImageFilter.GaussianBlur(.85)).point(lambda a:round(a*.46))
++    tile.paste((0,0,0,255),(2,3,62,41),shadow.crop((0,0,60,38)))
++    shade=Image.new('L',head.size)
++    shade.putdata([round(34*(y/39)**1.6) for y in range(40) for x in range(60)])
++    head.paste((4,7,18,255),(0,0,60,40),shade)
++    head.putalpha(alpha)
 +    tile.alpha_composite(head,(2,2))
 +    tile.paste((27,3,4,255),(3,42,61,52))
 +    for src,left,width,x in [(8,5,9,7),(4,48,10,17),(4,16,10,28),(5,52,6,39),(16,7,10,47)]:
@@ -2218,17 +2228,17 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 +    return looks,tile
 +
 +
-@@ -54 +609,3 @@ def build(course_enemies=False):
+@@ -54 +619,3 @@ def build(course_enemies=False):
 -    sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png']
 +    sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png',assets/'MnSlChr.dat',assets/'audio/menu02.hps',assets/'audio/main.ssm',assets/'audio/smash2.sem']
 +    sheik_files=[assets/'TySeakR.dat']+[assets/('PlSk'+code+'.dat') for code in ('Nr','Re','Bu','Gr','Wh')]
 +    sources.extend(sheik_files)
-@@ -57 +614,3 @@ def build(course_enemies=False):
+@@ -57 +624,3 @@ def build(course_enemies=False):
 -    if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:return output
 +    if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:
 +        from build_castle_menu_art import build as build_castle
 +        build_castle(ROOT,cache,json.loads(manifest.read_text())['characters']);return output
-@@ -72,6 +631 @@ def build(course_enemies=False):
+@@ -72,6 +641 @@ def build(course_enemies=False):
 -        if row[0]=='gamewatch':
 -            # Native black silhouette has a transparent backdrop. Give it a
 -            # light inset in both the roster and selected-fighter card.
@@ -2236,20 +2246,20 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 -            ImageDraw.Draw(matte).rounded_rectangle((2,2,portrait.width-3,portrait.height-3),radius=3,fill=(203,219,232,255))
 -            matte.alpha_composite(portrait);portrait=matte
 +        portrait=readable_portrait(portrait,row[0])
-@@ -98,0 +653,3 @@ def build(course_enemies=False):
+@@ -98,0 +663,3 @@ def build(course_enemies=False):
 +    if characters[19][0]!='zelda' or counts[19]!=counts[7] or counts[7]!=len(sheik_files)-1:
 +        raise ValueError('Unexpected Zelda / Sheik roster or costume order')
 +    sheik_looks,sheik_tile=sheik_art(sheik_files,portraits)
-@@ -103,0 +661,4 @@ def build(course_enemies=False):
+@@ -103,0 +671,4 @@ def build(course_enemies=False):
 +            if name=='sheik':
 +                large.paste(sheik_looks[costume],(costume*136,row*188))
 +                preview_ids.append((name,costume,sheik_files[1+costume].stem))
 +                continue
-@@ -107,2 +668 @@ def build(course_enemies=False):
+@@ -107,2 +678 @@ def build(course_enemies=False):
 -            if name=='gamewatch':
 -                matte=Image.new('RGBA',portrait.size,(175,187,201,255));matte.alpha_composite(portrait);portrait=matte
 +            portrait=readable_portrait(portrait,name,boxed=True)
-@@ -117,6 +677 @@ def build(course_enemies=False):
+@@ -117,6 +687 @@ def build(course_enemies=False):
 -    for y in range(H):d.line((0,y,W,y),fill=(10+y//70,14+y//55,26+y//35,255))
 -    for x in range(-720,1500,90):d.line((x,0,x+720,720),fill=(29,36,52),width=2)
 -    d.ellipse((590,-260,1140,290),outline=(55,65,84),width=28);d.line((865,0,865,286),fill=(55,65,84),width=20);d.line((610,108,1100,108),fill=(55,65,84),width=20)
@@ -2257,7 +2267,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 -    d.rectangle((18,8,680,100),fill=(4,5,10));bg.alpha_composite(ImageOps.contain(Image.open(sources[5]),(275,95),Image.Resampling.LANCZOS),(28,4));d=ImageDraw.Draw(bg)
 -    d.text((40,105),'SAVE',font=font(12),fill=(201,207,219))
 +    bg.alpha_composite(ImageOps.contain(Image.open(sources[5]),(275,95),Image.Resampling.LANCZOS),(28,4));d=ImageDraw.Draw(bg)
-@@ -127,29 +681,0 @@ def build(course_enemies=False):
+@@ -127,29 +691,0 @@ def build(course_enemies=False):
 -    d=ImageDraw.Draw(bg);d.line((35,367,925,367),fill=(156,163,181),width=2)
 -    d.text((40,382),'CHOOSE YOUR FIGHTERS',font=font(23),fill='white')
 -    d.text((40,415),'Tab / L / R: edit slot    Arrows / stick / portraits: choose    Z / Y: Zelda / Sheik',font=font(14),fill=(183,191,211))
@@ -2287,17 +2297,17 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 -        d.rectangle((32,609,935,639),fill=(16,20,30))
 -        d.text((310,614),'L/R or [ ]: stage    M/X: mode    R: record',font=font(14),fill=(187,198,220))
 -        
-@@ -161 +687,2 @@ def build(course_enemies=False):
+@@ -161 +697,2 @@ def build(course_enemies=False):
 -    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(portraits[19].resize((46,40)),(0,32*48))
 +    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(sheik_tile.resize((46,40)),(0,32*48))
 +    atlas.paste(sheik_tile.resize((80,70),Image.Resampling.LANCZOS),(0,3900))
-@@ -174 +701 @@ def build(course_enemies=False):
+@@ -174 +711 @@ def build(course_enemies=False):
 -        'Enter / A: confirm   Esc / B: back','',
 +        'START: confirm   A: place / pick up   B: recall   VIEW: back','',
-@@ -176 +703 @@ def build(course_enemies=False):
+@@ -176 +713 @@ def build(course_enemies=False):
 -        ad.text((0,2160+i*40),label,font=font(19 if i else 28),fill=(255,236,184))
 +        ad.text((0,2160+i*40),label,font=font(13 if i==2 else 19 if i else 28),fill=(255,236,184))
-@@ -185,4 +712,4 @@ def build(course_enemies=False):
+@@ -185,4 +722,4 @@ def build(course_enemies=False):
 -    # Both startup and in-game selectors expose costumes using the same control.
 -    d=ImageDraw.Draw(bg)
 -    d.rectangle((34,436,925,447),fill=(16,20,30))
@@ -2306,7 +2316,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102
 +    for i,hand in enumerate(hands):atlas.paste(hand,(i*80,3760))
 +    atlas.paste(label,(240,3760))
 +    atlas.paste(native_token_image(Archive(sources[6])),(300,3760))
-@@ -193,2 +720,8 @@ def build(course_enemies=False):
+@@ -193,2 +730,8 @@ def build(course_enemies=False):
 -    manifest.write_text(json.dumps(dict(sha256=digest,portraits=32,forms=33,source='Locally installed native Akaneia CSS CI8 art',characters=characters,costume_counts=counts,native_costume_portraits=preview_ids),indent=2)+'\n')
 -    bg.save(cache/'preview.png');large.save(cache/'costume-portraits.png');return output
 +        ui=original_menu_ui([names.get(row[0],row[0].upper()) for row in characters]+['SHEIK'],labels)
@@ -8586,15 +8596,16 @@ index 0000000000000000000000000000000000000000..0cde3734424889776f86700d9bcca405
 +}
 diff --git a/outputs/sm64-melee-lab/native/sm64_castle_menu.inc b/outputs/sm64-melee-lab/native/sm64_castle_menu.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a92fc81ae
+index 0000000000000000000000000000000000000000..2687fb203ea28793e8f2b012a50f03e7035ece6a
 --- /dev/null
 +++ b/outputs/sm64-melee-lab/native/sm64_castle_menu.inc
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,460 @@
 +/* Castle-floor fighter room, composited over the normally running world. */
 +int smb_host_castle_available(void);
 +int smb_host_castle_requirement(void);
 +int smb_host_castle_enter(void);
 +int smb_host_castle_can_enter(void);
++void smb_host_castle_consume_start(void);
 +void produce_one_frame(void);
 +unsigned smb_host_castle_ticks(void);
 +int smb_host_cpu_settings(int,int);
@@ -8812,7 +8823,7 @@ index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a
 +        if(!selected)smb_select_hover(menu->mx,menu->my,x,332,35,48.4f,3,.2f);
 +    }
 +    smb_castle_plate(50,395,378,34,action==0||hover==40,1);
-+    smb_castle_key(font,pad?"A":"ENTER",65,404,44);
++    smb_castle_key(font,pad?"A / START":"ENTER",65,404,pad?66:44);
 +    smb_castle_title(font,"CONFIRM FIGHTER",239,402,20);
 +    for(int i=0;i<3;i++)smb_castle_arrow(382+i*10,412,1,7);
 +
@@ -8901,11 +8912,18 @@ index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a
 +        if(pad&&!SDL_GameControllerGetAttached(pad)){SDL_GameControllerClose(pad);pad=NULL;session.pad=NULL;}
 +        if(!pad){int index=smb_controller_choose(0);if(index>=0){pad=SDL_GameControllerOpen(index);blocked=0;for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(pad,b))blocked|=1u<<b;session.pad=pad;session.pointer=1;}}
 +        mx=session.mx;my=session.my;
-+        int move=0,color=0,choose=0,cancel=0,transform=0;
++        int move=0,color=0,choose=0,cancel=0,transform=0,confirm_fighter=0;
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_FORM_TEST")&&select_tested<3&&session.draws>=60u+25u*select_tested){
 +            const Uint8 buttons[]={SDL_CONTROLLER_BUTTON_RIGHTSTICK,SDL_CONTROLLER_BUTTON_DPAD_RIGHT,SDL_CONTROLLER_BUTTON_DPAD_LEFT};
 +            SDL_Event press={0};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.which=-98;
 +            press.cbutton.button=buttons[select_tested++];SDL_PushEvent(&press);
++        }
++        if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_START_TEST")&&!automated&&session.draws>=150){
++            /* Confirm the fighter even with the portal focused. */
++            action=1;session.mx=535;session.my=380;
++            SDL_Event start={0};start.type=SDL_CONTROLLERBUTTONDOWN;
++            start.cbutton.which=-97;start.cbutton.button=SDL_CONTROLLER_BUTTON_START;
++            SDL_PushEvent(&start);automated=1;
 +        }
 +
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_CPU_TEST")&&!select_tested&&session.draws>=90){
@@ -8931,11 +8949,12 @@ index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a
 +            if(e.type==SDL_MOUSEMOTION){smb_host_castle_event(&e);mx=session.mx;my=session.my;}
 +            int click=e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT;
 +            int physical=pad&&e.cbutton.which==SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
-+            int synthetic=getenv("SMB_SMOKE")&&((getenv("SMB_CASTLE_SELECT_TEST")&&e.cbutton.which==-99)||(getenv("SMB_CASTLE_FORM_TEST")&&e.cbutton.which==-98));
++            int synthetic=getenv("SMB_SMOKE")&&((getenv("SMB_CASTLE_SELECT_TEST")&&e.cbutton.which==-99)||(getenv("SMB_CASTLE_FORM_TEST")&&e.cbutton.which==-98)||(getenv("SMB_CASTLE_START_TEST")&&e.cbutton.which==-97));
 +            if(e.type==SDL_CONTROLLERBUTTONUP&&physical)blocked&=~(1u<<e.cbutton.button);
 +            if(e.type==SDL_CONTROLLERBUTTONDOWN&&(synthetic||(physical&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)))&&!(blocked&(1u<<e.cbutton.button))){
 +                switch(e.cbutton.button){
 +                    case SDL_CONTROLLER_BUTTON_A:click=1;break;
++                    case SDL_CONTROLLER_BUTTON_START:smb_host_castle_consume_start();confirm_fighter=1;break;
 +                    case SDL_CONTROLLER_BUTTON_B:cancel=1;break;
 +                    case SDL_CONTROLLER_BUTTON_X:color=1;break;
 +                    case SDL_CONTROLLER_BUTTON_Y:color=-1;break;
@@ -9016,6 +9035,7 @@ index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a
 +            action=atoi(getenv("SMB_CASTLE_AUTOMATE"));choose=1;automated=1;
 +            if(costume<0||costume>=(int)cells[selected].costumes)costume=0;
 +        }
++        if(confirm_fighter){action=0;choose=1;}
 +        if(action==1&&!smb_host_castle_can_enter()){
 +            if(choose)fprintf(stderr,"SMB CASTLE PORTAL DISABLED required=%d\n",smb_host_castle_requirement());
 +            action=2;if(automated)choose=1;else choose=0;
@@ -9041,7 +9061,7 @@ index 0000000000000000000000000000000000000000..23df6d9e195d799a9c7e56aa1f07e64a
 +    smb_gl_menu_begin();glDeleteTextures(1,&font);glDeleteTextures(1,&portraits);glDeleteTextures(1,&hand);smb_gl_menu_end();
 +}
 diff --git a/outputs/sm64-melee-lab/native/sm64_character_select.inc b/outputs/sm64-melee-lab/native/sm64_character_select.inc
-index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72ad0f56e05 100644
+index d699f320846984ae4f54d1ad86cbef7cb02ebd67..39fac9d7b08102e48b70b651b45db75b2d0ca616 100644
 --- a/outputs/sm64-melee-lab/native/sm64_character_select.inc
 +++ b/outputs/sm64-melee-lab/native/sm64_character_select.inc
 @@ -22,2 +22 @@ void smb_record_menu_update(void);
@@ -9111,7 +9131,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 @@ -74 +130 @@ static void smb_select_named(SmbSelectCell* cells,const char* name,int* pick,int
 -    if(!strcmp(name,"sheik")){*pick=19;*sheik=1;return;}
 +    if(!strcmp(name,"sheik")){*pick=SMB_ZELDA_CELL;*sheik=1;return;}
-@@ -84,0 +141,275 @@ static void smb_select_costume(int* costume,unsigned count,int direction) {
+@@ -84,0 +141,290 @@ static void smb_select_costume(int* costume,unsigned count,int direction) {
 +
 +/* The artwork keeps one uniform scale. The surrounding canvas expands to
 + * every display ratio, rather than leaving cleared black letterbox regions. */
@@ -9164,6 +9184,21 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        glColor4f(.87f,.06f,.2f,.22f);glVertex2f(x-340-ey,720+ey);glVertex2f(x-360-ey,720+ey);
 +    }
 +    glEnd();
++}
++
++static void smb_select_roster(GLuint bg,GLuint atlas,const SmbSelectCell* tile,int sheik) {
++    if(!sheik){
++        smb_select_sprite(bg,0,0,960,720,0,0,960,720,960,720);
++        return;
++    }
++    /* Zelda is baked into the roster. Leave her cell out so the transparent
++     * parts of Sheik's frame reveal the same backdrop as the other fighters. */
++    float x=tile->x,y=tile->y,w=tile->w,h=tile->h,right=x+w,bottom=y+h;
++    smb_select_sprite(bg,0,0,960,y,0,0,960,y,960,720);
++    smb_select_sprite(bg,0,y,x,h,0,y,x,h,960,720);
++    smb_select_sprite(bg,right,y,960-right,h,right,y,960-right,h,960,720);
++    smb_select_sprite(bg,0,bottom,960,720-bottom,0,bottom,960,720-bottom,960,720);
++    smb_select_sprite(atlas,x,y,w,h,0,3900,80,70,512,4096);
 +}
 +
 +static int smb_select_boot_cell(void) {
@@ -9387,13 +9422,13 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +/* P1's shared slot follows the player into the castle for this game session. */
 +static int smb_player_sheik, smb_player_form_costume;
 +#include "sm64_castle_menu.inc"
-@@ -85,0 +417 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -85,0 +432 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +    if(runtime==3){smb_host_castle_menu(window);return;}
-@@ -93,0 +426,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -93,0 +441,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +    int route=getenv("SMB_START_STAGE")?atoi(getenv("SMB_START_STAGE")):-1;
 +    if(route< -1||route>=27)route=-1;
 +    if(!runtime&&!save_mode&&route<0&&smb_select_can_continue())save_mode=1;
-@@ -95,3 +430,13 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -95,3 +445,13 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    FILE* f=fopen(getenv("SMB_SELECTION_ART"),"rb");unsigned header[6];SmbSelectCell cells[32];
 -    if(!f||fread(header,4,6,f)!=6||memcmp(header,"SSC5",4)||header[1]!=960||header[2]!=720||header[5]!=32||fread(cells,sizeof cells,1,f)!=1){fprintf(stderr,"SMB SELECT FAIL artwork\n");exit(2);}
 -    GLuint bg=smb_select_texture(960,720,f),atlas=smb_select_texture(512,4096,f),portraits=smb_select_texture(952,6204,f);fclose(f);
@@ -9410,13 +9445,13 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +    ui=smb_select_texture(style[1],style[2],f);
 +    SmbSelectAudio menu_audio;smb_select_audio_load(f,&menu_audio);fclose(f);
 +    if(runtime){smb_host_world_audio_pause(1);smb_host_menu_native_audio(1);}smb_select_audio_start(&menu_audio);
-@@ -101,0 +447 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -101,0 +462 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +    int cpu_limit,cpu_level;smb_cpu_settings_load(&cpu_limit,&cpu_level);
-@@ -107,2 +453 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -107,2 +468 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    int route=getenv("SMB_START_STAGE")?atoi(getenv("SMB_START_STAGE")):-1;
 -    if(route< -1||route>=27)route=-1;
 +    int form_costume=0;
-@@ -116,2 +461,16 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -116,2 +476,16 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);SDL_GameController* pad=NULL;
 -    for(int i=0;i<SDL_NumJoysticks();i++)if(SDL_IsGameController(i)){pad=SDL_GameControllerOpen(i);break;}
 +    if(!runtime&&!automated){
@@ -9435,14 +9470,14 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +    SmbSelectToken* puck=&pucks[slot];
 +    if(pad)for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(pad,b))pad_blocked|=1u<<b;
 +    Uint64 cursor_clock=SDL_GetPerformanceCounter();
-@@ -119 +478,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -119 +493,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    int trigger_latch[2]={0};unsigned ticks=0,last_stick=0;int done=0,cancel=0;fprintf(stderr,"SMB SELECT OPEN native_portraits=32 forms=33 window=sm64 editable_slots=4\n");
 +    int menu_quit=!getenv("SMB_MENU_QUIT")||atoi(getenv("SMB_MENU_QUIT"));Uint64 quit_hold=0;int b_cancel_on_release=0;
 +    float stage_hold=0,stage_repeat=.38f;int held_dir=0;
 +    int trigger_latch[2]={0};unsigned ticks=0;int done=0,cancel=0,quit=0,last_token_hover=-1;fprintf(stderr,"SMB SELECT OPEN native_portraits=32 forms=33 window=sm64 editable_slots=4\n");
-@@ -127,0 +489 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -127,0 +504 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +        if(ww<=0||wh<=0||w<=0||h<=0){SDL_Delay(16);continue;}
-@@ -129,2 +491,11 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -129,2 +506,11 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        SDL_Event e;while(SDL_PollEvent(&e)) {
 -            if(e.type==SDL_QUIT)exit(0);
 +        float ex=ox/scale,ey=oy/scale;
@@ -9456,7 +9491,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        if(!pad||!(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)){quit_hold=0;b_cancel_on_release=0;}
 +        SDL_Event e;while(!done&&SDL_PollEvent(&e)) {
 +            if(e.type==SDL_QUIT){quit=1;done=1;break;}
-@@ -133 +504,10 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -133 +519,10 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(e.type==SDL_KEYDOWN&&!e.key.repeat) {
 +            if(e.type==SDL_MOUSEMOTION&&e.motion.which!=SDL_TOUCH_MOUSEID){
 +                float mouse_scale=1.2f/scale;
@@ -9468,15 +9503,15 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                quit_hold=0;if(b_cancel_on_release){cancel=1;done=1;}b_cancel_on_release=0;
 +            }
 +            if(e.type==SDL_KEYDOWN&&(!e.key.repeat||e.key.keysym.scancode==SDL_SCANCODE_LEFTBRACKET||e.key.keysym.scancode==SDL_SCANCODE_RIGHTBRACKET)) {
-@@ -143,0 +524,2 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -143,0 +539,2 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +                    case SDL_SCANCODE_N:if(!runtime){cpu_limit=(cpu_limit+((e.key.keysym.mod&KMOD_SHIFT)?3:1))%4;if(cpu_limit&&encounter_mode==2)encounter_mode=0;}break;
 +                    case SDL_SCANCODE_L:if(!runtime)cpu_level=(cpu_level-1+((e.key.keysym.mod&KMOD_SHIFT)?8:1))%9+1;break;
-@@ -148,2 +530,2 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -148,2 +545,2 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -                    case SDL_SCANCODE_RETURN:case SDL_SCANCODE_SPACE:done=1;break;
 -                    case SDL_SCANCODE_ESCAPE:if(runtime){cancel=1;done=1;break;}exit(0);
 +                    case SDL_SCANCODE_RETURN:case SDL_SCANCODE_SPACE:if(puck->placed)done=1;break;
 +                    case SDL_SCANCODE_ESCAPE:if(runtime){cancel=1;done=1;break;}quit=1;done=1;break;
-@@ -153,9 +535,10 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -153,9 +550,10 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
 -                float x=(e.button.x-ox)/scale,y=(e.button.y-oy)/scale;
 -                for(int i=0;i<32;i++)if(x>=cells[i].x&&x<cells[i].x+cells[i].w&&y>=cells[i].y&&y<cells[i].y+cells[i].h){if(slot==0&&pick[slot]!=i)costume=0;pick[slot]=i;sheik[slot]=0;}
@@ -9496,7 +9531,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                if(activate&&menu_quit&&smb_select_quit_hit(x,y,ex)){
 +                    fprintf(stderr,"SMB SELECT QUIT reason=%s\n",click?"mouse":"A");
 +                    quit=1;done=1;break;
-@@ -163,3 +546,32 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -163,3 +561,32 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -                if(course&&y>=(runtime?420:380)&&y<(runtime?536:444)) {
 -                    float step=runtime?84:62;int k=(int)((x-310)/step);
 -                    if(x>=310&&k>=0&&k<(int)cells[pick[0]].costumes)costume=k;
@@ -9532,10 +9567,10 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                            slot=i;if(i>cpus)cpus=i;
 +                        }
 +                        break;
-@@ -167,2 +578,0 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -167,2 +593,0 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -                if(!runtime&&course&&x>=290&&x<900&&y>=546&&y<590)route_move=x<600?-1:1;
 -                if(x>=28&&x<931&&y>=646&&y<690)done=1;
-@@ -170,16 +580,16 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -170,16 +595,16 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(e.type==SDL_CONTROLLERBUTTONDOWN) {
 -                if(e.cbutton.button==SDL_CONTROLLER_BUTTON_BACK){if(runtime){cancel=1;done=1;}else {save_mode=(save_mode+1)%3;route=-1;}}
 -                if(runtime&&e.cbutton.button==SDL_CONTROLLER_BUTTON_B){cancel=1;done=1;}
@@ -9568,10 +9603,10 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                if(!runtime&&course&&e.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)route_move=1;
 +                if(e.cbutton.button==SDL_CONTROLLER_BUTTON_X&&slot==0)smb_select_costume(&costume,cells[pick[0]].costumes,1);
 +                if(e.cbutton.button==SDL_CONTROLLER_BUTTON_Y&&slot==0)smb_select_costume(&costume,cells[pick[0]].costumes,-1);
-@@ -187 +597 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -187 +612 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(e.type==SDL_CONTROLLERAXISMOTION&&slot==0) {
 +            if(e.type==SDL_CONTROLLERAXISMOTION&&pad&&e.caxis.which==SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad))&&slot==0) {
-@@ -189 +599,9 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -189 +614,9 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -                if(side>=0){if(e.caxis.value>16000&&!trigger_latch[side])smb_select_costume(&costume,cells[pick[0]].costumes,side?1:-1);trigger_latch[side]=e.caxis.value>8000;}
 +                /* Only latch an actual press. A gradual squeeze crosses the release
 +                 * threshold first, and an analog trigger can jitter while held. */
@@ -9582,7 +9617,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                        encounter_mode=(encounter_mode+(side?1:2))%3;
 +                    }
 +                }
-@@ -191,3 +609,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -191,3 +624,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(route_move) {
 -                route=(route+1+route_move+28)%28-1;
 -                if(route>=0){smb_select_named(cells,stage_starts[route].player,&pick[0],&sheik[0]);costume=0;save_mode=0;}
@@ -9593,11 +9628,11 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                smb_select_pick(&pick[slot],(pick[slot]+move)%32,slot==0?&costume:NULL,&form_costume);
 +                SmbSelectCell* next=&cells[pick[slot]];puck->x=next->x+next->w*rx;puck->y=next->y+next->h*ry;smb_select_token_place(puck,cells);
 +                cursor_x=next->x+next->w*.5f;cursor_y=next->y+next->h*.5f;
-@@ -195 +616,0 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -195 +631,0 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            if(move){if(slot==0)costume=0;pick[slot]=(pick[slot]+move)%32;sheik[slot]=0;}
-@@ -196,0 +618 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -196,0 +633 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +        if(menu_quit&&pad&&SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_B)&&smb_select_quit_elapsed(quit_hold,SDL_GetPerformanceCounter(),SDL_GetPerformanceFrequency())){fprintf(stderr,"SMB SELECT QUIT reason=B-hold\n");quit=1;done=1;}
-@@ -198,3 +620,18 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -198,3 +635,52 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        if(!automated&&pad&&SDL_GetTicks()-last_stick>180) {
 -            int x=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTX),y=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTY);
 -            if(abs(x)>16000||abs(y)>16000){if(slot==0)costume=0;pick[slot]=(pick[slot]+(abs(x)>abs(y)?(x>0?1:31):(y>0?11:21)))%32;sheik[slot]=0;last_stick=SDL_GetTicks();}
@@ -9619,10 +9654,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        if(dir&&(stage_hold+=dt)>=stage_repeat){
 +            smb_select_stage_step(&route,&save_mode,dir);
 +            stage_repeat+=stage_hold<1.2f?.15f:.085f;
-@@ -202,3 +639,16 @@ static void smb_host_select(SDL_Window* window,int runtime) {
--        glViewport(0,0,w,h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
--        glViewport((int)(ox*w/ww),(int)(oy*h/wh),(int)(960*scale*w/ww),(int)(720*scale*h/wh));
--        glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(0,960,720,0,-1,1);glMatrixMode(GL_MODELVIEW);glLoadIdentity();
++        }
 +        /* The pinch is five sprite pixels left and seven below the hand hotspot. */
 +        smb_select_token_step(puck,cursor_x-5*SMB_SELECT_HAND_SCALE,
 +                              cursor_y+7*SMB_SELECT_HAND_SCALE,dt);
@@ -9639,7 +9671,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        glViewport(0,0,w,h);glClearColor(.025f,.035f,.055f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
 +        glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(-ex,960+ex,720+ey,-ey,-1,1);glMatrixMode(GL_MODELVIEW);glLoadIdentity();
 +        smb_select_backdrop(ex,ey);
-@@ -205,0 +656,17 @@ static void smb_host_select(SDL_Window* window,int runtime) {
++        smb_select_roster(bg,atlas,&cells[SMB_ZELDA_CELL],sheik[slot]);
 +        int keys=!pad;
 +        int form=cells[pick[0]].character==18;
 +        SmbSelectHit hot=smb_select_control(cursor_x,cursor_y,runtime,course,cells[pick[0]].costumes,form);
@@ -9656,17 +9688,21 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +            smb_select_ui(ui,752,83,168,30,848,38+32*!!record);
 +            smb_select_ui(ui,866,89,42,20,898,105+23*keys);
 +            if(hot.setting==CSS_RECORD)smb_select_rect(759,85,153,26,1,1,1,.12f);
-+        }
-@@ -207 +674 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -202,4 +687,0 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+-        glViewport(0,0,w,h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+-        glViewport((int)(ox*w/ww),(int)(oy*h/wh),(int)(960*scale*w/ww),(int)(720*scale*h/wh));
+-        glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(0,960,720,0,-1,1);glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+-        smb_select_sprite(bg,0,0,960,720,0,0,960,720,960,720);
+@@ -207,3 +689,5 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        smb_select_rect(c->x-3,c->y-3,c->w+6,c->h+6,1,.75f,.2f,.95f);
-+        if(puck->placed||(!puck->recalling&&token_hover>=0))smb_select_rect(c->x-3,c->y-3,c->w+6,c->h+6,1,.75f,.2f,puck->placed?.95f:.50f);
-@@ -209 +676,4 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+-        smb_select_sprite(bg,c->x,c->y,c->w,c->h,c->x,c->y,c->w,c->h,960,720);
 -        smb_select_rect(30,375,905,265,.06f,.08f,.12f,1);
-+        if(sheik[slot]){
-+            SmbSelectCell* tile=&cells[SMB_ZELDA_CELL];
-+            smb_select_sprite(atlas,tile->x,tile->y,tile->w,tile->h,0,3900,80,70,512,4096);
-+        }
-@@ -211,13 +681,33 @@ static void smb_host_select(SDL_Window* window,int runtime) {
++        if(puck->placed||(!puck->recalling&&token_hover>=0))smb_select_rect(c->x-3,c->y-3,c->w+6,c->h+6,1,.75f,.2f,puck->placed?.95f:.50f);
++        if(sheik[slot]&&pick[slot]==SMB_ZELDA_CELL)
++            smb_select_sprite(atlas,c->x,c->y,c->w,c->h,0,3900,80,70,512,4096);
++        else
++            smb_select_sprite(bg,c->x,c->y,c->w,c->h,c->x,c->y,c->w,c->h,960,720);
+@@ -211,13 +695,33 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            float x=40+i*226;
 -            smb_select_rect(x-2,378,216,264,i==slot?1:.2f,i==slot?.75f:.25f,i==slot?.2f:.34f,1);
 -            smb_select_rect(x,380,212,260,.11f,.035f,.05f,1);
@@ -9713,7 +9749,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                smb_select_rect(left,top,cw,ch,.12f,.16f,.25f,1);
 +                smb_select_portrait(portraits,left,top,cw,ch,k,smb_select_row(pick[0],sheik[0]));
 +                if(!chosen)smb_select_hover(cursor_x,cursor_y,left,top,cw,ch,3,.18f);
-@@ -226,6 +716,5 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -226,6 +730,5 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        /* Costume choices are Melee's own large portraits and palettes. */
 -        if(course)for(unsigned k=0;k<cells[pick[0]].costumes;k++) {
 -            float step=runtime?84:62,w=runtime?78:44,h=w*188/136,y=runtime?420:380,x=310+k*step;
@@ -9725,7 +9761,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        if(puck->placed){
 +            smb_select_ui(ui,68,659,62,20,540,1200+keys*26);
 +            smb_select_hover(cursor_x,cursor_y,39,648,880,41,5,.1f);
-@@ -233,9 +722,12 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -233,9 +736,12 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        glDisable(GL_TEXTURE_2D);glColor4f(1,.85f,.4f,1);glBegin(GL_TRIANGLES);
 -        glVertex2f(44,510);glVertex2f(61,498);glVertex2f(61,522);
 -        glVertex2f(248,510);glVertex2f(231,498);glVertex2f(231,522);glEnd();
@@ -9747,7 +9783,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        }else{
 +            smb_select_ui(ui,left+335,697,48,20,610,1200+26*(keys?4:1));
 +            smb_select_ui(ui,left+391,693,100,26,662,1196+26*(keys?3:2));
-@@ -243,6 +735,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -243,6 +749,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        if(course&&!runtime) {
 -            smb_select_rect(290,546,610,44,.15f,.18f,.25f,1);
 -            smb_select_sprite(atlas,327,555,536,28,0,2688+(route+1)*32,512,30,512,4096);
@@ -9757,7 +9793,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +        if(runtime&&!keys){
 +            smb_select_ui(ui,left+505,697,48,20,610,1278);
 +            smb_select_ui(ui,left+561,693,100,26,662,1274);
-@@ -250,4 +739,8 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -250,4 +753,8 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        for(int i=0;i<3;i++) {
 -            float x=100+i*180;smb_select_rect(x-1,102,162,21,i==save_mode?.85f:.18f,i==save_mode?.65f:.22f,.25f,1);
 -            smb_select_rect(x,103,160,19,.08f,.1f,.16f,1);
@@ -9770,7 +9806,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +                float progress=fminf(1,(SDL_GetPerformanceCounter()-quit_hold)/(3.f*SDL_GetPerformanceFrequency()));
 +                smb_select_rect(qx,62,100*progress,3,.85f,.17f,.28f,1);
 +            }
-@@ -255,7 +748,6 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -255,7 +762,6 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        smb_select_rect(699,102,222,21,record?.9f:.18f,record?.2f:.22f,.25f,1);smb_select_rect(700,103,220,19,.08f,.1f,.16f,1);
 -        smb_select_sprite(atlas,708,103,200,19,0,2096+record*32,300,30,512,4096);
 -        if(runtime) {
@@ -9784,30 +9820,30 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +            int hover=smb_select_hit(cells,cursor_x,cursor_y);
 +            smb_select_token_draw(atlas,puck);
 +            smb_select_hand(atlas,cursor_x,cursor_y,puck->placed,hover);
-@@ -262,0 +755 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -262,0 +769 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +        if(!pointer)smb_select_token_draw(atlas,puck);
-@@ -270,0 +764 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -270,0 +778 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 +    if(quit)goto cleanup;
-@@ -274,3 +768,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -274,3 +782,3 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -            SmbSelectCell* c=&cells[pick[0]];
 -            if(runtime==2){if(smb_host_spawn_enemy(sheik[0]?19:c->character,costume,9))fprintf(stderr,"SMB SPAWN FAILED\n");}
 -            else if(smb_host_change_character(sheik[0]?19:c->character,costume,sheik[0]?"sheik":c->name))fprintf(stderr,"SMB SWITCH FAILED\n");
 +            SmbSelectCell* c=&cells[smb_select_row(pick[0],sheik[0])];
 +            if(runtime==2){if(smb_host_spawn_enemy(c->character,costume,(unsigned)cpu_level))fprintf(stderr,"SMB SPAWN FAILED\n");}
 +            else if(smb_host_change_character(c->character,costume,c->name))fprintf(stderr,"SMB SWITCH FAILED\n");
-@@ -285 +779,4 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -285 +793,4 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    if(course){setenv("SMB_DIFFICULTY",encounter_modes[encounter_mode],1);cpus=encounter_mode==2?0:3;fprintf(stderr,"SMB SELECT MODE name=%s\n",encounter_modes[encounter_mode]);}
 +    smb_cpu_settings_apply(cpu_limit,cpu_level,1);
 +    if(course){setenv("SMB_DIFFICULTY",encounter_modes[encounter_mode],1);cpus=encounter_mode==2?0:cpu_limit;fprintf(stderr,"SMB SELECT MODE name=%s\n",encounter_modes[encounter_mode]);}
 +    smb_player_sheik=sheik[0];
 +    smb_player_form_costume=pick[0]==SMB_ZELDA_CELL?costume:form_costume;
-@@ -288 +785 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -288 +799 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -        SmbSelectCell* c=&cells[pick[i]];const char* name=sheik[i]?"sheik":c->name;unsigned character=sheik[i]?19:c->character;
 +        SmbSelectCell* c=&cells[smb_select_row(pick[i],sheik[i])];const char* name=c->name;unsigned character=c->character;
-@@ -295 +792 @@ static void smb_host_select(SDL_Window* window,int runtime) {
+@@ -295 +806 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 -    fprintf(stderr,"SMB SELECT CONFIRM character=%s external=%u cpus=%d difficulty=9 enemies=%s\n",getenv("MELEE3D_NATIVE_CHARACTER"),sheik[0]?19:cells[pick[0]].character,cpus,enemies);
 +    fprintf(stderr,"SMB SELECT CONFIRM character=%s external=%u cpus=%d limit=%d difficulty=%d enemies=%s\n",getenv("MELEE3D_NATIVE_CHARACTER"),cells[smb_select_row(pick[0],sheik[0])].character,cpus,cpu_limit,cpu_level,enemies);
-@@ -297 +794,7 @@ cleanup:
+@@ -297 +808,7 @@ cleanup:
 -    if(pad)SDL_GameControllerClose(pad);glDeleteTextures(1,&bg);glDeleteTextures(1,&atlas);glDeleteTextures(1,&portraits);
 +    if(!quit&&!cancel)smb_select_audio_finish_confirm(&menu_audio);
 +    smb_select_audio_stop(&menu_audio);if(runtime){smb_host_menu_native_audio(0);smb_host_world_audio_pause(0);}
@@ -9816,7 +9852,7 @@ index d699f320846984ae4f54d1ad86cbef7cb02ebd67..6f395c5feef62840607e8b400918a72a
 +    if(!quit){SDL_SetWindowGrab(window,saved_grab);SDL_SetRelativeMouseMode(saved_relative);}
 +    SDL_ShowCursor(saved_cursor);
 +    glDeleteTextures(1,&bg);glDeleteTextures(1,&atlas);glDeleteTextures(1,&portraits);if(ui)glDeleteTextures(1,&ui);
-@@ -299,0 +803 @@ cleanup:
+@@ -299,0 +817 @@ cleanup:
 +    if(quit)exit(0);
 diff --git a/outputs/sm64-melee-lab/native/sm64_combat.inc b/outputs/sm64-melee-lab/native/sm64_combat.inc
 index ae4e1a7de85507a9fc5e6116a04be2eaf0d6dd84..21784d8ca9ca21feeeb9364494ce25f785a01cb9 100644
@@ -10355,7 +10391,7 @@ index 46e4a6c7e74366b295a1739a5d09124e5a347825..a9d25320845f1dbd480babd2ea23c2ae
 @@ -99,0 +228 @@ void smb_gl_menu_begin(void) {
 +    glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
 diff --git a/outputs/sm64-melee-lab/native/sm64_host_bridge.c b/outputs/sm64-melee-lab/native/sm64_host_bridge.c
-index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258b89a3092 100644
+index feca8092e2b0ef4276be98053a43f5c557d0a330..24861ac075e864fd2cb5ec66218ebb6cf8a8472c 100644
 --- a/outputs/sm64-melee-lab/native/sm64_host_bridge.c
 +++ b/outputs/sm64-melee-lab/native/sm64_host_bridge.c
 @@ -7,0 +8 @@
@@ -10525,34 +10561,43 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 @@ -114 +253 @@ void smb_host_controller_state(unsigned physical,float left,float right,int conn
 -    if(left>.3f)controller_buttons|=0x40;
 +    if(left>.3f)controller_buttons|=0x20;
-@@ -118,0 +258 @@ unsigned smb_host_camera_pad(unsigned physical) {
+@@ -116,0 +256,4 @@ void smb_host_controller_state(unsigned physical,float left,float right,int conn
++/* The menu handles button events, but gameplay polls the physical pad.
++ * Wait for release so the confirming press cannot also open Pause. */
++static int castle_start_consumed;
++void smb_host_castle_consume_start(void){castle_start_consumed=1;}
+@@ -118,0 +262,2 @@ unsigned smb_host_camera_pad(unsigned physical) {
++    if(!(physical&(1u<<SDL_CONTROLLER_BUTTON_START)))castle_start_consumed=0;
 +    if(character_menu_open==3)return 0;
-@@ -142 +282,5 @@ void smb_host_key(int code,int down) {
+@@ -120 +265 @@ unsigned smb_host_camera_pad(unsigned physical) {
+-    if(physical&(1u<<SDL_CONTROLLER_BUTTON_START))buttons|=START_BUTTON;
++    if(!castle_start_consumed&&(physical&(1u<<SDL_CONTROLLER_BUTTON_START)))buttons|=START_BUTTON;
+@@ -142 +287,5 @@ void smb_host_key(int code,int down) {
 -void smb_host_controller_look(float x,float y){controller_look[0]=fabsf(x)>.22f?x:0;controller_look[1]=fabsf(y)>.22f?y:0;}
 +void smb_host_controller_look(float x,float y){
 +    controller_cstick[0]=fabsf(x)>.22f?x:0;controller_cstick[1]=fabsf(y)>.22f?y:0;
 +    controller_look[0]=controller_camera_modifier?controller_cstick[0]:0;
 +    controller_look[1]=controller_camera_modifier?controller_cstick[1]:0;
 +}
-@@ -162,2 +306,3 @@ int smb_host_camera(struct Camera* c) {
+@@ -162,2 +311,3 @@ int smb_host_camera(struct Camera* c) {
 -        float look=controller_look[1]+controller_vertical+host_keys[SDL_SCANCODE_UP]-host_keys[SDL_SCANCODE_DOWN];
 -        float target=active&&!c->cutscene?fmaxf(-1,fminf(1,look))*.32f:0;
 +        float look=character_menu_open==3?0:controller_look[1]+controller_vertical+host_keys[SDL_SCANCODE_UP]-host_keys[SDL_SCANCODE_DOWN];
 +        int hanging=gMarioState&&smb_overhead_hanging(gMarioState->action);
 +        float target=(active||hanging)&&!c->cutscene?fmaxf(-1,fminf(1,look))*.32f:0;
-@@ -168,2 +313 @@ int smb_host_camera(struct Camera* c) {
+@@ -168,2 +318 @@ int smb_host_camera(struct Camera* c) {
 -        if(active&&!c->cutscene&&m&&m->floor&&m->floor->type==SURFACE_LOOK_UP_WARP&&m->forwardVel<1&&look>.65f&&
 -           save_file_get_total_star_count(gCurrSaveFileNum-1,0,0x18)>=10) {
 +        if(active&&!c->cutscene&&smb_host_castle_can_enter()&&m->forwardVel<1&&look>.65f) {
-@@ -203 +347,2 @@ static int smb_camera_readable_mode(struct Camera* c) {
+@@ -203 +352,2 @@ static int smb_camera_readable_mode(struct Camera* c) {
 -        c->mode==CAMERA_MODE_WATER_SURFACE;
 +        c->mode==CAMERA_MODE_WATER_SURFACE||
 +        (gCurrLevelNum==LEVEL_WF&&c->mode==CAMERA_MODE_BOSS_FIGHT);
-@@ -206 +351,2 @@ static void smb_camera_follow_recover(struct Camera* c) {
+@@ -206 +356,2 @@ static void smb_camera_follow_recover(struct Camera* c) {
 -    if(!active||!gMarioState||gMarioState->health<0x100||!smb_camera_readable_mode(c))return;
 +    if(!active||!gMarioState||gMarioState->health<0x100||!smb_camera_readable_mode(c)||
 +       gMarioState->action==ACT_FLYING)return;
-@@ -228 +374,17 @@ static void smb_camera_follow_recover(struct Camera* c) {
+@@ -228 +379,17 @@ static void smb_camera_follow_recover(struct Camera* c) {
 -        (*eye)[k]=gLakituState.curPos[k]=gLakituState.goalPos[k]=c->pos[k]=safe;
 +        (*eye)[k]=safe; /* Final view only: never feed a clipped corner into stock goals. */
 +    }
@@ -10571,7 +10616,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        float distance=sqrtf((hit[0]-focus[0])*(hit[0]-focus[0])+(hit[1]-focus[1])*(hit[1]-focus[1])+(hit[2]-focus[2])*(hit[2]-focus[2]));
 +        float ratio=fmaxf(1.f,distance-100.f)/length;
 +        ratio=fminf(1,ratio);for(int k=0;k<3;k++)eye[k]=focus[k]+ray[k]*ratio;
-@@ -232,0 +395,443 @@ static void smb_camera_follow_recover(struct Camera* c) {
+@@ -232,0 +400,443 @@ static void smb_camera_follow_recover(struct Camera* c) {
 +#include "sm64_camera_safe.inc"
 +static SmbCameraSafe smb_camera_safe;
 +static struct {unsigned generation;int level,area,valid;float yaw;} smb_camera_control;
@@ -11015,7 +11060,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        fprintf(stderr,"SMB SWIM VIEW frame=%u yaw=%.6f radius=%.4f clear=%.4f\n",frames,yaw,best,smb_camera_scenery_ray(focus,eye));
 +    return 1;
 +}
-@@ -234 +839,32 @@ void smb_host_camera_pose(struct Camera* c) {
+@@ -234 +844,32 @@ void smb_host_camera_pose(struct Camera* c) {
 -    if(!embedded_step||melee_camera_enabled()||c->cutscene)return;
 +    int previous_valid=smb_camera_control.valid;
 +    smb_camera_control.valid=0;
@@ -11049,7 +11094,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        gLakituState.focus[0]=m->pos[0]+sx*100;gLakituState.focus[1]=m->pos[1]+100;gLakituState.focus[2]=m->pos[2]+sz*100;
 +        return;
 +    }
-@@ -236,0 +873,19 @@ void smb_host_camera_pose(struct Camera* c) {
+@@ -236,0 +878,19 @@ void smb_host_camera_pose(struct Camera* c) {
 +    static struct {int live,level,area;unsigned generation,frame;float eye[3],focus[3];} hanging_view;
 +    int attached=(active&&(snapshot.motion==252||snapshot.motion==253))||
 +        smb_overhead_hanging(gMarioState->action);
@@ -11069,7 +11114,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        hanging_view.live=1;hanging_view.level=gCurrLevelNum;hanging_view.area=gMarioState->area->index;hanging_view.generation=world_generation;
 +        for(int k=0;k<3;k++){hanging_view.eye[k]=(*eye)[k];hanging_view.focus[k]=(*focus)[k];}
 +    } else hanging_view.live=0;
-@@ -246,0 +902,117 @@ void smb_host_camera_pose(struct Camera* c) {
+@@ -246,0 +907,117 @@ void smb_host_camera_pose(struct Camera* c) {
 +    if(gMarioState&&gMarioState->area) {
 +        float anchor[3]={gMarioState->pos[0],gMarioState->pos[1]+125+combat_lift,gMarioState->pos[2]};
 +        smb_camera_fit_headroom(gMarioState,anchor,*focus);
@@ -11187,7 +11232,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +#endif
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_CAMERA_TRACE"))fprintf(stderr,"SMB CAMERA SAFE frame=%u blocked=%d correcting=%d distance=%.3f snap=%d eye=%.3f,%.3f,%.3f focus=%.3f,%.3f,%.3f\n",frames,smb_camera_safe.blocked,smb_camera_safe.correcting,smb_cam_distance(*eye,*focus),snap,(*eye)[0],(*eye)[1],(*eye)[2],(*focus)[0],(*focus)[1],(*focus)[2]);
 +    } else {smb_camera_safe.live=0;smb_camera_clip_final(*eye,*focus);}
-@@ -259,0 +1032,9 @@ static void (*embedded_shutdown)(void);
+@@ -259,0 +1037,9 @@ static void (*embedded_shutdown)(void);
 +static void (*embedded_menu_pause)(int);
 +static void (*embedded_pause_audio)(int);
 +void smb_host_menu_native_audio(int paused){if(embedded_menu_pause)embedded_menu_pause(paused);}
@@ -11197,28 +11242,28 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +#endif
 +}
 +
-@@ -260,0 +1042,4 @@ static int (*embedded_render)(const SmbRender*,float*,float*,unsigned char*);
+@@ -260,0 +1047,4 @@ static int (*embedded_render)(const SmbRender*,float*,float*,unsigned char*);
 +static int (*embedded_render_f16)(const SmbRender*,void*,float*,unsigned char*);
 +static int (*embedded_render_mapped)(const SmbRender*,SmbMappedFrame*);
 +static int (*embedded_render_region)(const SmbRender*,SmbRegionFrame*);
 +static void (*embedded_release_mapped)(void);
-@@ -262,0 +1048,6 @@ static void smb_host_apply_hits(void);
+@@ -262,0 +1053,6 @@ static void smb_host_apply_hits(void);
 +static void smb_host_heavy_box_contact(int);
 +static void smb_host_inhale_lifecycle(struct MarioState*);
 +static int smb_host_inhale_protected(const struct Object*);
 +static void smb_host_inhale_prepare(SmbInput*,int);
 +static void smb_host_inhale_finish(struct MarioState*);
 +static void smb_inhale_spit_shell(const float*);
-@@ -264,0 +1056 @@ static int (*embedded_impact)(unsigned,unsigned,const float*);
+@@ -264,0 +1061 @@ static int (*embedded_impact)(unsigned,unsigned,const float*);
 +static int (*embedded_scenery_impact)(float*);
-@@ -266 +1058 @@ static int (*embedded_health)(float,float,float);
+@@ -266 +1063 @@ static int (*embedded_health)(float,float,float);
 -static int (*embedded_actor_state)(unsigned,unsigned,SmbFighterState*);
 +static void (*embedded_recovery_heart)(void);
-@@ -277,0 +1070 @@ static int (*embedded_celebrate)(int,const float*);
+@@ -277,0 +1075 @@ static int (*embedded_celebrate)(int,const float*);
 +static int (*embedded_presentation_heading)(float);
-@@ -286,0 +1080 @@ static int (*embedded_support)(float*);
+@@ -286,0 +1085 @@ static int (*embedded_support)(float*);
 +static int (*embedded_crush)(float);
-@@ -288,0 +1083,24 @@ void smb_host_recover_floor(struct MarioState*);
+@@ -288,0 +1088,24 @@ void smb_host_recover_floor(struct MarioState*);
 +static int smb_host_cannon_rim(struct MarioState* m) {
 +    if(!m||!m->area)return 0;
 +    for(unsigned i=0;i<OBJECT_POOL_CAPACITY;i++){
@@ -11243,12 +11288,12 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +static int smb_host_lava_escape(struct MarioState*,float*);
 +
 +static void smb_host_move_feedback(struct MarioState*,unsigned);
-@@ -300 +1118 @@ void smb_host_shutdown(void) {
+@@ -300 +1123 @@ void smb_host_shutdown(void) {
 -    if(embedded_shutdown) {embedded_shutdown();embedded_shutdown=NULL;}
 +    if(embedded_shutdown) {embedded_shutdown();embedded_shutdown=NULL;fprintf(stderr,"SMB HOST SHUTDOWN native=1\n");}
-@@ -302,0 +1121 @@ static void* smb_native_stack;static size_t smb_native_stack_size;
+@@ -302,0 +1126 @@ static void* smb_native_stack;static size_t smb_native_stack_size;
 +static void* smb_native_library;
-@@ -305 +1124,21 @@ void smb_host_initialize(void* native_stack,size_t native_stack_size) {
+@@ -305 +1129,21 @@ void smb_host_initialize(void* native_stack,size_t native_stack_size) {
 -    if(getenv("SM64_MELEE_LIBRARY")){atexit(smb_host_release_session);atexit(smb_record_stop);}
 +    if(getenv("SM64_MELEE_LIBRARY")){
 +        atexit(smb_host_release_session);atexit(smb_record_stop);
@@ -11271,35 +11316,35 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        fprintf(stderr,"SMB HOST GUEST MEMORY reserved_before_graphics=1\n");
 +    }
 +#endif
-@@ -311 +1150 @@ void smb_host_boot(void) {
+@@ -311 +1155 @@ void smb_host_boot(void) {
 -    void* handle=dlopen(library,RTLD_NOW|RTLD_LOCAL);
 +    void* handle=smb_native_library?smb_native_library:dlopen(library,RTLD_NOW|RTLD_LOCAL);
-@@ -312,0 +1152,4 @@ void smb_host_boot(void) {
+@@ -312,0 +1157,4 @@ void smb_host_boot(void) {
 +#ifdef _WIN32
 +    int (*sync_environment)(void)=dlsym(handle,"smb_embed_sync_environment");
 +    if(sync_environment&&sync_environment()){fprintf(stderr,"SMB HOST FAIL native environment sync\n");exit(2);}
 +#endif
-@@ -317,0 +1161,3 @@ void smb_host_boot(void) {
+@@ -317,0 +1166,3 @@ void smb_host_boot(void) {
 +    embedded_slide_profile=dlsym(handle,"smb_embed_slide_profile");
 +    embedded_cloak_active=dlsym(handle,"smb_embed_cloak_active");
 +    embedded_vanish_probe=dlsym(handle,"smb_embed_vanish_probe");
-@@ -318,0 +1165,2 @@ void smb_host_boot(void) {
+@@ -318,0 +1170,2 @@ void smb_host_boot(void) {
 +    embedded_menu_pause=dlsym(handle,"smb_audio_menu_pause");
 +    embedded_pause_audio=dlsym(handle,"smb_embed_pause_audio");
-@@ -320,0 +1169,4 @@ void smb_host_boot(void) {
+@@ -320,0 +1174,4 @@ void smb_host_boot(void) {
 +    embedded_render_f16=dlsym(handle,"smb_embed_render_f16");
 +    embedded_render_mapped=dlsym(handle,"smb_embed_render_mapped");
 +    embedded_render_region=dlsym(handle,"smb_embed_render_region");
 +    embedded_release_mapped=dlsym(handle,"smb_embed_release_mapped");
-@@ -323,0 +1176 @@ void smb_host_boot(void) {
+@@ -323,0 +1181 @@ void smb_host_boot(void) {
 +    embedded_scenery_impact=dlsym(handle,"smb_embed_scenery_impact");
-@@ -324,0 +1178 @@ void smb_host_boot(void) {
+@@ -324,0 +1183 @@ void smb_host_boot(void) {
 +    embedded_recovery_heart=dlsym(handle,"smb_embed_recovery_heart");
-@@ -330,0 +1185 @@ void smb_host_boot(void) {
+@@ -330,0 +1190 @@ void smb_host_boot(void) {
 +    embedded_presentation_heading=dlsym(handle,"smb_embed_presentation_heading");
-@@ -339,0 +1195 @@ void smb_host_boot(void) {
+@@ -339,0 +1200 @@ void smb_host_boot(void) {
 +    embedded_crush=dlsym(handle,"smb_embed_crush");
-@@ -491,0 +1348,352 @@ static void connect_worker(const char* path){(void)path;fprintf(stderr,"SMB HOST
+@@ -491,0 +1353,352 @@ static void connect_worker(const char* path){(void)path;fprintf(stderr,"SMB HOST
 +static int smb_castle_stage_hatch(const struct Surface* surface) {
 +    if(gCurrLevelNum!=LEVEL_CASTLE||!gCurrentArea||gCurrentArea->index!=3||
 +       surface->object||surface->normal.y<-.01f)return 0;
@@ -11652,19 +11697,19 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +                snapshot.motion,snapshot.grounded,top,previous_top,correction);
 +}
 +
-@@ -501 +1709,4 @@ static int publish_world(void) {
+@@ -501 +1714,4 @@ static int publish_world(void) {
 -    if(gNumStaticSurfaces>CAPACITY){fprintf(stderr,"SMB HOST FAIL static surface budget\n");exit(2);}
 +    int bitfs=gCurrLevelNum==LEVEL_BITFS&&gCurrentArea->index==1;
 +    int key_spiral=gCurrLevelNum==LEVEL_CASTLE&&gCurrentArea->index==2;
 +    unsigned available=CAPACITY-(bitfs?10u:key_spiral?2u:0u);
 +    if((unsigned)gNumStaticSurfaces>available){fprintf(stderr,"SMB HOST FAIL static surface budget\n");exit(2);}
-@@ -502,0 +1714,5 @@ static int publish_world(void) {
+@@ -502,0 +1719,5 @@ static int publish_world(void) {
 +    /* Frozen host objects can publish their same collision model repeatedly.
 +     * Keep one identical triangle per owner, retaining stable unique ordinals. */
 +    struct Surface* seen[8192]={0};unsigned owner_count[OBJECT_POOL_CAPACITY+1]={0},duplicates=0;
 +    unsigned stairs[128],stair_count=0;
 +    struct Object* sliding_deck=NULL;
-@@ -506,5 +1722,11 @@ static int publish_world(void) {
+@@ -506,5 +1727,11 @@ static int publish_world(void) {
 -            unsigned n=0;
 -            for(unsigned j=gNumStaticSurfaces;j<i;j++)if(sSurfacePool[j].object==a->object)n++;
 -            for(slot=gNumStaticSurfaces;slot<CAPACITY;slot++)if(owner[slot]==a->object&&ordinal[slot]==n)break;
@@ -11681,10 +11726,10 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +            for(slot=gNumStaticSurfaces;slot<available;slot++)if(owner[slot]==a->object&&ordinal[slot]==n)break;
 +            if(slot==available)for(slot=gNumStaticSurfaces;slot<available;slot++)if(!owner[slot]||!(owner[slot]->activeFlags&ACTIVE_FLAG_ACTIVE))break;
 +            if(slot==available){fprintf(stderr,"SMB HOST FAIL dynamic surface budget static=%d total=%d ordinal=%u object=%p\n",gNumStaticSurfaces,gSurfacesAllocated,n,(void*)a->object);exit(2);}
-@@ -511,0 +1734,2 @@ static int publish_world(void) {
+@@ -511,0 +1739,2 @@ static int publish_world(void) {
 +            if(bitfs&&a->object&&a->object->behavior==segmented_to_virtual(bhvSlidingPlatform2)&&
 +               ((a->object->oBehParams>>16)&0x380)==0x180)sliding_deck=a->object;
-@@ -515,4 +1739,6 @@ static int publish_world(void) {
+@@ -515,4 +1744,6 @@ static int publish_world(void) {
 -        b->type=(unsigned short)a->type;b->flags=a->type==SURFACE_DEATH_PLANE?2:a->type==SURFACE_CAMERA_BOUNDARY?1:0;
 -        /* Wobbling painting faces are sensors. Preserve their warp floors,
 -         * but never turn the vertical artwork into a solid Melee wall. */
@@ -11695,13 +11740,13 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    if(stair_count>=90&&stair_count<128){
 +        for(unsigned i=0;i<stair_count;i++)surfaces[stairs[i]].flags|=1;
 +        smb_castle_basement_ramp(&surfaces[stairs[0]],&surfaces[stairs[1]]);
-@@ -519,0 +1746,5 @@ static int publish_world(void) {
+@@ -519,0 +1751,5 @@ static int publish_world(void) {
 +    smb_castle_tiled_stairs(surfaces,gNumStaticSurfaces);
 +    if(key_spiral)smb_castle_key_spiral(surfaces,gNumStaticSurfaces,surfaces+available);
 +    if(bitfs)smb_bitfs_entry_seam(surfaces,gNumStaticSurfaces,surfaces+available);
 +    if(sliding_deck)smb_bitfs_sliding_board(sliding_deck,surfaces,gNumStaticSurfaces,surfaces+available+2);
 +    if(duplicates&&getenv("SMB_SMOKE")){static unsigned logged;if(logged++<3)fprintf(stderr,"SMB WORLD DUPLICATES removed=%u geometry=identical owners=preserved\n",duplicates);}
-@@ -523,0 +1755,16 @@ static int publish_world(void) {
+@@ -523,0 +1760,16 @@ static int publish_world(void) {
 +static int smb_castle_hub_level(int level) {
 +    return level==LEVEL_CASTLE||level==LEVEL_CASTLE_GROUNDS||level==LEVEL_CASTLE_COURTYARD;
 +}
@@ -11718,9 +11763,9 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    }
 +    previous_level=level;
 +}
-@@ -533,0 +1781 @@ int smb_host_star_exit_destination(s16* level,s16* area,s16* node) {
+@@ -533,0 +1786 @@ int smb_host_star_exit_destination(s16* level,s16* area,s16* node) {
 +    if(smb_pause_exit_pending){smb_pause_exit_pending=0;return 0;}
-@@ -546,0 +1795,30 @@ int smb_host_star_exit_destination(s16* level,s16* area,s16* node) {
+@@ -546,0 +1800,30 @@ int smb_host_star_exit_destination(s16* level,s16* area,s16* node) {
 +unsigned smb_host_castle_ticks(void){return frames;}
 +int smb_host_castle_hint(void){return character_menu_open!=3&&smb_host_castle_available();}
 +int smb_host_castle_available(void) {
@@ -11751,7 +11796,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +     * switch is a reward inside, so requiring that flag would lock first entry. */
 +    return smb_host_castle_available()&&save_file_get_total_star_count(gCurrSaveFileNum-1,COURSE_MIN-1,COURSE_MAX-1)>=smb_host_castle_requirement();
 +}
-@@ -548,0 +1827,8 @@ int smb_host_change_menu_ready(void) {
+@@ -548,0 +1832,8 @@ int smb_host_change_menu_ready(void) {
 +    if(gCurrLevelNum==LEVEL_CASTLE&&sDelayedWarpOp==WARP_OP_UNKNOWN_01) {
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_CASTLE_REOPEN_TEST")) {
 +            smb_host_change_menu_request();
@@ -11760,36 +11805,36 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        character_menu_requested=0;
 +        return 0;
 +    }
-@@ -554,2 +1840,2 @@ int smb_host_change_menu_ready(void) {
+@@ -554,2 +1845,2 @@ int smb_host_change_menu_ready(void) {
 -            SDL_setenv("SMB_SWITCH_TEST_NAME",names[test],1);SDL_setenv("SMB_SWITCH_TEST_COSTUME",outfits[test],1);
 -            SDL_setenv("SMB_SWITCH_TEST_CANCEL",test==7?"1":"0",1);
 +            setenv("SMB_SWITCH_TEST_NAME",names[test],1);setenv("SMB_SWITCH_TEST_COSTUME",outfits[test],1);
 +            setenv("SMB_SWITCH_TEST_CANCEL",test==7?"1":"0",1);
-@@ -564 +1850,3 @@ int smb_host_change_menu_ready(void) {
+@@ -564 +1855,3 @@ int smb_host_change_menu_ready(void) {
 -    int result=character_menu_requested;character_menu_requested=0;character_menu_open=1;round_input_pending=0;return result;
 +    int result=character_menu_requested;character_menu_requested=0;
 +    if(result==1){if(!smb_host_castle_available())return 0;result=3;}
 +    character_menu_open=result;round_input_pending=0;return result;
-@@ -574,0 +1863 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -574,0 +1868 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 +    if(character_menu_open!=3||!smb_host_castle_available())return -1;
-@@ -576,3 +1865,3 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -576,3 +1870,3 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 -    /* Native replacement is queued until its coroutine resumes. The next
 -     * command places the new fighter on this surface and starts rebirth. */
 -    m->pos[1]=m->floorHeight+2;memset(m->vel,0,sizeof m->vel);m->forwardVel=0;
 +    /* Native replacement is queued until its coroutine resumes. Place the
 +     * new fighter just above this floor, without a respawn waiting platform. */
 +    m->pos[1]=m->floorHeight+3;memset(m->vel,0,sizeof m->vel);m->forwardVel=0;
-@@ -580 +1869 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -580 +1874 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 -    active=0;respawn_pending=1;host_dead=0;cannon_pending=0;world_carry=0;native_grab_target=NULL;
 +    active=0;respawn_pending=0;host_dead=0;cannon_pending=0;world_carry=0;native_grab_target=NULL;
-@@ -583,2 +1872,2 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -583,2 +1877,2 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 -    char value[16];snprintf(value,sizeof value,"%u",costume);SDL_setenv("SMB_PLAYER_COSTUME",value,1);
 -    SDL_setenv("MELEE3D_NATIVE_CHARACTER",name,1);
 +    char value[16];snprintf(value,sizeof value,"%u",costume);setenv("SMB_PLAYER_COSTUME",value,1);
 +    setenv("MELEE3D_NATIVE_CHARACTER",name,1);
-@@ -587,0 +1877 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -587,0 +1882 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 +int smb_host_pole_entry(struct MarioState*,struct Object*);
-@@ -593,0 +1884,286 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
+@@ -593,0 +1889,286 @@ int smb_host_change_character(unsigned character,unsigned costume,const char* na
 +static int smb_slide_course(void) {
 +    int area=gMarioState&&gMarioState->area?gMarioState->area->index:0;
 +    return (gCurrLevelNum==LEVEL_CCM&&area==2)||(gCurrLevelNum==LEVEL_PSS&&area==1)||(gCurrLevelNum==LEVEL_TTM&&area>=2&&area<=4);
@@ -12076,17 +12121,17 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    return 1;
 +}
 +
-@@ -595 +2171,5 @@ int smb_host_frame(struct MarioState* m) {
+@@ -595 +2176,5 @@ int smb_host_frame(struct MarioState* m) {
 -    static int route_checked,route_landing;
 +    smb_attack_clock++;
 +    if(getenv("SMB_SMOKE")&&getenv("SMB_SAVE_TEST")&&smb_attack_clock%12==0){
 +        m->input|=INPUT_A_PRESSED;if(gPlayer1Controller)gPlayer1Controller->buttonPressed|=A_BUTTON;if(gPlayer3Controller)gPlayer3Controller->buttonPressed|=A_BUTTON;
 +    }
 +    static int route_checked;
-@@ -599 +2179 @@ int smb_host_frame(struct MarioState* m) {
+@@ -599 +2184 @@ int smb_host_frame(struct MarioState* m) {
 -            const SmbStageStart* start=&stage_starts[stage];route_landing=stage==23;
 +            const SmbStageStart* start=&stage_starts[stage];
-@@ -605,8 +2184,0 @@ int smb_host_frame(struct MarioState* m) {
+@@ -605,8 +2189,0 @@ int smb_host_frame(struct MarioState* m) {
 -    if(route_landing&&gCurrLevelNum==LEVEL_TOTWC) {
 -        struct Surface* floor=NULL;float y=find_floor(350,20000,0,&floor);
 -        if(floor&&floor->type!=SURFACE_WARP&&floor->type!=SURFACE_DEATH_PLANE) {
@@ -12095,16 +12140,16 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 -            route_landing=0;fprintf(stderr,"SMB STAGE PLATFORM level=%d x=350 y=%.1f z=0\n",gCurrLevelNum,y);
 -        }
 -    }
-@@ -614 +2186,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -614 +2191,2 @@ int smb_host_frame(struct MarioState* m) {
 -    if(embedded_powerups)embedded_powerups(((m->flags&MARIO_METAL_CAP)?1:0)|((m->flags&MARIO_VANISH_CAP)?2:0));
 +    if(embedded_slide_profile){float weight,width;embedded_slide_profile(&weight,&width);}
 +    smb_host_update_caps(m);
-@@ -616,0 +2190 @@ int smb_host_frame(struct MarioState* m) {
+@@ -616,0 +2195 @@ int smb_host_frame(struct MarioState* m) {
 +    smb_reset_castle_return_damage();
-@@ -618 +2192 @@ int smb_host_frame(struct MarioState* m) {
+@@ -618 +2197 @@ int smb_host_frame(struct MarioState* m) {
 -        static unsigned dialog_tick;if(++dialog_tick%24==0)gPlayer3Controller->buttonPressed|=A_BUTTON;
 +        static unsigned dialog_tick;if(++dialog_tick%24==0){gPlayer3Controller->buttonPressed|=A_BUTTON;gPlayer1Controller->buttonPressed|=A_BUTTON;}
-@@ -632,0 +2207,11 @@ int smb_host_frame(struct MarioState* m) {
+@@ -632,0 +2212,11 @@ int smb_host_frame(struct MarioState* m) {
 +    if((m->action==ACT_SPAWN_SPIN_AIRBORNE||m->action==ACT_SPAWN_NO_SPIN_AIRBORNE)&&m->vel[1]<=0.f) {
 +        float height;
 +        struct Surface* deck=smb_floating_deck_crossing(m->pos,m->pos[1]-m->vel[1],&height);
@@ -12116,7 +12161,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        }
 +    }
 +    smb_host_inhale_lifecycle(m);
-@@ -634,0 +2220,11 @@ int smb_host_frame(struct MarioState* m) {
+@@ -634,0 +2225,11 @@ int smb_host_frame(struct MarioState* m) {
 +    smb_host_pole_controls(m);
 +    if(embedded_celebrate&&smb_host_vines(m))return 1;
 +    if(smb_overhead_hanging(m->action)) {
@@ -12128,7 +12173,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    smb_host_lava_contact(m);
 +    int crushed=smb_host_crush(m);
 +    smb_carry_floor_observe(m);
-@@ -637,2 +2233,74 @@ int smb_host_frame(struct MarioState* m) {
+@@ -637,2 +2238,74 @@ int smb_host_frame(struct MarioState* m) {
 -        int star=m->action==ACT_STAR_DANCE_EXIT||m->action==ACT_STAR_DANCE_NO_EXIT||m->action==ACT_STAR_DANCE_WATER;
 -        float p[3]={m->pos[0]*.1f,m->pos[1]*.1f,m->pos[2]*.1f};embedded_celebrate(star,p);
 +        static int holding_king;
@@ -12205,7 +12250,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        m->forwardVel=0;memset(m->vel,0,sizeof m->vel);
 +        memcpy(m->marioObj->header.gfx.pos,m->pos,sizeof m->pos);
 +        return 1;
-@@ -651,3 +2319,39 @@ int smb_host_frame(struct MarioState* m) {
+@@ -651,3 +2324,39 @@ int smb_host_frame(struct MarioState* m) {
 -    /* SM64 owns the hold/aim sequence. On release, transfer a launch vector
 -     * once; native Melee then owns tumble, gravity, collision and recovery. */
 -    int cannon=cannon_pending||m->action==ACT_SHOT_FROM_CANNON;
@@ -12248,7 +12293,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        (m->action==ACT_SOFT_BACKWARD_GROUND_KB||m->action==ACT_SOFT_FORWARD_GROUND_KB||
 +         m->action==ACT_BACKWARD_AIR_KB||m->action==ACT_FORWARD_AIR_KB);
 +    if(bully_shove)m->invincTimer=12;
-@@ -676 +2380,10 @@ int smb_host_frame(struct MarioState* m) {
+@@ -676 +2385,10 @@ int smb_host_frame(struct MarioState* m) {
 -    if(world_carry||m->heldObj||m->health<0x100||(m->action&ACT_GROUP_MASK)==ACT_GROUP_CUTSCENE ||
 +    /* Coop NPC actions can finish their pose before the textbox closes.
 +     * The textbox remains authoritative: freeze both combat and host actions,
@@ -12260,16 +12305,16 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        return 1;
 +    }
 +    if(world_carry||m->heldObj||m->action==ACT_SHOT_FROM_CANNON||m->action==ACT_THROWING||m->action==ACT_HEAVY_THROW||m->action==ACT_WATER_THROW||m->action==ACT_CAUGHT_IN_WHIRLPOOL||m->action==ACT_GETTING_BLOWN||m->health<0x100||(m->action&ACT_GROUP_MASK)==ACT_GROUP_CUTSCENE ||
-@@ -679 +2392,4 @@ int smb_host_frame(struct MarioState* m) {
+@@ -679 +2397,4 @@ int smb_host_frame(struct MarioState* m) {
 -        if(active)fprintf(stderr,"SMB WORLD HANDOFF action=%08x x=%.2f y=%.2f z=%.2f\n",m->action,m->pos[0],m->pos[1],m->pos[2]);
 +        if(active) {
 +            if(smb_dialog_action(m->action))smb_dialog_floor_observe(m);
 +            fprintf(stderr,"SMB WORLD HANDOFF action=%08x x=%.2f y=%.2f z=%.2f\n",m->action,m->pos[0],m->pos[1],m->pos[2]);
 +        }
-@@ -680,0 +2397,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -680,0 +2402,2 @@ int smb_host_frame(struct MarioState* m) {
 +    int options_press=controller_options_button&&!controller_options_latched;controller_options_latched=controller_options_button;
 +    if(options_press)smb_host_change_menu_request();
-@@ -718,4 +2436,21 @@ int smb_host_frame(struct MarioState* m) {
+@@ -718,4 +2441,21 @@ int smb_host_frame(struct MarioState* m) {
 -    unsigned wing_input=controller_active?controller_buttons:((host_keys[SDL_SCANCODE_Q]?8:0)|(host_keys[SDL_SCANCODE_L]?0x400:0));
 -    if((m->flags&MARIO_WING_CAP)&&active&&!snapshot.grounded&&(wing_input&0x408)==0x408&&m->action!=ACT_FLYING) {
 -        m->forwardVel=fmaxf(32,hypotf(m->vel[0],m->vel[2]));m->faceAngle[0]=0;
@@ -12295,28 +12340,28 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        memset(m->angleVel,0,sizeof m->angleVel);m->faceAngle[2]=0;
 +        set_mario_action(m,ACT_FLYING,1);
 +        fprintf(stderr,"SMB WING TAKEOFF kind=%u timer=%u original_flight=1 speed=%.3f pitch=%d yaw=%d\n",snapshot.kind,m->capTimer,m->forwardVel,m->faceAngle[0],m->faceAngle[1]);
-@@ -724,0 +2460,5 @@ int smb_host_frame(struct MarioState* m) {
+@@ -724,0 +2465,5 @@ int smb_host_frame(struct MarioState* m) {
 +    static unsigned previous_hosted,hosted_generation;
 +    int wing_exit=previous_hosted==SMB_ENV_WING&&hosted_generation==world_generation&&!hosted&&
 +        (m->action==ACT_FREEFALL||m->action==ACT_GROUND_POUND)&&m->health>=0x100;
 +    if(previous_hosted&&!hosted){active=0;smb_carry_floor_observe(m);}
 +    previous_hosted=hosted;hosted_generation=world_generation;
-@@ -728 +2468,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -728 +2473,2 @@ int smb_host_frame(struct MarioState* m) {
 -    water_active=!hosted&&m->waterLevel>-10000&&m->pos[1]<m->waterLevel+(was_swimming?20:-70);
 +    int floating_support=smb_floating_deck(m->floor)&&fabsf(m->pos[1]-m->floorHeight)<14.f;
 +    water_active=!hosted&&!floating_support&&m->waterLevel>-10000&&m->pos[1]<m->waterLevel+(was_swimming?20:-70);
-@@ -729,0 +2471 @@ int smb_host_frame(struct MarioState* m) {
+@@ -729,0 +2476 @@ int smb_host_frame(struct MarioState* m) {
 +    if(hard_landing_pending){cmd.flags|=SMB_ENV_HARD_LANDING;hard_landing_pending=0;}
-@@ -737,0 +2480,5 @@ int smb_host_frame(struct MarioState* m) {
+@@ -737,0 +2485,5 @@ int smb_host_frame(struct MarioState* m) {
 +    if(smb_camera_control.valid&&smb_camera_control.generation==world_generation&&
 +       smb_camera_control.level==gCurrLevelNum&&smb_camera_control.area==m->area->index)
 +        cmd.camera_yaw=smb_camera_control.yaw;
 +    if(water_active&&smb_swim_view.live&&smb_swim_view.generation==world_generation)
 +        cmd.camera_yaw=smb_swim_view.yaw;
-@@ -741 +2488 @@ int smb_host_frame(struct MarioState* m) {
+@@ -741 +2493 @@ int smb_host_frame(struct MarioState* m) {
 -    if(controller_active&&!getenv("SMB_SMOKE"))held=smb_host_keyboard_buttons();
 +    if(!getenv("SMB_SMOKE"))held=smb_host_keyboard_buttons(); /* Never reinterpret a joystick through SM64 keyboard binds. */
-@@ -771,0 +2519,20 @@ int smb_host_frame(struct MarioState* m) {
+@@ -771,0 +2524,20 @@ int smb_host_frame(struct MarioState* m) {
 +    if(controller_active&&!getenv("SMB_SMOKE")) {
 +        /* The left stick remains free 3D movement. On an attack/special,
 +         * translate its vertical intent to the native spatial selectors. */
@@ -12337,23 +12382,23 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +            else {cmd.stick_x=cx>0?1:-1;cmd.stick_y=0;}
 +        }
 +    }
-@@ -778,0 +2546 @@ int smb_host_frame(struct MarioState* m) {
+@@ -778,0 +2551 @@ int smb_host_frame(struct MarioState* m) {
 +    if(character_menu_open==3){cmd.buttons=0;cmd.stick_x=cmd.stick_y=cmd.look_x=cmd.look_y=0;}
-@@ -784,2 +2552,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -784,2 +2557,2 @@ int smb_host_frame(struct MarioState* m) {
 -    static int sliding;static float slide_x,slide_z;
 -    if(!active||world_changed==2){sliding=0;slide_x=slide_z=0;}
 +    static int sliding;static float slide_x,slide_z,slide_entry_speed,slide_boost;
 +    if(!active||world_changed==2){sliding=0;slide_x=slide_z=slide_boost=0;}
-@@ -787 +2555,4 @@ int smb_host_frame(struct MarioState* m) {
+@@ -787 +2560,4 @@ int smb_host_frame(struct MarioState* m) {
 -    if(!hosted&&!water_active&&grounded&&(sliding||mario_floor_is_slippery(m))) {
 +    int slide_pose=(snapshot.motion>=14&&snapshot.motion<24)||(sliding&&(smb_slide_locomotion(snapshot.motion)||snapshot.motion==24)); /* Keep the lock through grounded jump startup. */
 +    int combat_input=(cmd.buttons&(0x100|0x200|0x20|0x10))!=0;
 +    int slide_course=smb_slide_course();
 +    if(!hosted&&!water_active&&grounded&&slide_pose&&!snapshot.shielding&&!snapshot.grab_active&&(!combat_input||sliding)&&(sliding||mario_floor_is_slippery(m))) {
-@@ -789 +2560 @@ int smb_host_frame(struct MarioState* m) {
+@@ -789 +2565 @@ int smb_host_frame(struct MarioState* m) {
 -        if(!sliding){sliding=1;slide_x=m->vel[0];slide_z=m->vel[2];fprintf(stderr,"SMB SLIDE BEGIN frame=%u normal_y=%.5f type=%x\n",frames,m->floor->normal.y,m->floor->type);}
 +        if(!sliding){sliding=1;slide_x=m->vel[0];slide_z=m->vel[2];slide_entry_speed=hypotf(slide_x,slide_z);fprintf(stderr,"SMB SLIDE BEGIN frame=%u normal_y=%.5f type=%x\n",frames,m->floor->normal.y,m->floor->type);}
-@@ -795,0 +2567,10 @@ int smb_host_frame(struct MarioState* m) {
+@@ -795,0 +2572,10 @@ int smb_host_frame(struct MarioState* m) {
 +        float forward=steer>.1f?fminf(1,steer)*coss(m->intendedYaw-m->slideYaw):0;
 +        float boost_target=fmaxf(0,(forward-.55f)/.45f);
 +        slide_boost+=fmaxf(-.12f,fminf(.12f,boost_target-slide_boost));
@@ -12364,7 +12409,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        float pace=1+.03f*falcon+.15f*slide_boost;
 +        float scale=factor*pace;
 +        if(slide_course){m->slideVelX/=scale;m->slideVelZ/=scale;m->forwardVel/=scale;}
-@@ -796,0 +2578,10 @@ int smb_host_frame(struct MarioState* m) {
+@@ -796,0 +2583,10 @@ int smb_host_frame(struct MarioState* m) {
 +        if(slide_course){slide_x*=scale;slide_z*=scale;}
 +        float speed=hypotf(slide_x,slide_z),limit=slide_course?100.f*scale:smb_slide_speed_limit(m->floor->normal.y,slide_entry_speed)*pace;
 +        if(!stopped&&speed>.01f) {
@@ -12375,10 +12420,10 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        }
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_SLIDE_TRACE"))fprintf(stderr,"SMB SLIDE COURSE level=%d area=%d weight=%.3f width=%.3f factor=%.5f speed=%.5f limit=%.3f buttons=%x boost=%.4f\n",gCurrLevelNum,m->area->index,weight,width,factor,speed,limit,cmd.buttons,slide_boost);
 +
-@@ -800 +2591 @@ int smb_host_frame(struct MarioState* m) {
+@@ -800 +2596 @@ int smb_host_frame(struct MarioState* m) {
 -        else sliding=0;
 +        else {sliding=0;slide_boost=0;}
-@@ -802 +2593,13 @@ int smb_host_frame(struct MarioState* m) {
+@@ -802 +2598,13 @@ int smb_host_frame(struct MarioState* m) {
 -    } else {sliding=0;slide_x=slide_z=0;}
 +    } else {sliding=0;slide_x=slide_z=slide_boost=0;}
 +    if(smb_host_cannon_rim(m)||
@@ -12393,7 +12438,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        cmd.platform_yaw=pole_exit.yaw;memcpy(cmd.slope_velocity,pole_exit.velocity,sizeof pole_exit.velocity);
 +        cmd.buttons=0;cmd.stick_x=cmd.stick_y=cmd.look_x=cmd.look_y=0;pole_exit.kind=0;
 +    }
-@@ -803,0 +2607,9 @@ int smb_host_frame(struct MarioState* m) {
+@@ -803,0 +2612,9 @@ int smb_host_frame(struct MarioState* m) {
 +    if(lava_bounce){cmd.flags&=~32u;cmd.flags|=SMB_ENV_LAVA_BOUNCE;memcpy(cmd.slope_velocity,lava_push,sizeof lava_push);}
 +    if(bully_shove){
 +        float dx=m->pos[0]-bully->oPosX,dz=m->pos[2]-bully->oPosZ;
@@ -12403,11 +12448,11 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        int big=bully->oBehParams2ndByte==BULLY_BP_SIZE_BIG;
 +        cmd.slope_velocity[1]=fminf(big?56.f:40.f,(big?44.f:29.f)+.35f*fabsf(m->forwardVel));
 +    }
-@@ -805,0 +2618 @@ int smb_host_frame(struct MarioState* m) {
+@@ -805,0 +2623 @@ int smb_host_frame(struct MarioState* m) {
 +    static int stream_floor_correction;
-@@ -806,0 +2620 @@ int smb_host_frame(struct MarioState* m) {
+@@ -806,0 +2625 @@ int smb_host_frame(struct MarioState* m) {
 +        stream_floor_correction=0;
-@@ -807,0 +2622,16 @@ int smb_host_frame(struct MarioState* m) {
+@@ -807,0 +2627,16 @@ int smb_host_frame(struct MarioState* m) {
 +        if(smb_dialog_floor_resume(m))cmd.flags|=SMB_ENV_DIALOG_SUPPORT;
 +        if(floating_support)cmd.flags|=SMB_ENV_DIALOG_SUPPORT;
 +        if(smb_cannon_landing_support(m)) {
@@ -12424,20 +12469,20 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +            }
 +        }
 +        smb_carry_floor_resume(m);
-@@ -809 +2639,3 @@ int smb_host_frame(struct MarioState* m) {
+@@ -809 +2644,3 @@ int smb_host_frame(struct MarioState* m) {
 -        cmd.flags|=1|4;cmd.x=m->pos[0]*.1f;cmd.y=m->pos[1]*.1f;cmd.z=m->pos[2]*.1f;
 +        cmd.flags|=1|(world_damage_resume?0:4);world_damage_resume=0;cmd.x=m->pos[0]*.1f;cmd.y=m->pos[1]*.1f;cmd.z=m->pos[2]*.1f;
 +        if(scripted_facing.ready&&(cmd.flags&4)){cmd.flags|=SMB_ENV_RESUME_FACING;cmd.platform_yaw=scripted_facing.yaw;scripted_facing.ready=0;
 +            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SCRIPT FACING RESUME yaw=%.6f action=%08x\n",cmd.platform_yaw,m->action);}
-@@ -811 +2643,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -811 +2648,2 @@ int smb_host_frame(struct MarioState* m) {
 -    } else if(snapshot.grounded||smb_attached()) {
 +    } else if(snapshot.grounded||smb_attached()||stream_floor_correction) {
 +        if(smb_attached())smb_hanging_displacement(m);
-@@ -812,0 +2646,3 @@ int smb_host_frame(struct MarioState* m) {
+@@ -812,0 +2651,3 @@ int smb_host_frame(struct MarioState* m) {
 +        /* The native damage step supplies the displacement for this shove.
 +         * Skip the horizontal separation stock Mario applied in the contact frame. */
 +        if(bully_shove)delta[0]=delta[2]=0.f;
-@@ -818,0 +2655,12 @@ int smb_host_frame(struct MarioState* m) {
+@@ -818,0 +2660,12 @@ int smb_host_frame(struct MarioState* m) {
 +    if(wing_exit&&!water_active&&world_changed!=2) {
 +        cmd.flags|=SMB_ENV_WING_EXIT|SMB_ENV_RESUME_FACING;
 +        cmd.platform_yaw=m->faceAngle[1]*(6.28318530718f/65536.f);
@@ -12450,7 +12495,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        cmd.slope_velocity[0]=snapshot.vx;cmd.slope_velocity[1]=stomp_pending;cmd.slope_velocity[2]=snapshot.vz;stomp_pending=0;
 +    }
 +    smb_bitfs_scaling_deck(m,&cmd);
-@@ -820,0 +2669,19 @@ int smb_host_frame(struct MarioState* m) {
+@@ -820,0 +2674,19 @@ int smb_host_frame(struct MarioState* m) {
 +    if(water_active&&m->floor&&!(m->flags&MARIO_METAL_CAP)&&!(cmd.flags&(1|128|SMB_ENV_BOUNCE|SMB_ENV_BULLY_SHOVE|SMB_ENV_LAVA_BOUNCE))) {
 +        extern void apply_water_current(struct MarioState*,Vec3f);
 +        extern u32 perform_water_full_step(struct MarioState*,Vec3f);
@@ -12470,21 +12515,21 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        }
 +    }
 +    smb_host_inhale_prepare(&cmd,active&&!hosted&&!water_active);
-@@ -823,0 +2691,2 @@ int smb_host_frame(struct MarioState* m) {
+@@ -823,0 +2696,2 @@ int smb_host_frame(struct MarioState* m) {
 +        int plunging=(snapshot.abilities&SMB_HEAVY_BOX_IMPACT)&&!snapshot.grounded&&snapshot.vy<0;
 +        unsigned feedback_before=snapshot.abilities;
-@@ -833 +2702,4 @@ int smb_host_frame(struct MarioState* m) {
+@@ -833 +2707,4 @@ int smb_host_frame(struct MarioState* m) {
 -        cmd.flags&=32|SMB_ENV_WATER|SMB_ENV_HOSTED;
 +        smb_host_move_feedback(m,feedback_before);
 +        smb_host_heavy_box_contact(plunging);
 +        smb_host_inhale_finish(m);
 +        cmd.flags&=32|SMB_ENV_WATER|SMB_ENV_HOSTED|SMB_ENV_NO_LEDGE;
-@@ -842 +2714 @@ int smb_host_frame(struct MarioState* m) {
+@@ -842 +2719 @@ int smb_host_frame(struct MarioState* m) {
 -        if(getenv("SMB_SMOKE")&&frames>= (unsigned)atoi(getenv("SMB_SMOKE_FRAMES")?:"180")) {
 +        if(getenv("SMB_SMOKE")&&character_menu_open!=3&&frames>= (unsigned)atoi(getenv("SMB_SMOKE_FRAMES")?:"180")) {
-@@ -850,0 +2723 @@ int smb_host_frame(struct MarioState* m) {
+@@ -850,0 +2728 @@ int smb_host_frame(struct MarioState* m) {
 +    Vec3f previous_position;memcpy(previous_position,m->pos,sizeof previous_position);
-@@ -856,2 +2729,29 @@ int smb_host_frame(struct MarioState* m) {
+@@ -856,2 +2734,29 @@ int smb_host_frame(struct MarioState* m) {
 -    if(!was_grounded&&snapshot.grounded&&fall_speed<-.5f) {
 -        play_mario_landing_sound(m,fall_speed< -3?SOUND_ACTION_TERRAIN_HEAVY_LANDING:SOUND_ACTION_TERRAIN_LANDING);
 +    stream_floor_correction=0;
@@ -12516,17 +12561,17 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        play_mario_landing_sound(m,heavy?SOUND_ACTION_TERRAIN_HEAVY_LANDING:SOUND_ACTION_TERRAIN_LANDING);
 +        if(getenv("SMB_SMOKE")&&getenv("SMB_SOUND_TRACE"))
 +            fprintf(stderr,"SMB TERRAIN LAND kind=%u speed=%.3f heavy=%d\n",snapshot.kind,fall_speed,heavy);
-@@ -880,0 +2781 @@ int smb_host_frame(struct MarioState* m) {
+@@ -880,0 +2786 @@ int smb_host_frame(struct MarioState* m) {
 +    smb_try_overhead_grab(m,cmd.buttons,fmaxf(fall_speed,snapshot.vy));
-@@ -882,0 +2784 @@ int smb_host_frame(struct MarioState* m) {
+@@ -882,0 +2789 @@ int smb_host_frame(struct MarioState* m) {
 +    int door_transition=smb_door_approach(m,&cmd);
-@@ -900 +2802 @@ int smb_host_frame(struct MarioState* m) {
+@@ -900 +2807 @@ int smb_host_frame(struct MarioState* m) {
 -    if(getenv("SMB_SMOKE")&&frames>=smoke_limit) {fprintf(stderr,"SMB HOST SMOKE COMPLETE frames=%u\n",frames);
 +    if(getenv("SMB_SMOKE")&&character_menu_open!=3&&frames>=smoke_limit) {fprintf(stderr,"SMB HOST SMOKE COMPLETE frames=%u\n",frames);
-@@ -906 +2808 @@ int smb_host_frame(struct MarioState* m) {
+@@ -906 +2813 @@ int smb_host_frame(struct MarioState* m) {
 -    return 1;
 +    return !door_transition;
-@@ -909,0 +2812,72 @@ extern void smb_gl_composite(const float*,const float*,const unsigned char*,unsi
+@@ -909,0 +2817,72 @@ extern void smb_gl_composite(const float*,const float*,const unsigned char*,unsi
 +extern void smb_gl_composite_f16(const void*,const float*,const unsigned char*,unsigned,unsigned,int);
 +extern void smb_gl_composite_mapped(const SmbMappedFrame*,int);
 +extern void smb_gl_composite_region(const SmbRegionFrame*);
@@ -12599,9 +12644,9 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +     * a Dawn mapping alive across the next render or library shutdown. */
 +    embedded_release_mapped();return 1;
 +}
-@@ -911 +2884,0 @@ extern void smb_gl_composite(const float*,const float*,const unsigned char*,unsi
+@@ -911 +2889,0 @@ extern void smb_gl_composite(const float*,const float*,const unsigned char*,unsi
 -static unsigned smb_title_frames;
-@@ -928,0 +2902,12 @@ void smb_host_render_title(unsigned w,unsigned h) {
+@@ -928,0 +2907,12 @@ void smb_host_render_title(unsigned w,unsigned h) {
 +static void smb_title_timing(Uint64 begin,int fast,unsigned w,unsigned h) {
 +    if(!getenv("SMB_GPU_TIMING"))return;
 +    static unsigned count;static Uint64 last;static double render[60],period[60];
@@ -12614,14 +12659,14 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        fprintf(stderr,"SMB TITLE PERFORMANCE path=%s frames=60 render_median_ms=%.3f render_p95_ms=%.3f period_median_ms=%.3f size=%ux%u\n",fast?"mapped":"legacy-float",r[30],r[56],p[30],w,h);
 +    }
 +}
-@@ -931,2 +2916 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
+@@ -931,2 +2921 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
 -    static unsigned capacity;static float *color,*depth;static unsigned char* transmission;
 -    if(w*h>capacity){capacity=w*h;color=realloc(color,capacity*16);depth=realloc(depth,capacity*4);transmission=realloc(transmission,capacity*4);if(!color||!depth||!transmission)exit(2);}
 +    Uint64 title_begin=SDL_GetPerformanceCounter();
-@@ -936 +2920 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
+@@ -936 +2925 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
 -    request.projection[0]=f*h/w;request.projection[2]=0;request.projection[5]=f;
 +    request.projection[0]=f*h/w;request.projection[5]=f;
-@@ -938,0 +2923,7 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
+@@ -938,0 +2928,7 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
 +    if(smb_render_mapped(&request,2)) {
 +        if(getenv("SMB_TITLE_PREVIEW")&&smb_title_frames==21)fprintf(stderr,"SMB TITLE FIGHTER pixels=%u transfer=mapped\n",smb_title_transfer_pixels);
 +        smb_title_timing(title_begin,1,w,h);return;
@@ -12629,12 +12674,12 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    /* Retain the original float transfer as a compatibility/diagnostic fallback. */
 +    static unsigned capacity;static float *color,*depth;static unsigned char* transmission;
 +    if(w*h>capacity){capacity=w*h;color=realloc(color,capacity*16);depth=realloc(depth,capacity*4);transmission=realloc(transmission,capacity*4);if(!color||!depth||!transmission)exit(2);}
-@@ -940,2 +2931,2 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
+@@ -940,2 +2936,2 @@ void smb_host_title_frame(unsigned w,unsigned h,float yaw) {
 -    static unsigned title_frame;if(++title_frame==21){unsigned pixels=0;for(unsigned i=0;i<w*h;i++)if(fabsf(color[i*4])+fabsf(color[i*4+1])+fabsf(color[i*4+2])>.05f)pixels++;fprintf(stderr,"SMB TITLE FIGHTER pixels=%u\n",pixels);}
 -    smb_gl_composite(color,depth,transmission,w,h,1);
 +    if(smb_title_frames==21){unsigned pixels=0;for(unsigned i=0;i<w*h;i++)if(fabsf(color[i*4])+fabsf(color[i*4+1])+fabsf(color[i*4+2])>.05f)pixels++;fprintf(stderr,"SMB TITLE FIGHTER pixels=%u\n",pixels);}
 +    smb_gl_composite(color,depth,transmission,w,h,1);smb_title_timing(title_begin,0,w,h);
-@@ -944,0 +2936,28 @@ static int smb_hud_pending;
+@@ -944,0 +2941,28 @@ static int smb_hud_pending;
 +static float smb_hud_alpha=1;
 +static void smb_host_render_root(SmbRender* request) {
 +#ifdef SMB_COOP_CAMPAIGN
@@ -12663,12 +12708,12 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    (void)request;
 +#endif
 +}
-@@ -946 +2965 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -946 +2970 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 -    if(!embedded_render||!gMarioState||host_dead)return;
 +    if(!embedded_render||!gMarioState||(host_dead&&gMarioState->action!=ACT_DROWNING))return;
-@@ -950 +2968,0 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -950 +2973,0 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 -    if(w*h>capacity){capacity=w*h;rgba=realloc(rgba,capacity*16);depth=realloc(depth,capacity*4);transmission=realloc(transmission,capacity*4);if(!rgba||!depth||!transmission)exit(2);}
-@@ -952,2 +2970,23 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -952,2 +2975,23 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 -    request.flags=active?((gMarioState->action==ACT_FLYING||(gMarioState->action&ACT_FLAG_RIDING_SHELL))?1:0):5;request.yaw=gMarioState->faceAngle[1]*(6.28318530718f/65536.f);
 -    for(int axis=0;axis<3;axis++)request.position[axis]=gMarioState->pos[axis]*.1f;
 +    request.flags=active?((smb_vine_live()||gMarioState->action==ACT_FLYING||(gMarioState->action&ACT_FLAG_RIDING_SHELL))?1:0):5;smb_host_presentation_transform(request.position,&request.yaw);
@@ -12694,7 +12739,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +            if(paused_frames==90)gPauseScreenMode=1; /* Same result as choosing Continue in the real pause menu. */
 +        }else if(paused_frames>=90&&snapshot.sequence>paused_sequence){fprintf(stderr,"SMB PAUSE RESUMED native_ticks=%u\n",snapshot.sequence);paused_frames=0;}
 +    }
-@@ -968,3 +3007,7 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -968,3 +3012,7 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 -    if(embedded_render(&request,rgba,depth,transmission)){fprintf(stderr,"SMB HOST FAIL native render\n");exit(2);}
 -    smb_gl_composite(rgba,depth,transmission,w,h,0);
 -    smb_hud_request=request;smb_hud_request.flags=2|(request.flags&4);smb_hud_pending=1;
@@ -12705,10 +12750,10 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        if(status){fprintf(stderr,"SMB HOST FAIL native render\n");exit(2);}
 +        if(half)smb_gl_composite_f16(rgba,depth,transmission,w,h,0);else smb_gl_composite(rgba,depth,transmission,w,h,0);
 +    }
-@@ -992 +3035 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -992 +3040 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 -    if(frames++%90==0) {
 +    if(frames++%90==0&&!half) {
-@@ -1000,0 +3044,23 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
+@@ -1000,0 +3049,23 @@ void smb_host_render_native(const float* view,const float* projection,unsigned w
 +int smb_host_bowser_health(void);
 +unsigned smb_host_bowser_max_health(void);
 +int smb_host_bowser_hud_row(void);
@@ -12732,7 +12777,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    if(before){unsigned changed=0;glReadPixels(x,y,size,size,GL_RGBA,GL_UNSIGNED_BYTE,after);for(int p=0;p<size*size;p++)if(abs((int)before[p*4]-after[p*4])+abs((int)before[p*4+1]-after[p*4+1])+abs((int)before[p*4+2]-after[p*4+2])>6)changed++;
 +        fprintf(stderr,"SMB HUD STOCK TRACE level=%d action=%08x model_visible=%d invinc=%d changed_pixels=%u\n",gCurrLevelNum,gMarioState->action,!!(gMarioState->marioObj->header.gfx.node.flags&GRAPH_RENDER_ACTIVE)&&!(gMarioState->marioObj->header.gfx.node.flags&GRAPH_RENDER_INVISIBLE),gMarioState->invincTimer,changed);free(before);free(after);}
 +}
-@@ -1002,0 +3069,13 @@ void smb_host_render_hud(void) {
+@@ -1002,0 +3074,13 @@ void smb_host_render_hud(void) {
 +    int boss_health=smb_host_bowser_health();
 +    int boss_row=boss_health>=0?smb_host_bowser_hud_row():0;
 +    if(boss_health>=0) {
@@ -12746,7 +12791,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        smb_hud_request.flags|=SMB_RENDER_MELEE_PAUSE;
 +        smb_pause_stick(smb_hud_request.position);
 +    }
-@@ -1003,0 +3083,10 @@ void smb_host_render_hud(void) {
+@@ -1003,0 +3088,10 @@ void smb_host_render_hud(void) {
 +    static unsigned cached_sequence=UINT32_MAX,cached_w,cached_h;
 +    static int cached_boss_health=-1,cached_boss_row,cached_pause_visible;
 +    static float cached_pause_stick[2];
@@ -12757,7 +12802,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    if(smb_half_transfer()&&!getenv("SMB_GPU_NO_HUD_CACHE")&&(same_sequence||defer)&&cached_boss_health==boss_health&&cached_boss_row==boss_row&&cached_pause_visible==pause_visible&&same_stick&&cached_w==w&&cached_h==h) {
 +        smb_gl_composite_cached(w,h,1);return;
 +    }
-@@ -1005,2 +3094,6 @@ void smb_host_render_hud(void) {
+@@ -1005,2 +3099,6 @@ void smb_host_render_hud(void) {
 -    if(w*h>capacity){capacity=w*h;color=realloc(color,capacity*16);depth=realloc(depth,capacity*4);transmission=realloc(transmission,capacity*4);if(!color||!depth||!transmission)exit(2);}
 -    if(embedded_render(&smb_hud_request,color,depth,transmission)){fprintf(stderr,"SMB HOST FAIL HUD render\n");exit(2);}
 +    int half=smb_half_transfer(),mapped=smb_render_mapped(&smb_hud_request,1);
@@ -12766,15 +12811,15 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        int status=half?embedded_render_f16(&smb_hud_request,color,depth,transmission):embedded_render(&smb_hud_request,color,depth,transmission);
 +        if(status){fprintf(stderr,"SMB HOST FAIL HUD render\n");exit(2);}
 +    }
-@@ -1018 +3111,3 @@ void smb_host_render_hud(void) {
+@@ -1018 +3116,3 @@ void smb_host_render_hud(void) {
 -    smb_gl_composite(color,depth,transmission,w,h,1);
 +    if(!mapped){if(half)smb_gl_composite_f16(color,depth,transmission,w,h,1);else smb_gl_composite(color,depth,transmission,w,h,1);}
 +    cached_sequence=snapshot.sequence;cached_w=w;cached_h=h;cached_boss_health=boss_health;cached_boss_row=boss_row;cached_pause_visible=pause_visible;
 +    if(pause_visible)memcpy(cached_pause_stick,smb_hud_request.position,sizeof cached_pause_stick);
-@@ -1034 +3129 @@ void smb_host_render_hud(void) {
+@@ -1034 +3134 @@ void smb_host_render_hud(void) {
 -    if(++portrait_frames==90) {
 +    if(++portrait_frames==90&&!half) {
-@@ -1042,0 +3138,312 @@ void smb_host_render_hud(void) {
+@@ -1042,0 +3143,312 @@ void smb_host_render_hud(void) {
 +#include "sm64_pause.inc"
 +#include "sm64_inhale.inc"
 +
@@ -13087,12 +13132,12 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    }
 +    return 1;
 +}
-@@ -1044,0 +3452 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1044,0 +3457 @@ void smb_host_post_interactions(struct MarioState* m) {
 +    smb_eyerok_attack_player(m);
-@@ -1047 +3455 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1047 +3460 @@ void smb_host_post_interactions(struct MarioState* m) {
 -        if(m->hurtCounter) {
 +        if(m->hurtCounter&&m->action!=ACT_LAVA_BOOST) {
-@@ -1049,0 +3458,7 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1049,0 +3463,7 @@ void smb_host_post_interactions(struct MarioState* m) {
 +            /* Amp contact has already delivered the native launch. Letting
 +             * land shock run on the host would resume just inside the floor
 +             * with a fresh Fall pose and discard that launch and its ECB. */
@@ -13100,11 +13145,11 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +                set_mario_action(m,snapshot.grounded?ACT_IDLE:ACT_FREEFALL,0);
 +                if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB AMP NATIVE HIT frame=%u floor=%.2f\n",frames,m->floorHeight);
 +            }
-@@ -1056 +3471,2 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1056 +3476,2 @@ void smb_host_post_interactions(struct MarioState* m) {
 -    if(active&&(snapshot.grab_active||native_grab_target)&&mario_check_object_grab(m)) {
 +    if(active&&!(snapshot.abilities&(SMB_INHALE_ACTIVE|SMB_INHALE_OCCUPIED))&&
 +       (snapshot.grab_active||native_grab_target)&&mario_check_object_grab(m)) {
-@@ -1061 +3477,9 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1061 +3482,9 @@ void smb_host_post_interactions(struct MarioState* m) {
 -            set_mario_animation(m,m->marioBodyState->grabPos==GRAB_POS_HEAVY_OBJ?MARIO_ANIM_GRAB_HEAVY_OBJECT:MARIO_ANIM_PICK_UP_LIGHT_OBJ);
 +            if(water_active&&m->heldObj->behavior==segmented_to_virtual(bhvKoopaShellUnderwater)) {
 +                /* The native grab already selected and held the shell. Enter
@@ -13115,7 +13160,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +            } else {
 +                set_mario_animation(m,m->marioBodyState->grabPos==GRAB_POS_HEAVY_OBJ?MARIO_ANIM_GRAB_HEAVY_OBJECT:MARIO_ANIM_PICK_UP_LIGHT_OBJ);
 +            }
-@@ -1067,0 +3492,13 @@ void smb_host_post_interactions(struct MarioState* m) {
+@@ -1067,0 +3497,13 @@ void smb_host_post_interactions(struct MarioState* m) {
 +/* Held jumps use host collision/gravity, but the stock "without turn" path
 + * fixes facing and limits side movement. Steer a bounded horizontal velocity
 + * toward the actual analog direction, with no change to flight time. */
@@ -13129,7 +13174,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    if(mag>.1f){s16 turn=m->intendedYaw-m->faceAngle[1];m->faceAngle[1]+=(s16)fmaxf(-4096,fminf(4096,turn));}
 +    return 1;
 +}
-@@ -1127,0 +3565,11 @@ int smb_host_owns_collision(void) { return embedded_step&&active; }
+@@ -1127,0 +3570,11 @@ int smb_host_owns_collision(void) { return embedded_step&&active; }
 +static struct {struct Object* owner;unsigned generation,frame;float position[3];s16 angles[3];} smb_hang_anchor;
 +static void smb_hanging_displacement(struct MarioState* m) {
 +    struct Object* o=smb_hang_anchor.owner;
@@ -13141,7 +13186,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +    for(unsigned k=0;k<3;k++)m->pos[k]=next[k]+(&o->oPosX)[k];
 +    if(getenv("SMB_SMOKE")&&getenv("SMB_PLATFORM_TRACE"))fprintf(stderr,"SMB HANG FOLLOW frame=%u object=%u delta=%.3f,%.3f,%.3f\n",frames,(unsigned)(o-gObjectPool),m->pos[0]-snapshot.x*10,m->pos[1]-snapshot.y*10,m->pos[2]-snapshot.z*10);
 +}
-@@ -1129,4 +3577,8 @@ struct Object* smb_host_hanging_platform(void) {
+@@ -1129,4 +3582,8 @@ struct Object* smb_host_hanging_platform(void) {
 -    if(!embedded_step||!active||!smb_attached()||!embedded_support)return NULL;
 -    float point[3];struct Surface* floor=NULL;
 -    if(!embedded_support(point))find_floor(point[0]*10,point[1]*10,point[2]*10,&floor);
@@ -13154,7 +13199,7 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        for(unsigned k=0;k<3;k++)smb_hang_anchor.position[k]=(&owner->oPosX)[k];
 +        smb_hang_anchor.angles[0]=owner->oFaceAnglePitch;smb_hang_anchor.angles[1]=owner->oFaceAngleYaw;smb_hang_anchor.angles[2]=owner->oFaceAngleRoll;}
 +    return owner;
-@@ -1135,0 +3588,15 @@ int smb_host_sound(unsigned sound) {
+@@ -1135,0 +3593,15 @@ int smb_host_sound(unsigned sound) {
 +    /* Peach's opening letter shares bank 2 with Mario. Match only her sample
 +     * identity, allowing its normal priority/flag variants through. */
 +    if((sound&0xf0ff0000u)==(SOUND_PEACH_DEAR_MARIO&0xf0ff0000u)){
@@ -13170,14 +13215,14 @@ index feca8092e2b0ef4276be98053a43f5c557d0a330..fefdd95e694a83ee3bef6fd46798a258
 +        if(getenv("SMB_SOUND_TRACE"))fprintf(stderr,"SMB WORLD SOUND suppressed=host_player_voice sound=%08x\n",sound);
 +        return 1;
 +    }
-@@ -1158,0 +3626,6 @@ void smb_host_thrown(struct MarioState* m) {
+@@ -1158,0 +3631,6 @@ void smb_host_thrown(struct MarioState* m) {
 +int smb_host_recovery_heart(struct MarioState* m,int picked_up) {
 +    if(!embedded_recovery_heart||m!=gMarioState)return 0;
 +    if(picked_up&&m->health>=0x100)embedded_recovery_heart();
 +    return 1;
 +}
 +
-@@ -1165,0 +3639,8 @@ void smb_host_coin(struct MarioState* m,int value) {
+@@ -1165,0 +3644,8 @@ void smb_host_coin(struct MarioState* m,int value) {
 +int smb_host_camera_feedback_allowed(void) {
 +    if(!embedded_step)return 1;
 +    int intentional=fabsf(controller_look[0])>.3f||fabsf(controller_look[1])>.3f||controller_vertical||
@@ -15826,12 +15871,17 @@ index cddbe9e505702699f739d0545bf3b46b05d2b6de..75aa531fdfe014daeb987b99c28f7fe3
 +    cases=[('unlocked-profile','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
 +        ('unlocked-reload','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
 diff --git a/outputs/sm64-melee-lab/native/verify_rounds.py b/outputs/sm64-melee-lab/native/verify_rounds.py
-index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..473f16b35ef6ad18e4d9ff19178f07e06785ea94 100644
+index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..d1e6803eba3cf5b950edb071717b12494c867338 100644
 --- a/outputs/sm64-melee-lab/native/verify_rounds.py
 +++ b/outputs/sm64-melee-lab/native/verify_rounds.py
 @@ -16,0 +17 @@ PREFIX = r'''
 +#define _POSIX_C_SOURCE 200809L
-@@ -178,0 +180,12 @@ int main(void) {
+@@ -162,0 +164,4 @@ enum {SDL_SCANCODE_F6=63,SDL_SCANCODE_F7,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCA
++enum {SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_B,SDL_CONTROLLER_BUTTON_X,SDL_CONTROLLER_BUTTON_Y,
++      SDL_CONTROLLER_BUTTON_START,SDL_CONTROLLER_BUTTON_DPAD_LEFT,SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
++      SDL_CONTROLLER_BUTTON_DPAD_UP,SDL_CONTROLLER_BUTTON_DPAD_DOWN};
++enum {START_BUTTON=1,A_BUTTON=2,B_BUTTON=4,L_CBUTTONS=8,R_CBUTTONS=16,U_CBUTTONS=32,D_CBUTTONS=64};
+@@ -178,0 +184,22 @@ int main(void) {
 +    /* Dropping, browsing away and returning must preserve the shared form
 +     * without substituting Sheik for Link or mixing player costumes. */
 +    int cell=19, outfit=3, saved=0;
@@ -15844,14 +15894,25 @@ index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..473f16b35ef6ad18e4d9ff19178f07e0
 +    assert(smb_select_row(cell,1)==32&&smb_select_row(cell,0)==19&&outfit==3);
 +    smb_select_pick(&cell,12,NULL,&saved);
 +    assert(smb_select_row(cell,1)==12&&saved==3);
-@@ -223 +236,5 @@ def main():
++    /* Start confirms the castle selection. Only a new press can pause. */
++    unsigned start=1u<<SDL_CONTROLLER_BUTTON_START;
++    character_menu_open=3;
++    smb_host_castle_consume_start();
++    assert(!smb_host_camera_pad(start));
++    character_menu_open=0;
++    assert(!smb_host_camera_pad(start));
++    assert(smb_host_camera_pad(start|(1u<<SDL_CONTROLLER_BUTTON_A))==A_BUTTON);
++    assert(!smb_host_camera_pad(0));
++    assert(smb_host_camera_pad(start)==START_BUTTON);
+@@ -223 +250,6 @@ def main():
 -    input_source = INPUT_PREFIX + ready + key + close + INPUT_TEST
 +    cpu = (HERE / "sm64_cpu_settings.inc").read_text()
 +    cpu_rules = cpu[cpu.index("static int smb_cpu_value("):cpu.index("static unsigned smb_cpu_encounter_count(")]
 +    selector = (HERE / "sm64_character_select.inc").read_text(encoding="utf-8")
 +    form = selector[selector.index("enum { SMB_ZELDA_CELL"):selector.index("static void smb_select_named(")]
-+    input_source = INPUT_PREFIX + ready + key + close + form + INPUT_TEST
-@@ -227 +244 @@ def main():
++    pad = bridge[bridge.index("static int castle_start_consumed;"):bridge.index('#include "sm64_options.inc"')]
++    input_source = INPUT_PREFIX + ready + key + close + form + pad + INPUT_TEST
+@@ -227 +259 @@ def main():
 -        test.write_text(PREFIX + wave + plan + placement + rounds + TEST)
 +        test.write_text(PREFIX + cpu_rules + wave + plan + placement + rounds + TEST)
 diff --git a/outputs/sm64-melee-lab/release/InstallHelper.swift b/outputs/sm64-melee-lab/release/InstallHelper.swift

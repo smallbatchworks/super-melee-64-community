@@ -410,6 +410,8 @@ static void smb_select_token_draw(GLuint atlas,const SmbSelectToken* t) {
     smb_select_sprite(atlas,t->x-half,t->y-half,SMB_TOKEN_SIZE,SMB_TOKEN_SIZE,300,3760,128,128,512,4096);
 }
 
+/* P1's shared slot follows the player into the castle for this game session. */
+static int smb_player_sheik, smb_player_form_costume;
 #include "sm64_castle_menu.inc"
 static void smb_host_select(SDL_Window* window,int runtime) {
     if(runtime==3){smb_host_castle_menu(window);return;}
@@ -776,6 +778,8 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     fprintf(stderr,"SMB SELECT RECORD enabled=%d toggle=F9\n",record);
     smb_cpu_settings_apply(cpu_limit,cpu_level,1);
     if(course){setenv("SMB_DIFFICULTY",encounter_modes[encounter_mode],1);cpus=encounter_mode==2?0:cpu_limit;fprintf(stderr,"SMB SELECT MODE name=%s\n",encounter_modes[encounter_mode]);}
+    smb_player_sheik=sheik[0];
+    smb_player_form_costume=pick[0]==SMB_ZELDA_CELL?costume:form_costume;
     char text[64],lineup[64]={0},enemies[128]={0};
     for(int i=0;i<=cpus;i++) {
         SmbSelectCell* c=&cells[smb_select_row(pick[i],sheik[i])];const char* name=c->name;unsigned character=c->character;

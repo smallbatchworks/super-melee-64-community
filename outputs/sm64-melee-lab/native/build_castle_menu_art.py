@@ -7,7 +7,10 @@ def build(root,cache,characters):
     from build_selection_art import Archive,menu_face,menu_font_path
     hud=root/'work/melee-embedded/assets/M3dHud.dat'
     font_sources=[path for path in (menu_font_path(),menu_font_path(body=True)) if path]
-    digest=hashlib.sha256(Path(__file__).read_bytes()+Path(__file__).with_name('build_selection_art.py').read_bytes()+hud.read_bytes()+b''.join(p.read_bytes() for p in font_sources)).hexdigest()
+    # Both hosts share the same menu. Classic extracts the original HUD star
+    # from the player's ROM before the menu build runs.
+    star=root/'work/sm64ex-source/textures/segment2/segment2.05C00.rgba16.png'
+    digest=hashlib.sha256(Path(__file__).read_bytes()+Path(__file__).with_name('build_selection_art.py').read_bytes()+hud.read_bytes()+star.read_bytes()+b''.join(p.read_bytes() for p in font_sources)).hexdigest()
     output=cache/'castle-menu.bin';stamp=cache/'castle-menu.sha256'
     if output.exists() and stamp.exists() and stamp.read_text()==digest:return output
     atlas=Image.new('RGBA',(2048,1024));widths=[]
@@ -22,6 +25,9 @@ def build(root,cache,characters):
             # Linear filtering must never pick up the neighboring glyph cell.
             d.rectangle((0,0,63,63),outline=(0,0,0,0),width=1)
             atlas.alpha_composite(tile,((code%16)*64,bank*512+(code//16)*64))
+    with Image.open(star) as icon:
+        assert icon.size==(16,16)
+        atlas.paste(icon.convert('RGBA'),(1664,16))
     a=Archive(hud);joint=a.public['Eblm_matanim_joint'];mat=a.u32(joint+8);tex=a.u32(mat+8);table=a.u32(tex+12)
     count=struct.unpack_from('>H',a.data,tex+20)[0]
     assert count==18

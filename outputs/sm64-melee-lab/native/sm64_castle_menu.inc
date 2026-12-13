@@ -110,6 +110,41 @@ static void smb_castle_arrow(float x,float y,int right,float size){
 }
 
 
+static void smb_castle_slashes(float x,float y,float h){
+    glDisable(GL_TEXTURE_2D);glBegin(GL_QUADS);
+    for(int i=0;i<3;i++,x+=h*.36f){
+        glColor4f(.54f+i*.23f,.07f+i*.06f,.19f+i*.05f,1);
+        glVertex2f(x+h*.27f,y);glVertex2f(x+h*.5f,y);
+        glVertex2f(x+h*.23f,y+h);glVertex2f(x,y+h);
+    }
+    glEnd();
+}
+static void smb_castle_section(GLuint font,const char* name,float y){
+    smb_select_rect(438,y+9,179,19,.035f,.046f,.09f,.88f);
+    smb_castle_slashes(446,y+12,13);
+    smb_castle_title(font,name,531,y+10,16);
+    smb_select_rect(438,y+29,179,1,.94f,.16f,.26f,1);
+}
+static void smb_castle_fighter_backdrop(void){
+    /* Match the P1 portrait card. Fade its diagonal lines toward the center. */
+    glDisable(GL_TEXTURE_2D);glBegin(GL_QUADS);
+    glColor4f(.34f,.075f,.17f,1);
+    glVertex2f(51,110);glVertex2f(427,110);
+    glColor4f(.055f,.046f,.11f,1);
+    glVertex2f(427,318);glVertex2f(51,318);
+    glEnd();
+    glBegin(GL_LINES);
+    for(int i=1;i<=13;i++){
+        float d=i*12;
+        glColor4f(1,.26f,.36f,.36f-i*.021f);
+        glVertex2f(51,114+d);glVertex2f(51+d,114);
+        glVertex2f(427-d,318);glVertex2f(427,318-d);
+    }
+    glEnd();
+    smb_castle_plate(50,62,378,52,0,1);
+    smb_select_rect(51,113,369,1,1,.4f,.46f,.9f);
+}
+
 /* Every normal presentation, including Smooth's interpolated frames, receives
  * the overlay before the single existing swap. No separate menu framebuffer. */
 void smb_host_castle_draw(void) {
@@ -126,18 +161,15 @@ void smb_host_castle_draw(void) {
     int pad=menu->pad!=NULL,action=menu->action,unlocked=smb_host_castle_can_enter();
     unsigned count=menu->cells[menu->selected].costumes;
     int hover=smb_castle_hit(menu->mx,menu->my,count);
-    for(int i=0;i<3;i++){
-        int x=52+8*i;
-        glDisable(GL_TEXTURE_2D);glColor4f(.55f+i*.2f,.08f,.18f,1);glBegin(GL_QUADS);
-        glVertex2f(x+6,21);glVertex2f(x+11,21);glVertex2f(x+5,43);glVertex2f(x,43);glEnd();
-    }
+    smb_castle_slashes(52,21,22);
+    smb_castle_slashes(400,21,22);
     smb_castle_title(font,"CASTLE FIGHTER ROOM",239,18,30);
     smb_castle_plate(488,20,130,30,action==2||hover==42,0);
     smb_castle_key(font,pad?"B":"ESC",496,27,30);
     smb_castle_bold(font,"BACK TO GAME",568,29,12,1);
 
     smb_castle_plate(50,62,378,323,0,0);
-    smb_select_rect(52,64,374,51,.16f,.21f,.33f,.68f);
+    smb_castle_fighter_backdrop();
     unsigned emblem=menu->entries[menu->selected].emblem;
     smb_select_sprite(font,72,69,49,41,1024+(emblem%6)*96+.5f,(emblem/6)*80+.5f,95,79,2048,1024);
     const char* brands[]={"F-ZERO","DONKEY KONG","STAR FOX","GAME AND WATCH","ICE CLIMBERS","KIRBY","SUPER MARIO","METROID","MOTHER","POKEMON","SUPER SMASH BROS","NINTENDO","YOSHI","THE LEGEND OF ZELDA","NINTENDO","NINTENDO","NINTENDO","SONIC THE HEDGEHOG"};
@@ -146,14 +178,14 @@ void smb_host_castle_draw(void) {
     char value[48];
     snprintf(value,sizeof value,"%02d / 33",menu->selected+1);
     smb_castle_text(font,value,385,84,11,1);
-    glDisable(GL_TEXTURE_2D);glColor4f(.38f,.51f,.77f,.15f);smb_select_emblem(239,215,97);
+    glDisable(GL_TEXTURE_2D);glColor4f(1,.52f,.47f,.13f);smb_select_emblem(239,215,97);
     smb_select_portrait(menu->portraits,167.4f,119,143.2f,198,menu->costume,menu->selected);
     for(int side=0;side<2;side++){
         int x=side?367:111;
         if(hover==1+side)smb_select_round_gradient(x-17,196,34,40,6,.41f,.33f,.16f);
         smb_castle_arrow(x,216,side,13);
     }
-    smb_select_rect(67,318,344,1,.46f,.57f,.76f,.5f);
+    smb_select_rect(51,318,376,1,.93f,.21f,.29f,.9f);
     float first=smb_castle_alt_start(count);
     for(unsigned k=0;k<count;k++){
         float x=first+k*41;
@@ -169,7 +201,7 @@ void smb_host_castle_draw(void) {
     for(int i=0;i<3;i++)smb_castle_arrow(382+i*10,412,1,7);
 
     smb_castle_plate(437,62,181,223,0,0);
-    smb_castle_title(font,"CPU OPPONENTS",528,73,17);
+    smb_castle_section(font,"CPU OPPONENTS",62);
     for(int i=0;i<2;i++){
         int y=99+i*66;
         smb_castle_key(font,pad?(i?"LT / RT":"LB / RB"):(i?"L":"N"),453,y,48);
@@ -178,20 +210,18 @@ void smb_host_castle_draw(void) {
         snprintf(value,sizeof value,"%d",i?menu->cpu_level:menu->cpu_count);
         smb_castle_bold(font,!i&&!menu->cpu_count?"OFF":value,528,y+29,19,1);
         smb_castle_arrow(467,y+38,0,7);smb_castle_arrow(589,y+38,1,7);
+        int n=i?9:4,pos=i?menu->cpu_level-1:menu->cpu_count;
+        for(int k=0;k<n;k++)
+            smb_select_rect(528-4*n+k*8+1,y+49,6,1.5f,1,.8f,.26f,k==pos?1:.22f);
     }
     smb_castle_plate(448,233,160,31,action==5||hover==43,action==5||hover==43);
     smb_castle_title(font,"APPLY CPUS",528,241,15);
     if(menu->cpu_error)smb_castle_bold(font,menu->cpu_error==-2?"HOST IN OTHER AREA":"COULD NOT APPLY",528,268,10,1);
 
     smb_castle_plate(437,297,181,132,action==1||hover==41,0);
-    smb_castle_title(font,"CASTLE PORTAL",528,308,17);
-    glDisable(GL_TEXTURE_2D);glColor4f(unlocked?1:.49f,unlocked?.82f:.55f,unlocked?.27f:.65f,1);
-    glBegin(GL_TRIANGLE_FAN);glVertex2f(473,355);
-    for(int i=0;i<=10;i++){
-        float a=i*6.2831853f/10-1.5707963f,r=i%2?8.f:17.f;
-        glVertex2f(473+cosf(a)*r,355+sinf(a)*r);
-    }
-    glEnd();
+    smb_castle_section(font,"CASTLE PORTAL",297);
+    /* Preserve the visible bounds of the previous 17-unit radius star. */
+    smb_select_sprite(font,457,338,32,31.5f,1664,16,16,16,2048,1024);
     smb_castle_bold(font,"SUNLIGHT TOWER",548,338,14,1);
     snprintf(value,sizeof value,"%d STARS REQUIRED",smb_host_castle_requirement());
     smb_castle_text(font,unlocked?"AVAILABLE":value,548,360,10,1);
@@ -237,7 +267,7 @@ static void smb_host_castle_menu(SDL_Window* window) {
     int selected=0,costume=getenv("SMB_PLAYER_COSTUME")?atoi(getenv("SMB_PLAYER_COSTUME")):0,action=0,done=0,changed=0;
     for(int i=0;i<33;i++)if(getenv("MELEE3D_NATIVE_CHARACTER")&&!strcmp(cells[i].name,getenv("MELEE3D_NATIVE_CHARACTER")))selected=i;
     if(costume<0||costume>=(int)cells[selected].costumes)costume=0;
-    SDL_GameController* pad=NULL;unsigned blocked=0;unsigned trigger_latch=0;float mx=398,my=412;
+    SDL_GameController* pad=NULL;unsigned blocked=0;unsigned trigger_latch=0;float mx=354,my=398;
     SDL_bool relative=SDL_GetRelativeMouseMode();int cursor=SDL_ShowCursor(SDL_QUERY);
     SDL_SetRelativeMouseMode(SDL_TRUE);SDL_ShowCursor(SDL_DISABLE);
     Uint32 began=SDL_GetTicks();unsigned initial_ticks=smb_host_castle_ticks();int automated=0,previewed=0,select_tested=0;
@@ -293,7 +323,7 @@ static void smb_host_castle_menu(SDL_Window* window) {
                     case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:cpu_count=(cpu_count+1)%4;break;
                     case SDL_CONTROLLER_BUTTON_DPAD_UP:case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
                         action=smb_castle_next_action(action,e.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_UP?-1:1);
-                        session.mx=action==0?398:action==2?602:586;session.my=action==0?412:action==1?400:action==2?35:action==3?137:action==4?203:248;session.pointer=1;mx=session.mx;my=session.my;break;
+                        session.mx=action==0?354:action==2?602:586;session.my=action==0?398:action==1?400:action==2?35:action==3?137:action==4?203:248;session.pointer=1;mx=session.mx;my=session.my;break;
                     case SDL_CONTROLLER_BUTTON_BACK:
                         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB CASTLE SELECT pressed unlocked=%d\n",smb_host_castle_can_enter());
                         if(smb_host_castle_can_enter()){action=1;choose=1;}break;

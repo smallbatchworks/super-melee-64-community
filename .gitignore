@@ -19,6 +19,13 @@
 !/docs/
 /docs/*
 !/docs/*.md
+!/tools/
+/tools/*
+!/tools/mac_playtest.py
+!/tools/test_mac_playtest.py
+!/media/
+/media/*
+!/media/*.svg
 !/installer/
 /installer/*
 !/installer/Install Community Patch.cmd

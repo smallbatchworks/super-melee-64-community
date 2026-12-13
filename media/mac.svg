@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="530" height="100" viewBox="0 0 530 100" role="img">
+<title>MAC PREVIEW · APPLE SILICON  /  macOS 15+</title>
+<defs>
+<linearGradient id="bg" x2=".85" y2="1"><stop stop-color="#293e62"/><stop offset="1" stop-color="#070d1d"/></linearGradient>
+<linearGradient id="red" x2="0" y2="1"><stop stop-color="#ed314b"/><stop offset="1" stop-color="#850e2e"/></linearGradient>
+<linearGradient id="gold" x2="0" y2="1"><stop stop-color="#ffea98"/><stop offset="1" stop-color="#efa626"/></linearGradient>
+<pattern id="hatch" patternUnits="userSpaceOnUse" width="42" height="42"><path d="M0 42L42 0" stroke="#badcff" opacity=".11"/></pattern>
+</defs>
+<g font-family="Arial, Helvetica, sans-serif" font-weight="bold">
+<path d="M18 1H529V82L512 99H1V18Z" fill="url(#gold)" stroke="#121a2d" stroke-opacity=".3"/>
+<g fill="#121a2d"><path d="M46 24h9v24h12L50 65 33 48h13ZM30 67h40v6H30Z"/>
+<text x="98" y="46" font-size="32" letter-spacing="1" font-style="italic">MAC PREVIEW</text>
+<text x="99" y="74" font-size="16" letter-spacing="1.5">APPLE SILICON  /  macOS 15+</text>
+<path d="M460 32l12 18 -12 18h8l12 -18 -12 -18ZM478 32l12 18 -12 18h8l12 -18 -12 -18Z" opacity=".75"/></g></g></svg>

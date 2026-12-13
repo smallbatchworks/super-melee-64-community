@@ -1,20 +1,34 @@
-# Super Melee 64 0.7.0-beta.2 - Character Select and Adventure Update
+![Super Melee 64 Community Edition · Beta 2](media/community.svg)
 
-An unofficial community fork based on [Memelees’ Super Melee 64 0.6.0-beta.9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). The 0.7.0-beta.2 community edition supports Windows x64 and has a macOS preview for Apple Silicon. See the [original project README](https://github.com/memelees/super-melee-64/blob/v0.6.0-beta.9/README.md) for upstream development documentation.
+Take a Melee fighter through Super Mario 64’s adventure. Switch fighters in Peach’s Castle, set up CPU encounters and take on Bowser with throws, mines or direct attacks.
 
-Character Select opens on a random fighter. Both the selector and Castle Fighter Room now put controls beside each setting. Hold D-pad left or right to scroll through stages. A light squeeze of either trigger changes modes. This release also introduces Bowser stamina battles, a free pause camera and fixes for climbing, floating platforms and star celebrations.
+<p align="center">
+  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.7.0-beta.2/SuperMelee64-0.7.0-beta.2-Windows-Standalone-Setup.zip"><img src="media/windows.svg" width="47%" alt="Download Windows x64 standalone setup"></a>
+  &nbsp;
+  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.7.0-beta.2/SuperMelee64-0.7.0-beta.2-mac-source-kit.zip"><img src="media/mac.svg" width="47%" alt="Download the Apple Silicon Mac preview for macOS 15 or newer"></a>
+</p>
 
-[Read the Beta 2 release notes](docs/COMMUNITY-RELEASE-NOTES.md)
+**[Windows setup](#install-on-windows) · [Mac setup](#install-the-macos-preview) · [Release notes and checksums](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.2) · [Discussions](https://github.com/smallbatchworks/super-melee-64-community/discussions)**
 
-## What’s in this beta
+Both downloads build locally from your own **US Super Mario 64 ROM** and **USA Rev 2 Melee disc image**. Allow 20 GiB of free space and an internet connection. Back up existing saves before updating.
 
-- **Redesigned Character Select.** A new layout gives the roster, fighter portraits, costumes and adventure settings more room. The hand and token work with either a mouse or controller. The looping *Trophy Tussle* soundtrack and Melee cues for moving, placing and recalling the token and starting an adventure are loaded locally from your Melee game data.
-- **Castle Fighter Room.** Open a new menu from the sun tile in Peach’s Castle to preview and switch fighters or costumes during an adventure. Zelda and Sheik share a toggle, and the menu also gives you access to the sunlight portal when your save unlocks it.
-- **Configurable CPU opponents.** Set a limit of zero to three Melee opponents and pick an AI level from 1 to 9. Set your preferences from Character Select or adjust an active encounter in the Castle Fighter Room. Super Mario 64’s course enemies remain active when Melee CPUs are turned off.
-- **Higher resolutions and smoother frame pacing.** Choose 480p, 720p, 1080p, 1440p, 2160p (4K at 16:9), or native display resolution, in a window or fullscreen. Smooth mode provides 30, 60 and 120 FPS presentation targets and interpolates character and camera movement. The updated renderer reduces the work of drawing fighters and effects at high resolutions. Actual frame rates depend on hardware and scene complexity. Classic mode runs at 30 FPS.
-- **More ways to interact with the world.** Fighters can carry, steer and throw objects more naturally, use compatible attacks on enemies and course objects, and interact with bosses, climbing surfaces and moving platforms. Kirby and King Dedede can inhale eligible Super Mario 64 enemies and spit out certain objects. Camera, collision and animation fixes help keep these interactions consistent across the adventure.
+> **Playing on Apple Silicon?** [Join the Beta 2 playtest](https://github.com/smallbatchworks/super-melee-64-community/discussions/1). Reports from both Classic and Smooth help us check actual gameplay on Mac. The [five-minute guide](docs/MAC-PLAYTEST.md) includes an optional offline launch check.
 
-The update also fixes castle stair collision, adds overhead-grate hanging in the pyramid, and reworks the Eyerok fight. Fighter-specific fixes cover projectile placement, impact effects, sounds and animation.
+## What's new since Beta 1
+
+- **Character Select** opens on a random fighter. Light trigger presses change modes, holding the D-pad scrolls through stages and the mouse wheel adjusts settings.
+- **Castle Fighter Room** puts fighters and costumes beside CPU controls and the Sunlight Tower portal. Find it on the sun tile in Peach’s Castle.
+- **Bowser battles** give the three bosses 110, 180 and 285 HP. Mine hits count and the original throws still work.
+- **Pause camera** lets you inspect the action from any angle. Press Z to switch pause screens or Start to resume.
+- **Adventure fixes** cover mountain winds, climbing, floating platforms, lava damage, castle stairs and star celebrations. [Read the full update](docs/COMMUNITY-RELEASE-NOTES.md).
+
+![Windows gameplay in Community Beta 2. Character Select, Castle Fighter Room and Link on Bob-omb Battlefield.](media/beta-2.svg)
+
+## Play your way
+
+Choose up to three Melee opponents and set their AI level from 1 to 9. Turn them off to play with just the original course enemies. Classic targets 30 FPS. Smooth offers 30, 60 and 120 FPS with interpolated characters and camera movement. Resolution options range from 480p to 4K and native display resolution. Actual performance varies by hardware.
+
+This unofficial community fork builds on [Memelees’ Super Melee 64 Beta 9](https://github.com/memelees/super-melee-64/releases/tag/v0.6.0-beta.9). [Explore the upstream project](https://github.com/memelees/super-melee-64).
 
 ## Install on Windows
 
@@ -42,7 +56,9 @@ The preview builds the same community gameplay source, including Character Selec
 
 Windows playtesting covered selected scenarios in Classic and Smooth, including castle stairs, overhead hanging, projectiles and an Eyerok victory. The Mac preview has automated installer and launcher coverage on Apple Silicon. Controller behavior, graphics performance and gameplay on a Mac still need hands-on testing.
 
-If you report a bug, include the fighter, course, mode and steps to reproduce it. Share only relevant log excerpts after removing personal paths.
+[Ask a question](https://github.com/smallbatchworks/super-melee-64-community/discussions/categories/q-a) · [Suggest an improvement](https://github.com/smallbatchworks/super-melee-64-community/discussions/categories/ideas) · [Report a bug](https://github.com/smallbatchworks/super-melee-64-community/issues/new/choose)
+
+For bugs, include the release, fighter, course, mode and steps to reproduce it. Keep game files, saves and raw logs private. Please follow the [security policy](SECURITY.md) for sensitive reports.
 
 ## Source and credits
 

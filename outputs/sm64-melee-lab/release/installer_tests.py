@@ -158,10 +158,14 @@ int main(int argc,char** argv) {
                 self.assertNotIn(key,options['env'])
             root=Path(options['env']['SMB_APP_SMOKE_ROOT']);self.assertTrue(root.is_relative_to(self.root/'work'))
             log=root/'Logs/latest.log';log.parent.mkdir()
-            log.write_text('SMB EMBED CONFIG host_owned=1 discovery=off\nSMB HOST NATIVE RENDER frame=120\nSMB HOST EMBED COMPLETE pid=1 host_frames=180 native_ticks=180\n')
+            log.write_text('SMB EMBED CONFIG host_owned=1 discovery=off\n'+marker+'\nSMB HOST EMBED COMPLETE pid=1 host_frames=180 native_ticks=180\n')
             return subprocess.CompletedProcess(command,0,stdout='')
         with mock.patch.object(mac_app,'ROOT',self.root),mock.patch.dict(os.environ,{'SM64_MELEE_LIBRARY':'developer-library','MELEE_FILES_DIR':'developer-assets','SMB_SMOKE_FRAMES':'1','DYLD_LIBRARY_PATH':'external-libraries'}),mock.patch.object(mac_app.subprocess,'run',side_effect=launch):
-            self.assertEqual(mac_app.verify_app_startup(self.root/'game.app')['frames'],180)
+            for marker in ('SMB HOST NATIVE RENDER frame=120 pixels=321', 'SMB NATIVE RENDER frame=91 draws=67 status=0 items=0'):
+                self.assertEqual(mac_app.verify_app_startup(self.root/'game.app')['frames'],180)
+            for marker in ('SMB HOST NATIVE RENDER frame=120 pixels=0', 'SMB NATIVE RENDER frame=91 draws=67 status=1 items=0'):
+                with self.assertRaises(mac_app.MacAppStartupError):
+                    mac_app.verify_app_startup(self.root/'game.app')
     @unittest.skipUnless(os.name!='nt' and shutil.which('clang'),'Native C fixture requires Clang on Mac or Linux')
     def test_embedded_engine_skips_standalone_launcher_discovery(self):
         source='''#include <stdio.h>

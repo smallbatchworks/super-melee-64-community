@@ -118,8 +118,12 @@ def verify_app_startup(app, classic=False):
             raise MacAppStartupError('Startup timed out.\n'+(log.read_text(errors='replace') if log.exists() else str(error))) from error
         text=(result.stdout or '')+'\n'+(log.read_text(errors='replace') if log.exists() else '')
         complete=re.search(r'SMB HOST EMBED COMPLETE pid=\d+ host_frames=(\d+) native_ticks=(\d+)',text)
+        # Half-float transfers skip the host pixel scan. Require successful
+        # native draw calls in that case, alongside the same completion checks.
+        rendered = re.search(r'SMB HOST NATIVE RENDER frame=\d+ pixels=[1-9]\d*\b|'
+                             r'SMB NATIVE RENDER frame=\d+ draws=[1-9]\d* status=0\b', text)
         if (result.returncode or not complete or min(map(int,complete.groups()))<180 or
-                'SMB HOST NATIVE RENDER ' not in text or 'SMB EMBED CONFIG host_owned=1 discovery=off' not in text):
+                not rendered or 'SMB EMBED CONFIG host_owned=1 discovery=off' not in text):
             raise MacAppStartupError('Exit code: '+str(result.returncode)+'\n'+text)
         report=dict(frames=int(complete[1]),native_ticks=int(complete[2]),rendered_gameplay=True)
         print('Packaged game startup passed: '+json.dumps(report),flush=True)

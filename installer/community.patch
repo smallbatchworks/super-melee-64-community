@@ -1592,7 +1592,7 @@ index 17963f34a93e61f05be27d943bedefda68349256..7c0965260e4d68144c297c5672cb0dff
 +    name='Install Super Melee 64 Community'
 +    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.community.installer',CFBundleExecutable='InstallSuperMelee64',CFBundleVersion=VERSION.replace('-beta.','b'),CFBundleShortVersionString=VERSION.split('-')[0],SMBInstallerVersion=VERSION,CFBundleName=name,CFBundleDisplayName=name,CFBundlePackageType='APPL',CFBundleIconFile='Super Melee 64.icns',LSMinimumSystemVersion=MINIMUM_MACOS,NSHighResolutionCapable=True,CFBundleDocumentTypes=[dict(CFBundleTypeName='Game images',CFBundleTypeRole='Viewer',CFBundleTypeExtensions=['iso','gcm','z64'])])))
 diff --git a/outputs/sm64-melee-lab/native/build_mac_app.py b/outputs/sm64-melee-lab/native/build_mac_app.py
-index 1b1fa66f462bba68f936487d010409ace0864432..79f232e06b77d4fd5d1654e1e65aec1b768826b7 100644
+index 1b1fa66f462bba68f936487d010409ace0864432..53897bfd159d90a539859295bcfafa8874cfea0c 100644
 --- a/outputs/sm64-melee-lab/native/build_mac_app.py
 +++ b/outputs/sm64-melee-lab/native/build_mac_app.py
 @@ -5,0 +6,3 @@ HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[2];RUNTIME=ROOT/'work/mel
@@ -1611,36 +1611,44 @@ index 1b1fa66f462bba68f936487d010409ace0864432..79f232e06b77d4fd5d1654e1e65aec1b
 @@ -109 +115 @@ def verify_app_startup(app):
 -            result=subprocess.run([str(app/'Contents/MacOS/SuperMelee64'),'--app-smoke'],env=environment,
 +            result=subprocess.run(arguments,env=environment,
-@@ -135 +141 @@ def application_destination(shared=None,personal=None):
+@@ -114,0 +121,4 @@ def verify_app_startup(app):
++        # Half-float transfers skip the host pixel scan. Require successful
++        # native draw calls in that case, alongside the same completion checks.
++        rendered = re.search(r'SMB HOST NATIVE RENDER frame=\d+ pixels=[1-9]\d*\b|'
++                             r'SMB NATIVE RENDER frame=\d+ draws=[1-9]\d* status=0\b', text)
+@@ -116 +126 @@ def verify_app_startup(app):
+-                'SMB HOST NATIVE RENDER ' not in text or 'SMB EMBED CONFIG host_owned=1 discovery=off' not in text):
++                not rendered or 'SMB EMBED CONFIG host_owned=1 discovery=off' not in text):
+@@ -135 +145 @@ def application_destination(shared=None,personal=None):
 -    return folder/'Super Melee 64.app'
 +    return folder/APP_BUNDLE
-@@ -153 +159 @@ def publish_app(source,target):
+@@ -153 +163 @@ def publish_app(source,target):
 -        if identity!='dev.supermelee64.launcher':
 +        if identity!=APP_ID:
-@@ -178,0 +185 @@ def build(install=False,applications=None):
+@@ -178,0 +189 @@ def build(install=False,applications=None):
 +    from package_release import VERSION
-@@ -184 +191 @@ def build(install=False,applications=None):
+@@ -184 +195 @@ def build(install=False,applications=None):
 -    stage=parent/('build-'+str(time.time_ns()))/'Super Melee 64.app';contents=stage/'Contents'
 +    stage=parent/('build-'+str(time.time_ns()))/APP_BUNDLE;contents=stage/'Contents'
-@@ -191,0 +199,2 @@ def build(install=False,applications=None):
+@@ -191,0 +203,2 @@ def build(install=False,applications=None):
 +    shutil.copy2(art.with_name('castle-menu.bin'),resources/'castle-menu.bin')
 +    clone(ROOT/'work/sm64coopdx-melee/lang',resources/'lang')
-@@ -198 +207 @@ def build(install=False,applications=None):
+@@ -198 +211 @@ def build(install=False,applications=None):
 -        MELEE3D_NATIVE_MOVE_SPEED='1.25',MELEE3D_NATIVE_GRAVITY='1',MELEE3D_NATIVE_HUMAN='1',MELEE3D_NATIVE_CHARACTER='link',
 +        MELEE3D_NATIVE_MOVE_SPEED='1',MELEE3D_NATIVE_GRAVITY='1',MELEE3D_NATIVE_HUMAN='1',MELEE3D_NATIVE_CHARACTER='link',
-@@ -203,2 +212 @@ def build(install=False,applications=None):
+@@ -203,2 +216 @@ def build(install=False,applications=None):
 -    (resources/'Game.plist').write_bytes(plistlib.dumps(dict(Environment=env,PrivateGameData=True)))
 -    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='SuperMelee64',CFBundleName='Super Melee 64',CFBundleDisplayName='Super Melee 64',CFBundlePackageType='APPL',CFBundleVersion='0.6.0',CFBundleShortVersionString='0.6.0',CFBundleIconFile='Super Melee 64.icns',NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',NSHumanReadableCopyright='Super Melee 64 — locally built from your game files.')))
 +    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=APP_ID,CFBundleExecutable='SuperMelee64',CFBundleName=APP_NAME,CFBundleDisplayName=APP_NAME,CFBundlePackageType='APPL',CFBundleVersion=VERSION.replace('-beta.','b'),CFBundleShortVersionString=VERSION.split('-')[0],CFBundleIconFile='Super Melee 64.icns',NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',NSHumanReadableCopyright='Super Melee 64 — locally built from your game files.')))
-@@ -218,2 +226,2 @@ def build(install=False,applications=None):
+@@ -218,2 +230,2 @@ def build(install=False,applications=None):
 -    startup=verify_app_startup(stage)
 -    target=((Path(applications).expanduser()/'Super Melee 64.app') if applications is not None else application_destination()) if install else ROOT/'Super Melee 64.app'
 +    startup=dict(smooth=verify_app_startup(stage),classic=verify_app_startup(stage,classic=True))
 +    target=((Path(applications).expanduser()/APP_BUNDLE) if applications is not None else application_destination()) if install else ROOT/APP_BUNDLE
-@@ -229 +237 @@ def build(install=False,applications=None):
+@@ -229 +241 @@ def build(install=False,applications=None):
 -        shortcut=ROOT/'Super Melee 64.app'
 +        shortcut=ROOT/APP_BUNDLE
-@@ -240 +248 @@ def build(install=False,applications=None):
+@@ -240 +252 @@ def build(install=False,applications=None):
 -    support=Path.home()/'Library/Application Support/Super Melee 64'
 +    support=Path.home()/'Library/Application Support'/APP_NAME
 diff --git a/outputs/sm64-melee-lab/native/build_selection_art.py b/outputs/sm64-melee-lab/native/build_selection_art.py
@@ -15805,7 +15813,7 @@ index 86778e2be4f197300197443aed910e76266ea3af..badf369981d58f515c980dda132f0028
 +    std::wstring command=quote(game)+(GetPrivateProfileIntW(L"Environment",L"SMB_FULLSCREEN",0,config.c_str())?L" --fullscreen --savepath ":L" --windowed --savepath ")+quote(profile);
 +    if(smooth)command+=L" --backend 0 --skip-intro --skip-update-check --no-discord --disable-mods --playercount 16";
 diff --git a/outputs/sm64-melee-lab/release/installer_tests.py b/outputs/sm64-melee-lab/release/installer_tests.py
-index 05467eac543a3ba56e6cf2742e38231658214cab..f7d2cd516f6aed7f745a05b0a1df902d6f9cf261 100644
+index 05467eac543a3ba56e6cf2742e38231658214cab..5549f97f385f515b0602ec879b74157f913a4932 100644
 --- a/outputs/sm64-melee-lab/release/installer_tests.py
 +++ b/outputs/sm64-melee-lab/release/installer_tests.py
 @@ -43,2 +43,2 @@ class InstallerTests(unittest.TestCase):
@@ -15854,10 +15862,20 @@ index 05467eac543a3ba56e6cf2742e38231658214cab..f7d2cd516f6aed7f745a05b0a1df902d
 +            log=(root/'Logs/latest.log').read_text()
 +            self.assertIn(f'mode={mode} fps={fps} offline={offline}',log)
 +            self.assertIn('SMB APP READY',log)
-@@ -561 +595 @@ class MacHelperTests(unittest.TestCase):
+@@ -127 +161 @@ class InstallerTests(unittest.TestCase):
+-            log.write_text('SMB EMBED CONFIG host_owned=1 discovery=off\nSMB HOST NATIVE RENDER frame=120\nSMB HOST EMBED COMPLETE pid=1 host_frames=180 native_ticks=180\n')
++            log.write_text('SMB EMBED CONFIG host_owned=1 discovery=off\n'+marker+'\nSMB HOST EMBED COMPLETE pid=1 host_frames=180 native_ticks=180\n')
+@@ -130 +164,5 @@ class InstallerTests(unittest.TestCase):
+-            self.assertEqual(mac_app.verify_app_startup(self.root/'game.app')['frames'],180)
++            for marker in ('SMB HOST NATIVE RENDER frame=120 pixels=321', 'SMB NATIVE RENDER frame=91 draws=67 status=0 items=0'):
++                self.assertEqual(mac_app.verify_app_startup(self.root/'game.app')['frames'],180)
++            for marker in ('SMB HOST NATIVE RENDER frame=120 pixels=0', 'SMB NATIVE RENDER frame=91 draws=67 status=1 items=0'):
++                with self.assertRaises(mac_app.MacAppStartupError):
++                    mac_app.verify_app_startup(self.root/'game.app')
+@@ -561 +599 @@ class MacHelperTests(unittest.TestCase):
 -            root=Path(folder);app=root/'Applications/Super Melee 64.app';contents=app/'Contents'
 +            root=Path(folder);app=root/'Applications'/mac_app.APP_BUNDLE;contents=app/'Contents'
-@@ -563 +597 @@ class MacHelperTests(unittest.TestCase):
+@@ -563 +601 @@ class MacHelperTests(unittest.TestCase):
 -            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 +            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=mac_app.APP_ID,CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 diff --git a/outputs/sm64-melee-lab/release/windows_dependencies.py b/outputs/sm64-melee-lab/release/windows_dependencies.py

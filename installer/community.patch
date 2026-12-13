@@ -1652,7 +1652,7 @@ index 1b1fa66f462bba68f936487d010409ace0864432..53897bfd159d90a539859295bcfafa88
 -    support=Path.home()/'Library/Application Support/Super Melee 64'
 +    support=Path.home()/'Library/Application Support'/APP_NAME
 diff --git a/outputs/sm64-melee-lab/native/build_selection_art.py b/outputs/sm64-melee-lab/native/build_selection_art.py
-index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e880340d45d33 100644
+index a62db7cbd39c448fd6beb90e569fd83d07c996cc..da7523661db14cdb80e7c0e732610102e228b3cb 100644
 --- a/outputs/sm64-melee-lab/native/build_selection_art.py
 +++ b/outputs/sm64-melee-lab/native/build_selection_art.py
 @@ -9,2 +9,3 @@ from build_paths import project_root
@@ -1734,7 +1734,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 +                                value=d[at];at+=1;alpha=(value>>4)*17;intensity=(value&15)*17
 +                            if bx+x<w and by+y<h:pixels[(by+y)*w+bx+x]=(intensity,intensity,intensity,alpha)
 +            result=Image.new('RGBA',(w,h));result.putdata(pixels);return result
-@@ -42,0 +115,468 @@ class Archive:
+@@ -42,0 +115,483 @@ class Archive:
 +def native_cursor_images(archive):
 +    """Melee's actual three CSS hand states and original player label."""
 +    root=archive.public['MnSelectChrDataTable']
@@ -2123,6 +2123,21 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 +    sine,cosine=math.sin(math.radians(angle)),math.cos(math.radians(angle))
 +    def project(v):
 +        x,y,z,nx,ny,nz,s,t=v
++        # In the portrait view the near thigh hides the far one. Turn the
++        # pelvis toward the viewer and bring the stance under the shoulders.
++        # Blend through the waist in trophy coordinates, keeping the arms
++        # and the roster head crop fixed. Rotate the lighting normals too.
++        if y<17700:
++            weight=min(1,(17700-y)/4400)
++            weight=weight*weight*(3-2*weight)
++            turn=math.radians(58)*weight
++            c,sn=math.cos(turn),math.sin(turn)
++            x,z=1200+(x-1200)*c-(z+1700)*sn,-1700+(x-1200)*sn+(z+1700)*c
++            nx,nz=nx*c-nz*sn,nx*sn+nz*c
++            lean=math.radians(17)*weight
++            c,sn=math.cos(lean),math.sin(lean)
++            x,y=1200+(x-1200)*c+(y-15500)*sn,15500-(x-1200)*sn+(y-15500)*c
++            nx,ny=nx*c+ny*sn,ny*c-nx*sn
 +        # GX shorts have 11, 14 and 13 fractional bits respectively.
 +        forward=z*cosine+x*sine
 +        facing=nz*cosine+nx*sine
@@ -2203,17 +2218,17 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 +    return looks,tile
 +
 +
-@@ -54 +594,3 @@ def build(course_enemies=False):
+@@ -54 +609,3 @@ def build(course_enemies=False):
 -    sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png']
 +    sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png',assets/'MnSlChr.dat',assets/'audio/menu02.hps',assets/'audio/main.ssm',assets/'audio/smash2.sem']
 +    sheik_files=[assets/'TySeakR.dat']+[assets/('PlSk'+code+'.dat') for code in ('Nr','Re','Bu','Gr','Wh')]
 +    sources.extend(sheik_files)
-@@ -57 +599,3 @@ def build(course_enemies=False):
+@@ -57 +614,3 @@ def build(course_enemies=False):
 -    if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:return output
 +    if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:
 +        from build_castle_menu_art import build as build_castle
 +        build_castle(ROOT,cache,json.loads(manifest.read_text())['characters']);return output
-@@ -72,6 +616 @@ def build(course_enemies=False):
+@@ -72,6 +631 @@ def build(course_enemies=False):
 -        if row[0]=='gamewatch':
 -            # Native black silhouette has a transparent backdrop. Give it a
 -            # light inset in both the roster and selected-fighter card.
@@ -2221,20 +2236,20 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 -            ImageDraw.Draw(matte).rounded_rectangle((2,2,portrait.width-3,portrait.height-3),radius=3,fill=(203,219,232,255))
 -            matte.alpha_composite(portrait);portrait=matte
 +        portrait=readable_portrait(portrait,row[0])
-@@ -98,0 +638,3 @@ def build(course_enemies=False):
+@@ -98,0 +653,3 @@ def build(course_enemies=False):
 +    if characters[19][0]!='zelda' or counts[19]!=counts[7] or counts[7]!=len(sheik_files)-1:
 +        raise ValueError('Unexpected Zelda / Sheik roster or costume order')
 +    sheik_looks,sheik_tile=sheik_art(sheik_files,portraits)
-@@ -103,0 +646,4 @@ def build(course_enemies=False):
+@@ -103,0 +661,4 @@ def build(course_enemies=False):
 +            if name=='sheik':
 +                large.paste(sheik_looks[costume],(costume*136,row*188))
 +                preview_ids.append((name,costume,sheik_files[1+costume].stem))
 +                continue
-@@ -107,2 +653 @@ def build(course_enemies=False):
+@@ -107,2 +668 @@ def build(course_enemies=False):
 -            if name=='gamewatch':
 -                matte=Image.new('RGBA',portrait.size,(175,187,201,255));matte.alpha_composite(portrait);portrait=matte
 +            portrait=readable_portrait(portrait,name,boxed=True)
-@@ -117,6 +662 @@ def build(course_enemies=False):
+@@ -117,6 +677 @@ def build(course_enemies=False):
 -    for y in range(H):d.line((0,y,W,y),fill=(10+y//70,14+y//55,26+y//35,255))
 -    for x in range(-720,1500,90):d.line((x,0,x+720,720),fill=(29,36,52),width=2)
 -    d.ellipse((590,-260,1140,290),outline=(55,65,84),width=28);d.line((865,0,865,286),fill=(55,65,84),width=20);d.line((610,108,1100,108),fill=(55,65,84),width=20)
@@ -2242,7 +2257,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 -    d.rectangle((18,8,680,100),fill=(4,5,10));bg.alpha_composite(ImageOps.contain(Image.open(sources[5]),(275,95),Image.Resampling.LANCZOS),(28,4));d=ImageDraw.Draw(bg)
 -    d.text((40,105),'SAVE',font=font(12),fill=(201,207,219))
 +    bg.alpha_composite(ImageOps.contain(Image.open(sources[5]),(275,95),Image.Resampling.LANCZOS),(28,4));d=ImageDraw.Draw(bg)
-@@ -127,29 +666,0 @@ def build(course_enemies=False):
+@@ -127,29 +681,0 @@ def build(course_enemies=False):
 -    d=ImageDraw.Draw(bg);d.line((35,367,925,367),fill=(156,163,181),width=2)
 -    d.text((40,382),'CHOOSE YOUR FIGHTERS',font=font(23),fill='white')
 -    d.text((40,415),'Tab / L / R: edit slot    Arrows / stick / portraits: choose    Z / Y: Zelda / Sheik',font=font(14),fill=(183,191,211))
@@ -2272,17 +2287,17 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 -        d.rectangle((32,609,935,639),fill=(16,20,30))
 -        d.text((310,614),'L/R or [ ]: stage    M/X: mode    R: record',font=font(14),fill=(187,198,220))
 -        
-@@ -161 +672,2 @@ def build(course_enemies=False):
+@@ -161 +687,2 @@ def build(course_enemies=False):
 -    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(portraits[19].resize((46,40)),(0,32*48))
 +    ad.text((56,32*48+7),'SHEIK',font=font(24),fill='white');atlas.alpha_composite(sheik_tile.resize((46,40)),(0,32*48))
 +    atlas.paste(sheik_tile.resize((80,70),Image.Resampling.LANCZOS),(0,3900))
-@@ -174 +686 @@ def build(course_enemies=False):
+@@ -174 +701 @@ def build(course_enemies=False):
 -        'Enter / A: confirm   Esc / B: back','',
 +        'START: confirm   A: place / pick up   B: recall   VIEW: back','',
-@@ -176 +688 @@ def build(course_enemies=False):
+@@ -176 +703 @@ def build(course_enemies=False):
 -        ad.text((0,2160+i*40),label,font=font(19 if i else 28),fill=(255,236,184))
 +        ad.text((0,2160+i*40),label,font=font(13 if i==2 else 19 if i else 28),fill=(255,236,184))
-@@ -185,4 +697,4 @@ def build(course_enemies=False):
+@@ -185,4 +712,4 @@ def build(course_enemies=False):
 -    # Both startup and in-game selectors expose costumes using the same control.
 -    d=ImageDraw.Draw(bg)
 -    d.rectangle((34,436,925,447),fill=(16,20,30))
@@ -2291,7 +2306,7 @@ index a62db7cbd39c448fd6beb90e569fd83d07c996cc..5d0be1ad54c12c05882a7487619e8803
 +    for i,hand in enumerate(hands):atlas.paste(hand,(i*80,3760))
 +    atlas.paste(label,(240,3760))
 +    atlas.paste(native_token_image(Archive(sources[6])),(300,3760))
-@@ -193,2 +705,8 @@ def build(course_enemies=False):
+@@ -193,2 +720,8 @@ def build(course_enemies=False):
 -    manifest.write_text(json.dumps(dict(sha256=digest,portraits=32,forms=33,source='Locally installed native Akaneia CSS CI8 art',characters=characters,costume_counts=counts,native_costume_portraits=preview_ids),indent=2)+'\n')
 -    bg.save(cache/'preview.png');large.save(cache/'costume-portraits.png');return output
 +        ui=original_menu_ui([names.get(row[0],row[0].upper()) for row in characters]+['SHEIK'],labels)

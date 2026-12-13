@@ -500,6 +500,21 @@ def sheik_view(archive,costume,angle,pitch,size,cx,top,scale):
     sine,cosine=math.sin(math.radians(angle)),math.cos(math.radians(angle))
     def project(v):
         x,y,z,nx,ny,nz,s,t=v
+        # In the portrait view the near thigh hides the far one. Turn the
+        # pelvis toward the viewer and bring the stance under the shoulders.
+        # Blend through the waist in trophy coordinates, keeping the arms
+        # and the roster head crop fixed. Rotate the lighting normals too.
+        if y<17700:
+            weight=min(1,(17700-y)/4400)
+            weight=weight*weight*(3-2*weight)
+            turn=math.radians(58)*weight
+            c,sn=math.cos(turn),math.sin(turn)
+            x,z=1200+(x-1200)*c-(z+1700)*sn,-1700+(x-1200)*sn+(z+1700)*c
+            nx,nz=nx*c-nz*sn,nx*sn+nz*c
+            lean=math.radians(17)*weight
+            c,sn=math.cos(lean),math.sin(lean)
+            x,y=1200+(x-1200)*c+(y-15500)*sn,15500-(x-1200)*sn+(y-15500)*c
+            nx,ny=nx*c+ny*sn,ny*c-nx*sn
         # GX shorts have 11, 14 and 13 fractional bits respectively.
         forward=z*cosine+x*sine
         facing=nz*cosine+nx*sine

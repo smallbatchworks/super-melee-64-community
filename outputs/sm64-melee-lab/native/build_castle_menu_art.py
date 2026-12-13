@@ -1,7 +1,26 @@
 """Small private castle menu atlas from the owner's prepared game assets."""
 from pathlib import Path
 import hashlib,json,re,struct
-from PIL import Image,ImageDraw
+from PIL import Image,ImageDraw,ImageFilter
+
+def portal_star(path):
+    """Scale the original HUD shading separately from the 1-bit silhouette."""
+    with Image.open(path) as icon:
+        gold=icon.convert('RGBA')
+    assert gold.size==(16,16)
+    # Extend the edge colors out one texel to avoid dark fringes at the tips.
+    fill=gold.filter(ImageFilter.MaxFilter(3))
+    fill.paste(gold,mask=gold.getchannel('A'))
+    # Keep the original eye highlights and shadows in the same pass as the gold.
+    star=fill.resize((128,128),Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(1.5))
+    # Follow the sprite's five unequal points and soften the staircase at
+    # each corner. The outer tips still reach the full bounds of the tile.
+    mask=Image.new('L',star.size)
+    ImageDraw.Draw(mask).polygon([(61,-2),(67,-2),(84,36),(129,42),(129,48),
+        (101,76),(109,126),(104,129),(64,108),(24,129),(19,126),(27,76),
+        (-1,48),(-1,42),(44,36)],fill=255)
+    star.putalpha(mask.filter(ImageFilter.GaussianBlur(2.5)))
+    return star
 
 def build(root,cache,characters):
     from build_selection_art import Archive,menu_face,menu_font_path
@@ -25,9 +44,7 @@ def build(root,cache,characters):
             # Linear filtering must never pick up the neighboring glyph cell.
             d.rectangle((0,0,63,63),outline=(0,0,0,0),width=1)
             atlas.alpha_composite(tile,((code%16)*64,bank*512+(code//16)*64))
-    with Image.open(star) as icon:
-        assert icon.size==(16,16)
-        atlas.paste(icon.convert('RGBA'),(1664,16))
+    atlas.paste(portal_star(star),(1664,16))
     a=Archive(hud);joint=a.public['Eblm_matanim_joint'];mat=a.u32(joint+8);tex=a.u32(mat+8);table=a.u32(tex+12)
     count=struct.unpack_from('>H',a.data,tex+20)[0]
     assert count==18

@@ -1445,14 +1445,33 @@ index 67239adbfec26f9ef7e6fa7f4a106b0b8ed54ab3..738bea6775e0270cf87cf1a13a85d707
 +    exports+=['presentation_heading','crush','slide_profile','scenery_impact','recovery_heart','pause_audio']
 diff --git a/outputs/sm64-melee-lab/native/build_castle_menu_art.py b/outputs/sm64-melee-lab/native/build_castle_menu_art.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..05cdd4ffb9e01f8faa50e93d378c4df367388836
+index 0000000000000000000000000000000000000000..7d1e073d06f40f6d2b1e59b2110dbe859f47983d
 --- /dev/null
 +++ b/outputs/sm64-melee-lab/native/build_castle_menu_art.py
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,70 @@
 +"""Small private castle menu atlas from the owner's prepared game assets."""
 +from pathlib import Path
 +import hashlib,json,re,struct
-+from PIL import Image,ImageDraw
++from PIL import Image,ImageDraw,ImageFilter
++
++def portal_star(path):
++    """Scale the original HUD shading separately from the 1-bit silhouette."""
++    with Image.open(path) as icon:
++        gold=icon.convert('RGBA')
++    assert gold.size==(16,16)
++    # Extend the edge colors out one texel to avoid dark fringes at the tips.
++    fill=gold.filter(ImageFilter.MaxFilter(3))
++    fill.paste(gold,mask=gold.getchannel('A'))
++    # Keep the original eye highlights and shadows in the same pass as the gold.
++    star=fill.resize((128,128),Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(1.5))
++    # Follow the sprite's five unequal points and soften the staircase at
++    # each corner. The outer tips still reach the full bounds of the tile.
++    mask=Image.new('L',star.size)
++    ImageDraw.Draw(mask).polygon([(61,-2),(67,-2),(84,36),(129,42),(129,48),
++        (101,76),(109,126),(104,129),(64,108),(24,129),(19,126),(27,76),
++        (-1,48),(-1,42),(44,36)],fill=255)
++    star.putalpha(mask.filter(ImageFilter.GaussianBlur(2.5)))
++    return star
 +
 +def build(root,cache,characters):
 +    from build_selection_art import Archive,menu_face,menu_font_path
@@ -1476,9 +1495,7 @@ index 0000000000000000000000000000000000000000..05cdd4ffb9e01f8faa50e93d378c4df3
 +            # Linear filtering must never pick up the neighboring glyph cell.
 +            d.rectangle((0,0,63,63),outline=(0,0,0,0),width=1)
 +            atlas.alpha_composite(tile,((code%16)*64,bank*512+(code//16)*64))
-+    with Image.open(star) as icon:
-+        assert icon.size==(16,16)
-+        atlas.paste(icon.convert('RGBA'),(1664,16))
++    atlas.paste(portal_star(star),(1664,16))
 +    a=Archive(hud);joint=a.public['Eblm_matanim_joint'];mat=a.u32(joint+8);tex=a.u32(mat+8);table=a.u32(tex+12)
 +    count=struct.unpack_from('>H',a.data,tex+20)[0]
 +    assert count==18
@@ -8387,10 +8404,10 @@ index 0000000000000000000000000000000000000000..0cde3734424889776f86700d9bcca405
 +}
 diff --git a/outputs/sm64-melee-lab/native/sm64_castle_menu.inc b/outputs/sm64-melee-lab/native/sm64_castle_menu.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e4462e19c9511eaa6f5cc9edee4dc0634f5abe8
+index 0000000000000000000000000000000000000000..8eba2aeefac134541af6915d3dc0971679b02d8b
 --- /dev/null
 +++ b/outputs/sm64-melee-lab/native/sm64_castle_menu.inc
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,419 @@
 +/* Castle-floor fighter room, composited over the normally running world. */
 +int smb_host_castle_available(void);
 +int smb_host_castle_requirement(void);
@@ -8513,29 +8530,44 @@ index 0000000000000000000000000000000000000000..8e4462e19c9511eaa6f5cc9edee4dc06
 +    glEnd();
 +}
 +static void smb_castle_section(GLuint font,const char* name,float y){
-+    smb_select_rect(438,y+9,179,19,.035f,.046f,.09f,.88f);
-+    smb_castle_slashes(446,y+12,13);
-+    smb_castle_title(font,name,531,y+10,16);
-+    smb_select_rect(438,y+29,179,1,.94f,.16f,.26f,1);
++    /* Follow the bevel of the parent panel, right up to its top edge. */
++    glDisable(GL_TEXTURE_2D);glBegin(GL_POLYGON);
++    glColor4f(.16f,.21f,.32f,1);
++    glVertex2f(438,y+9);glVertex2f(446,y+1);glVertex2f(617,y+1);
++    glColor4f(.042f,.065f,.135f,1);
++    glVertex2f(617,y+30);glVertex2f(438,y+30);
++    glEnd();
++    smb_castle_slashes(449,y+10,11);
++    smb_castle_title(font,name,533,y+8,16);
++    smb_select_rect(438,y+29,179,1,.5f,.57f,.73f,.5f);
++    smb_select_rect(438,y+29,28,1,.86f,.18f,.28f,1);
 +}
 +static void smb_castle_fighter_backdrop(void){
-+    /* Match the P1 portrait card. Fade its diagonal lines toward the center. */
++    /* Navy field with a reflected burgundy edge below the player banner. */
 +    glDisable(GL_TEXTURE_2D);glBegin(GL_QUADS);
-+    glColor4f(.34f,.075f,.17f,1);
-+    glVertex2f(51,110);glVertex2f(427,110);
-+    glColor4f(.055f,.046f,.11f,1);
++    glColor4f(.23f,.103f,.192f,1);glVertex2f(51,110);
++    glColor4f(.13f,.195f,.34f,1);glVertex2f(427,110);
++    glColor4f(.115f,.16f,.288f,1);
++    glVertex2f(427,182);glVertex2f(51,182);
++    glVertex2f(51,182);glVertex2f(427,182);
++    glColor4f(.021f,.033f,.09f,1);
 +    glVertex2f(427,318);glVertex2f(51,318);
 +    glEnd();
 +    glBegin(GL_LINES);
 +    for(int i=1;i<=13;i++){
 +        float d=i*12;
-+        glColor4f(1,.26f,.36f,.36f-i*.021f);
++        glColor4f(.85f,.23f,.34f,.31f-i*.02f);
 +        glVertex2f(51,114+d);glVertex2f(51+d,114);
 +        glVertex2f(427-d,318);glVertex2f(427,318-d);
 +    }
 +    glEnd();
-+    smb_castle_plate(50,62,378,52,0,1);
-+    smb_select_rect(51,113,369,1,1,.4f,.46f,.9f);
++    glBegin(GL_POLYGON);
++    glColor4f(.59f,.085f,.20f,1);
++    glVertex2f(51,71);glVertex2f(59,63);glVertex2f(427,63);
++    glColor4f(.275f,.025f,.103f,1);
++    glVertex2f(427,105);glVertex2f(419,113);glVertex2f(51,113);
++    glEnd();
++    smb_select_rect(51,113,369,1,.81f,.22f,.32f,.84f);
 +}
 +
 +/* Every normal presentation, including Smooth's interpolated frames, receives
@@ -8571,14 +8603,14 @@ index 0000000000000000000000000000000000000000..8e4462e19c9511eaa6f5cc9edee4dc06
 +    char value[48];
 +    snprintf(value,sizeof value,"%02d / 33",menu->selected+1);
 +    smb_castle_text(font,value,385,84,11,1);
-+    glDisable(GL_TEXTURE_2D);glColor4f(1,.52f,.47f,.13f);smb_select_emblem(239,215,97);
++    glDisable(GL_TEXTURE_2D);glColor4f(.57f,.72f,1,.105f);smb_select_emblem(239,215,97);
 +    smb_select_portrait(menu->portraits,167.4f,119,143.2f,198,menu->costume,menu->selected);
 +    for(int side=0;side<2;side++){
 +        int x=side?367:111;
 +        if(hover==1+side)smb_select_round_gradient(x-17,196,34,40,6,.41f,.33f,.16f);
 +        smb_castle_arrow(x,216,side,13);
 +    }
-+    smb_select_rect(51,318,376,1,.93f,.21f,.29f,.9f);
++    smb_select_rect(51,318,376,1,.65f,.13f,.23f,.9f);
 +    float first=smb_castle_alt_start(count);
 +    for(unsigned k=0;k<count;k++){
 +        float x=first+k*41;
@@ -8614,7 +8646,7 @@ index 0000000000000000000000000000000000000000..8e4462e19c9511eaa6f5cc9edee4dc06
 +    smb_castle_plate(437,297,181,132,action==1||hover==41,0);
 +    smb_castle_section(font,"CASTLE PORTAL",297);
 +    /* Preserve the visible bounds of the previous 17-unit radius star. */
-+    smb_select_sprite(font,457,338,32,31.5f,1664,16,16,16,2048,1024);
++    smb_select_sprite(font,457,338,32,31,1664,16,128,128,2048,1024);
 +    smb_castle_bold(font,"SUNLIGHT TOWER",548,338,14,1);
 +    snprintf(value,sizeof value,"%d STARS REQUIRED",smb_host_castle_requirement());
 +    smb_castle_text(font,unlocked?"AVAILABLE":value,548,360,10,1);

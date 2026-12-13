@@ -120,29 +120,44 @@ static void smb_castle_slashes(float x,float y,float h){
     glEnd();
 }
 static void smb_castle_section(GLuint font,const char* name,float y){
-    smb_select_rect(438,y+9,179,19,.035f,.046f,.09f,.88f);
-    smb_castle_slashes(446,y+12,13);
-    smb_castle_title(font,name,531,y+10,16);
-    smb_select_rect(438,y+29,179,1,.94f,.16f,.26f,1);
+    /* Follow the bevel of the parent panel, right up to its top edge. */
+    glDisable(GL_TEXTURE_2D);glBegin(GL_POLYGON);
+    glColor4f(.16f,.21f,.32f,1);
+    glVertex2f(438,y+9);glVertex2f(446,y+1);glVertex2f(617,y+1);
+    glColor4f(.042f,.065f,.135f,1);
+    glVertex2f(617,y+30);glVertex2f(438,y+30);
+    glEnd();
+    smb_castle_slashes(449,y+10,11);
+    smb_castle_title(font,name,533,y+8,16);
+    smb_select_rect(438,y+29,179,1,.5f,.57f,.73f,.5f);
+    smb_select_rect(438,y+29,28,1,.86f,.18f,.28f,1);
 }
 static void smb_castle_fighter_backdrop(void){
-    /* Match the P1 portrait card. Fade its diagonal lines toward the center. */
+    /* Navy field with a reflected burgundy edge below the player banner. */
     glDisable(GL_TEXTURE_2D);glBegin(GL_QUADS);
-    glColor4f(.34f,.075f,.17f,1);
-    glVertex2f(51,110);glVertex2f(427,110);
-    glColor4f(.055f,.046f,.11f,1);
+    glColor4f(.23f,.103f,.192f,1);glVertex2f(51,110);
+    glColor4f(.13f,.195f,.34f,1);glVertex2f(427,110);
+    glColor4f(.115f,.16f,.288f,1);
+    glVertex2f(427,182);glVertex2f(51,182);
+    glVertex2f(51,182);glVertex2f(427,182);
+    glColor4f(.021f,.033f,.09f,1);
     glVertex2f(427,318);glVertex2f(51,318);
     glEnd();
     glBegin(GL_LINES);
     for(int i=1;i<=13;i++){
         float d=i*12;
-        glColor4f(1,.26f,.36f,.36f-i*.021f);
+        glColor4f(.85f,.23f,.34f,.31f-i*.02f);
         glVertex2f(51,114+d);glVertex2f(51+d,114);
         glVertex2f(427-d,318);glVertex2f(427,318-d);
     }
     glEnd();
-    smb_castle_plate(50,62,378,52,0,1);
-    smb_select_rect(51,113,369,1,1,.4f,.46f,.9f);
+    glBegin(GL_POLYGON);
+    glColor4f(.59f,.085f,.20f,1);
+    glVertex2f(51,71);glVertex2f(59,63);glVertex2f(427,63);
+    glColor4f(.275f,.025f,.103f,1);
+    glVertex2f(427,105);glVertex2f(419,113);glVertex2f(51,113);
+    glEnd();
+    smb_select_rect(51,113,369,1,.81f,.22f,.32f,.84f);
 }
 
 /* Every normal presentation, including Smooth's interpolated frames, receives
@@ -178,14 +193,14 @@ void smb_host_castle_draw(void) {
     char value[48];
     snprintf(value,sizeof value,"%02d / 33",menu->selected+1);
     smb_castle_text(font,value,385,84,11,1);
-    glDisable(GL_TEXTURE_2D);glColor4f(1,.52f,.47f,.13f);smb_select_emblem(239,215,97);
+    glDisable(GL_TEXTURE_2D);glColor4f(.57f,.72f,1,.105f);smb_select_emblem(239,215,97);
     smb_select_portrait(menu->portraits,167.4f,119,143.2f,198,menu->costume,menu->selected);
     for(int side=0;side<2;side++){
         int x=side?367:111;
         if(hover==1+side)smb_select_round_gradient(x-17,196,34,40,6,.41f,.33f,.16f);
         smb_castle_arrow(x,216,side,13);
     }
-    smb_select_rect(51,318,376,1,.93f,.21f,.29f,.9f);
+    smb_select_rect(51,318,376,1,.65f,.13f,.23f,.9f);
     float first=smb_castle_alt_start(count);
     for(unsigned k=0;k<count;k++){
         float x=first+k*41;
@@ -221,7 +236,7 @@ void smb_host_castle_draw(void) {
     smb_castle_plate(437,297,181,132,action==1||hover==41,0);
     smb_castle_section(font,"CASTLE PORTAL",297);
     /* Preserve the visible bounds of the previous 17-unit radius star. */
-    smb_select_sprite(font,457,338,32,31.5f,1664,16,16,16,2048,1024);
+    smb_select_sprite(font,457,338,32,31,1664,16,128,128,2048,1024);
     smb_castle_bold(font,"SUNLIGHT TOWER",548,338,14,1);
     snprintf(value,sizeof value,"%d STARS REQUIRED",smb_host_castle_requirement());
     smb_castle_text(font,unlocked?"AVAILABLE":value,548,360,10,1);

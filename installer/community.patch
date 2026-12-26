@@ -34981,17 +34981,32 @@ index cddbe9e505702699f739d0545bf3b46b05d2b6de..75aa531fdfe014daeb987b99c28f7fe3
 +    cases=[('unlocked-profile','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
 +        ('unlocked-reload','mario','basic',180,['--save-profile',str(profile),'--all-stars','--speed','1.25']),
 diff --git a/outputs/sm64-melee-lab/native/verify_rounds.py b/outputs/sm64-melee-lab/native/verify_rounds.py
-index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..d1e6803eba3cf5b950edb071717b12494c867338 100644
+index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..92a9f258e4b9f125372884e4ff00f7424ecf410d 100644
 --- a/outputs/sm64-melee-lab/native/verify_rounds.py
 +++ b/outputs/sm64-melee-lab/native/verify_rounds.py
 @@ -16,0 +17 @@ PREFIX = r'''
 +#define _POSIX_C_SOURCE 200809L
-@@ -162,0 +164,4 @@ enum {SDL_SCANCODE_F6=63,SDL_SCANCODE_F7,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCA
+@@ -23,0 +25 @@ PREFIX = r'''
++static SmbAdventureParty adventure_party;
+@@ -149,0 +152,9 @@ int main(void) {
++    /* In a four-player local session no stage CPU can replace a guest. */
++    adventure_party.count=3;
++    for(unsigned i=0;i<3;i++){
++        adventure_party.character[i]=i+1;
++        adventure_party.costume[i]=i+2;
++    }
++    encounter_wave=0;encounter_sizes[0]=3;smb_encounter_wave();
++    assert(encounter_count==3);
++    for(unsigned i=0;i<3;i++)assert(live_roster[i]==i+1&&live_costumes[i]==i+2);
+@@ -159,0 +171,2 @@ INPUT_PREFIX = r'''
++#include "sm64_royale.h"
++Royale royale;
+@@ -162,0 +176,4 @@ enum {SDL_SCANCODE_F6=63,SDL_SCANCODE_F7,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCA
 +enum {SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_B,SDL_CONTROLLER_BUTTON_X,SDL_CONTROLLER_BUTTON_Y,
 +      SDL_CONTROLLER_BUTTON_START,SDL_CONTROLLER_BUTTON_DPAD_LEFT,SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
 +      SDL_CONTROLLER_BUTTON_DPAD_UP,SDL_CONTROLLER_BUTTON_DPAD_DOWN};
 +enum {START_BUTTON=1,A_BUTTON=2,B_BUTTON=4,L_CBUTTONS=8,R_CBUTTONS=16,U_CBUTTONS=32,D_CBUTTONS=64};
-@@ -178,0 +184,22 @@ int main(void) {
+@@ -178,0 +196,36 @@ int main(void) {
 +    /* Dropping, browsing away and returning must preserve the shared form
 +     * without substituting Sheik for Link or mixing player costumes. */
 +    int cell=19, outfit=3, saved=0;
@@ -35006,6 +35021,20 @@ index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..d1e6803eba3cf5b950edb071717b1249
 +    assert(smb_select_row(cell,1)==12&&saved==3);
 +    /* Start confirms the castle selection. Only a new press can pause. */
 +    unsigned start=1u<<SDL_CONTROLLER_BUTTON_START;
++    royale.state=R_INTRO;
++    assert(!smb_host_camera_pad(start));
++    royale.state=R_FIGHT;
++    assert(!smb_host_camera_pad(start));
++    for(unsigned i=0;i<8;i++){
++        royale.timer_option=i;
++        assert(r_limit_ticks()==(3+i)*1800);
++        royale.tick=R_GO_TICK+r_limit_ticks()-1;
++        assert(!r_time_up()&&r_counting());
++        royale.tick++;assert(r_time_up());
++    }
++    royale.timer_option=8;
++    assert(!r_limit_ticks()&&!r_time_up()&&!r_counting());
++    royale.state=R_OFF;
 +    character_menu_open=3;
 +    smb_host_castle_consume_start();
 +    assert(!smb_host_camera_pad(start));
@@ -35014,7 +35043,7 @@ index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..d1e6803eba3cf5b950edb071717b1249
 +    assert(smb_host_camera_pad(start|(1u<<SDL_CONTROLLER_BUTTON_A))==A_BUTTON);
 +    assert(!smb_host_camera_pad(0));
 +    assert(smb_host_camera_pad(start)==START_BUTTON);
-@@ -223 +250,6 @@ def main():
+@@ -223 +276,6 @@ def main():
 -    input_source = INPUT_PREFIX + ready + key + close + INPUT_TEST
 +    cpu = (HERE / "sm64_cpu_settings.inc").read_text()
 +    cpu_rules = cpu[cpu.index("static int smb_cpu_value("):cpu.index("static unsigned smb_cpu_encounter_count(")]
@@ -35022,9 +35051,12 @@ index 8a607964c3fe4fa33e1d613a0f7e5d37063ffd58..d1e6803eba3cf5b950edb071717b1249
 +    form = selector[selector.index("enum { SMB_ZELDA_CELL"):selector.index("static void smb_select_named(")]
 +    pad = bridge[bridge.index("static int castle_start_consumed;"):bridge.index('#include "sm64_options.inc"')]
 +    input_source = INPUT_PREFIX + ready + key + close + form + pad + INPUT_TEST
-@@ -227 +259 @@ def main():
+@@ -227 +285 @@ def main():
 -        test.write_text(PREFIX + wave + plan + placement + rounds + TEST)
 +        test.write_text(PREFIX + cpu_rules + wave + plan + placement + rounds + TEST)
+@@ -232 +290 @@ def main():
+-        subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", str(input_file), "-o", str(input_binary)], check=True)
++        subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(HERE), str(input_file), "-lm", "-o", str(input_binary)], check=True)
 diff --git a/outputs/sm64-melee-lab/release/InstallHelper.swift b/outputs/sm64-melee-lab/release/InstallHelper.swift
 index d511dbe01dbdb8156ca880ad89b7d7f015a2b691..a9edd0b3fb28e56f6eb49aa55764a6afd7cff2df 100644
 --- a/outputs/sm64-melee-lab/release/InstallHelper.swift

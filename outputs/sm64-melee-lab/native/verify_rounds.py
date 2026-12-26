@@ -22,6 +22,7 @@ PREFIX = r'''
 #include <string.h>
 #include <math.h>
 #include "bridge_protocol.h"
+static SmbAdventureParty adventure_party;
 #define SMB_COOP_CAMPAIGN 1
 enum {LEVEL_CASTLE_GROUNDS=16,LEVEL_CASTLE=6,COURSE_CAKE_END=25,SURFACE_DEATH_PLANE=10};
 typedef float Vec3f[3];
@@ -148,6 +149,15 @@ int main(void) {
     authority=0;before=native_creates;assert(!smb_host_spawn_round()&&requests==1&&native_creates==before);authority=1;
     encounter_round_serial=UINT32_MAX;assert(smb_host_spawn_round()==-4&&native_creates==before);
     encounter_round_serial=1;npc_ko_serial[2]=UINT32_MAX;assert(smb_host_spawn_round()==-4&&native_creates==before);
+    /* In a four-player local session no stage CPU can replace a guest. */
+    adventure_party.count=3;
+    for(unsigned i=0;i<3;i++){
+        adventure_party.character[i]=i+1;
+        adventure_party.costume[i]=i+2;
+    }
+    encounter_wave=0;encounter_sizes[0]=3;smb_encounter_wave();
+    assert(encounter_count==3);
+    for(unsigned i=0;i<3;i++)assert(live_roster[i]==i+1&&live_costumes[i]==i+2);
     puts("PASS: actual authored round code cycles on four presses, honors costumes/default/impossible levels, overrides none, resets air/items/all-seat lives, preflights floor/LOS/separation atomically, spawns near requester and above the submerged seabed, retains blocked underwater rounds, resets by act, routes nonowner requests and rejects exhausted serials");
     return 0;
 }
@@ -158,6 +168,8 @@ INPUT_PREFIX = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "sm64_royale.h"
+Royale royale;
 #define SMB_COOP_CAMPAIGN 1
 typedef int16_t s16;
 enum {SDL_SCANCODE_F6=63,SDL_SCANCODE_F7,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F10,SDL_SCANCODE_F11};
@@ -195,6 +207,20 @@ int main(void) {
     assert(smb_select_row(cell,1)==12&&saved==3);
     /* Start confirms the castle selection. Only a new press can pause. */
     unsigned start=1u<<SDL_CONTROLLER_BUTTON_START;
+    royale.state=R_INTRO;
+    assert(!smb_host_camera_pad(start));
+    royale.state=R_FIGHT;
+    assert(!smb_host_camera_pad(start));
+    for(unsigned i=0;i<8;i++){
+        royale.timer_option=i;
+        assert(r_limit_ticks()==(3+i)*1800);
+        royale.tick=R_GO_TICK+r_limit_ticks()-1;
+        assert(!r_time_up()&&r_counting());
+        royale.tick++;assert(r_time_up());
+    }
+    royale.timer_option=8;
+    assert(!r_limit_ticks()&&!r_time_up()&&!r_counting());
+    royale.state=R_OFF;
     character_menu_open=3;
     smb_host_castle_consume_start();
     assert(!smb_host_camera_pad(start));
@@ -261,7 +287,7 @@ def main():
         result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
         input_file, input_binary = folder / "input.c", folder / "input"
         input_file.write_text(input_source)
-        subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", str(input_file), "-o", str(input_binary)], check=True)
+        subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(HERE), str(input_file), "-lm", "-o", str(input_binary)], check=True)
         input_result = subprocess.run([str(input_binary)], capture_output=True, text=True, check=True)
     receipt = HERE.parent / "verification/rounds-rules.json"
     receipt.parent.mkdir(parents=True, exist_ok=True)

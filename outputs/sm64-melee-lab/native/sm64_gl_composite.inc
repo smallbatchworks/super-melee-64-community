@@ -1,5 +1,121 @@
 #include "sm64_record_capture.inc"
 #include "bridge_protocol.h"
+#include "sm64_royale.h"
+/* The boundary belongs to the scenery. Test it against the stage, then
+ * composite every fighter over it without putting the wall in the depth buffer. */
+void smb_gl_stage_marks(const SmbRender* request,const float (*shadow)[6],int count) {
+    float mv[16]={0},proj[16];
+    mv[15]=1;
+    for(int c=0;c<4;c++){
+        for(int r=0;r<3;r++)mv[4*c+r]=request->view[4*r+c];
+        for(int r=0;r<4;r++)proj[4*c+r]=request->projection[4*r+c];
+        /* Undo the host's conversion from OpenGL to GX clip depth. */
+        proj[4*c+2]=2*proj[4*c+2]+proj[4*c+3];
+    }
+    GLint program;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glUseProgram(0);
+    glActiveTexture(GL_TEXTURE0);glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING);glDisable(GL_FOG);glDisable(GL_ALPHA_TEST);
+    glDisable(GL_CULL_FACE);glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
+    glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glShadeModel(GL_SMOOTH);
+    glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadMatrixf(proj);
+    glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadMatrixf(mv);
+
+    for(int k=0;k<count;k++){
+        const float* s=shadow[k];
+        glBegin(GL_TRIANGLE_FAN);
+        glColor4f(0,0,0,s[5]);glVertex3fv(s);
+        glColor4f(0,0,0,0);
+        for(int j=0;j<=24;j++){
+            float a=j*.26179939f,x=7*cosf(a),z=7*sinf(a);
+            glVertex3f(s[0]+x,s[1]+x*s[3]+z*s[4],s[2]+z);
+        }
+        glEnd();
+    }
+    if(royale.state==R_FIGHT){
+    // Use a shared stage elevation for every viewport. Damage uses only
+    // horizontal distance, so the faint wall continues above and below it.
+    float plane=royale.arena[1];
+    static const float band[][5]={
+        {-7,.32f,.04f,1,0},{-1.5f,.58f,.12f,1,.58f},
+        {-.4f,.82f,.52f,1,.95f},{.55f,1,.89f,1,1},
+        {1.4f,.68f,.28f,1,.8f},{6,.44f,.06f,1,.16f},{11,.4f,.05f,1,0}
+    };
+    enum { segments=160 };
+    float edge[segments][2];
+    for(int i=0;i<segments;i++){
+        float a=i*(6.28318531f/segments);
+        edge[i][0]=royale.center[0]+royale.radius*cosf(a);
+        edge[i][1]=royale.center[2]+royale.radius*sinf(a);
+    }
+    for(unsigned b=1;b<sizeof band/sizeof band[0];b++){
+        glBegin(GL_TRIANGLE_STRIP);
+        for(int i=0;i<=segments;i++){
+            const float* p=edge[i%segments];
+            for(unsigned j=b-1;j<=b;j++){
+                glColor4fv(band[j]+1);
+                glVertex3f(p[0],plane+band[j][0],p[1]);
+            }
+        }
+        glEnd();
+    }
+    if(royale.mode==R_COURSE){
+        glColor4f(.59f,.26f,1,.065f);
+        glBegin(GL_TRIANGLE_STRIP);
+        for(int i=0;i<=segments;i++){
+            const float* p=edge[i%segments];
+            glVertex3f(p[0],plane-380,p[1]);
+            glVertex3f(p[0],plane+380,p[1]);
+        }
+        glEnd();
+    }
+    // Faint reference marks keep the boundary visible across stacked floors.
+    int count_ticks=royale.radius>200?40:royale.radius>70?20:10;
+    int tiers=royale.mode==R_COURSE?10:0;
+    glBegin(GL_QUADS);
+    for(int j=0;j<segments;j+=segments/count_ticks){
+        float x=edge[j][0],z=edge[j][1];
+        float dx=(z-royale.center[2])*.65f/fmaxf(1,royale.radius);
+        float dz=(royale.center[0]-x)*.65f/fmaxf(1,royale.radius);
+        for(int h=-tiers;h<=tiers;h++){
+            float y=plane+36*h;
+            glColor4f(.48f,.18f,1,.04f);glVertex3f(x-dx,y-8,z-dz);glVertex3f(x+dx,y-8,z+dz);
+            glColor4f(.88f,.62f,1,h?.20f:.65f);glVertex3f(x+dx,y+7,z+dz);glVertex3f(x-dx,y+7,z-dz);
+        }
+    }
+    glEnd();
+
+    /* A brief violet pulse at the fighter's feet marks each damage tick.
+     * Render it with the stage marks so terrain can occlude it. */
+    for(unsigned seat=0;seat<8;seat++){
+        const RoyaleFighter* fighter=&royale.p[seat];
+        unsigned elapsed=royale.tick-fighter->storm_flash;
+        if(!(royale.alive&(1u<<seat))||!fighter->storm_flash||elapsed>=10)continue;
+        float progress=elapsed*.1f;
+        float radius=4+progress*8;
+        float opacity=.48f*(1-progress);
+        const float* p=fighter->xyz;
+        glBegin(GL_TRIANGLE_STRIP);
+        for(int j=0;j<=24;j++){
+            float angle=j*.26179939f;
+            float x=cosf(angle),z=sinf(angle);
+            glColor4f(.89f,.65f,1,opacity);
+            glVertex3f(p[0]+x*radius,p[1]+2+5*progress,p[2]+z*radius);
+            glColor4f(.51f,.17f,1,0);
+            glVertex3f(p[0]+x*(radius+2.8f),p[1]+5+5*progress,p[2]+z*(radius+2.8f));
+        }
+        glEnd();
+    }
+    }
+    glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();
+    glUseProgram(program);glPopAttrib();
+}
+
 /* Native C + world*T carries alpha, additive, subtractive and darkening FX. */
 static unsigned smb_capture_frames,smb_capture_w,smb_capture_h;
 int smb_host_refraction_active(void);
@@ -21,13 +137,44 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
     static GLuint program,textures[2][3][3],unpack_buffers[2][3],tile_vao,tile_vbo;
     static GLsync unpack_fences[2][3];static size_t unpack_capacity[2][3];static unsigned slots[2];
     GLint previous_unpack,previous_array,previous_vao=0;glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&previous_unpack);glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&previous_array);
-    if(!program) {
-        const char* vertex="#version 120\nvarying vec2 uv;void main(){gl_Position=gl_Vertex;uv=gl_MultiTexCoord0.xy;}";
-        const char* fragment="#version 120\nuniform sampler2D rgbaTex;uniform sampler2D depthTex;uniform sampler2D transmissionTex;uniform sampler2D backgroundTex;uniform int refractionReady;uniform vec4 texelBounds;uniform int layer;varying vec2 uv;void main(){vec2 st=clamp(uv,texelBounds.xy,texelBounds.zw);vec4 c=texture2D(rgbaTex,st);vec3 t=texture2D(transmissionTex,st).rgb;if(c.a< -0.01){if(refractionReady==0)discard;float coverage=clamp(-c.a,0.0,1.0);vec2 refr=c.rg/coverage;c=vec4(texture2D(backgroundTex,clamp(vec2(refr.x,1.0-refr.y),vec2(0.0),vec2(1.0))).rgb*coverage,0.0);}if(max(max(abs(c.r),abs(c.g)),abs(c.b))<0.00001&&min(min(t.r,t.g),t.b)>0.99999)discard;if(layer==3&&max(max(t.r,t.g),t.b)>0.001)discard;gl_FragDepth=1.0-texture2D(depthTex,st).r;gl_FragColor=layer==0?vec4(t,1.0):layer==1?vec4(max(-c.rgb,vec3(0.0)),0.0):vec4(max(c.rgb,vec3(0.0)),0.0);}";
+    static int dual;
+    if(!program){
+        dual=GLEW_VERSION_3_3&&!getenv("SMB_GL_MULTIPASS");
+retry_shader:;
+        const char* version=dual?"#version 330 compatibility\n":"#version 120\n";
+        const char* outputs=dual?
+            "layout(location=0,index=0)out vec4 result;layout(location=0,index=1)out vec4 transmit;\n":
+            "#define result gl_FragColor\nvec4 transmit;\n";
+        const char* vertex="varying vec2 uv;void main(){gl_Position=gl_Vertex;uv=gl_MultiTexCoord0.xy;}";
+        const char* fragment="uniform sampler2D rgbaTex;uniform sampler2D depthTex;uniform sampler2D transmissionTex;uniform sampler2D backgroundTex;uniform int refractionReady;uniform vec4 texelBounds;uniform int layer;varying vec2 uv;"
+            "uniform vec3 tint[8];uniform vec2 edgeStep;"
+            "float solid(vec2 p){vec3 t=texture2D(transmissionTex,p).rgb;"
+            " return max(t.r,max(t.g,t.b))<0.001?texture2D(depthTex,p).r:0.0;}"
+            "void main(){vec2 st=clamp(uv,texelBounds.xy,texelBounds.zw);"
+            /* Exterior-only dilation of opaque fighter pixels. Use their depth
+             * for the rim, so foreground terrain still occludes it. */
+            "if(layer==4){"
+            " if(solid(st)>0.00001)discard;"
+            " float d=0.0,hits=0.0;int owner=0;for(int k=0;k<8;k++){float a=float(k)*0.785398;"
+            " vec2 q=clamp(st+edgeStep*vec2(sin(a),cos(a)),texelBounds.xy,texelBounds.zw);"
+            " vec4 tag=texture2D(transmissionTex,q);int id=int(tag.a*255.0+0.5);"
+            " if(id<1||id>8||max(tag.r,max(tag.g,tag.b))>0.001)continue;"
+            " float z=texture2D(depthTex,q).r;if(z>0.00001)hits+=1.0;if(z>d){d=z;owner=id;}}"
+            " if(owner==0||d<0.00001)discard;"
+            " gl_FragDepth=max(0.0,1.0-d-min(0.00012,d*0.003));result=vec4(tint[owner-1],0.86*smoothstep(0.0,3.0,hits));return;}"
+            "vec3 t=texture2D(transmissionTex,st).rgb;"
+            "if(layer==3&&max(max(t.r,t.g),t.b)>0.001)discard;"
+            "vec4 c=texture2D(rgbaTex,st);if(c.a< -0.01){if(layer==3||refractionReady==0)discard;float coverage=clamp(-c.a,0.0,1.0);vec2 refr=c.rg/coverage;t=mix(vec3(1.0),t,0.58);coverage*=0.58;c=vec4(texture2D(backgroundTex,clamp(vec2(refr.x,1.0-refr.y),vec2(0.0),vec2(1.0))).rgb*coverage,0.0);}if(max(max(abs(c.r),abs(c.g)),abs(c.b))<0.00001&&min(min(t.r,t.g),t.b)>0.99999)discard;gl_FragDepth=1.0-texture2D(depthTex,st).r;if(layer==5){result=vec4(max(c.rgb,vec3(0.0)),0.0);transmit=vec4(t,1.0);return;}result=layer==0?vec4(t,1.0):layer==1?vec4(max(-c.rgb,vec3(0.0)),0.0):vec4(max(c.rgb,vec3(0.0)),0.0);}";
         GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
-        glShaderSource(vs,1,&vertex,NULL);glCompileShader(vs);glShaderSource(fs,1,&fragment,NULL);glCompileShader(fs);
+        const char* vsrc[]={version,vertex},*fsrc[]={version,outputs,fragment};
+        glShaderSource(vs,2,vsrc,NULL);glCompileShader(vs);glShaderSource(fs,3,fsrc,NULL);glCompileShader(fs);
         program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);
         GLint good=0;glGetProgramiv(program,GL_LINK_STATUS,&good);
+        if(!good&&dual){
+            glDeleteProgram(program);glDeleteShader(vs);glDeleteShader(fs);
+            dual=0;goto retry_shader;
+        }
+        fprintf(stderr,"SMB GL dual_source=%d\n",dual);
         if(!good){char error[4096];glGetProgramInfoLog(program,sizeof error,NULL,error);fprintf(stderr,"SMB GL FAIL %s\n",error);exit(2);}
         glDeleteShader(vs);glDeleteShader(fs);glGenTextures(18,&textures[0][0][0]);glGenBuffers(6,&unpack_buffers[0][0]);
     }
@@ -41,16 +188,23 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
     static unsigned allocated_w[2][3],allocated_h[2][3],content_w[2][3],content_h[2][3];
     if(!upload&&(content_w[bank][slot]!=w||content_h[bank][slot]!=h)){glUseProgram(previous);glPopClientAttrib();glPopAttrib();return;}
     unsigned reserve_w=w,reserve_h=h;
-    if(region){if(region->surface_width>reserve_w)reserve_w=region->surface_width;if(region->surface_height>reserve_h)reserve_h=region->surface_height;}
+    /* Reserve for the packed atlas, not six power-of-two copies of the
+     * whole 4K window. Round up in coarse chunks to avoid resizing on hits. */
+    /* Reserve one typical 4K fighter atlas on first use. Spreading the
+     * initial allocation across the upload slots avoids growth at GO. */
+    int large=region&&!overlay&&region->surface_height>=2160;
+    if(region){reserve_w=(w+511u)&~511u;reserve_h=(h+511u)&~511u;}
+    if(large){if(reserve_w<1024)reserve_w=1024;if(reserve_h<1024)reserve_h=1024;}
     int allocate=reserve_w>allocated_w[bank][slot]||reserve_h>allocated_h[bank][slot];
-    if(allocate){if(!allocated_w[bank][slot])allocated_w[bank][slot]=256;if(!allocated_h[bank][slot])allocated_h[bank][slot]=256;while(reserve_w>allocated_w[bank][slot])allocated_w[bank][slot]*=2;while(reserve_h>allocated_h[bank][slot])allocated_h[bank][slot]*=2;}
+    if(allocate&&region){if(reserve_w>allocated_w[bank][slot])allocated_w[bank][slot]=reserve_w;if(reserve_h>allocated_h[bank][slot])allocated_h[bank][slot]=reserve_h;}
+    else if(allocate){if(!allocated_w[bank][slot])allocated_w[bank][slot]=256;if(!allocated_h[bank][slot])allocated_h[bank][slot]=256;while(reserve_w>allocated_w[bank][slot])allocated_w[bank][slot]*=2;while(reserve_h>allocated_h[bank][slot])allocated_h[bank][slot]*=2;}
     unsigned tw=allocated_w[bank][slot],th=allocated_h[bank][slot];content_w[bank][slot]=w;content_h[bank][slot]=h;
     int use_unpack=0;size_t plane_offsets[3]={0,0,0};
     if(upload&&mapped&&(GLEW_VERSION_3_2||(GLEW_ARB_sync&&GLEW_ARB_map_buffer_range))) {
         size_t color_bytes=(size_t)mapped->color_pitch*h,plane_bytes=(size_t)mapped->plane_pitch*h,bytes=color_bytes+2*plane_bytes;
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER,unpack_buffers[bank][slot]);
         int orphan=0;if(unpack_fences[bank][slot]){GLenum ready=glClientWaitSync(unpack_fences[bank][slot],0,0);orphan=ready!=GL_ALREADY_SIGNALED&&ready!=GL_CONDITION_SATISFIED;glDeleteSync(unpack_fences[bank][slot]);unpack_fences[bank][slot]=0;}
-        if(bytes>unpack_capacity[bank][slot]){size_t reserve=bytes;if(region){size_t full=((region->surface_width*8+255)&~255u)+2*((region->surface_width*4+255)&~255u);full*=region->surface_height;if(full>reserve)reserve=full;}size_t capacity=65536;while(capacity<reserve)capacity*=2;unpack_capacity[bank][slot]=capacity;orphan=1;}
+        if(bytes>unpack_capacity[bank][slot]){size_t reserve=bytes;size_t minimum=(large?16u:4u)<<20;if(region&&reserve<minimum)reserve=minimum;size_t capacity=65536;while(capacity<reserve)capacity*=2;unpack_capacity[bank][slot]=capacity;orphan=1;}
         if(orphan)glBufferData(GL_PIXEL_UNPACK_BUFFER,unpack_capacity[bank][slot],NULL,GL_STREAM_DRAW);
         unsigned char* target=glMapBufferRange(GL_PIXEL_UNPACK_BUFFER,0,bytes,GL_MAP_WRITE_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
         if(target){memcpy(target,rgba,color_bytes);memcpy(target+color_bytes,depth,plane_bytes);memcpy(target+color_bytes+plane_bytes,transmission,plane_bytes);use_unpack=glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);}
@@ -61,9 +215,9 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
         glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textures[bank][slot][i]);
         glPixelStorei(GL_UNPACK_ROW_LENGTH,mapped?(i==0?mapped->color_pitch/8:mapped->plane_pitch/4):0);
         /* Depth remains nearest: interpolating across silhouettes pulls FX
-         * behind the floor. C and T may be smoothly filtered on window resize. */
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,i==1?GL_NEAREST:GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,i==1?GL_NEAREST:GL_LINEAR);
+         * behind the floor. Royale also needs exact per-pixel owner IDs. */
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,(i==1||(i==2&&royale.state&&!overlay))?GL_NEAREST:GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,(i==1||(i==2&&royale.state&&!overlay))?GL_NEAREST:GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         if(!upload)continue;
         GLenum type=i==2?GL_UNSIGNED_BYTE:(i==0&&half_color)?GL_HALF_FLOAT_ARB:GL_FLOAT;
@@ -90,14 +244,19 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
     float left=-1,right=1,top=1,bottom=-1;
     if(region){left=-1+2.f*region->x/region->surface_width;right=-1+2.f*(region->x+w)/region->surface_width;top=1-2.f*region->y/region->surface_height;bottom=1-2.f*(region->y+h)/region->surface_height;}
     int batch_tiles=region&&region->tile_count&&(GLEW_VERSION_3_0||GLEW_ARB_vertex_array_object);
+    /* Quads occupy disjoint screen tiles. Batch the rim subset first
+     * so effects-only tiles bypass the eight depth/owner lookups. */
+    unsigned rim_count=0,tail=region?region->tile_count:0;
     if(batch_tiles) {
         static float* vertices;static size_t capacity;size_t count=(size_t)region->tile_count*16;
         if(count>capacity){capacity=count*2;vertices=realloc(vertices,capacity*sizeof(float));if(!vertices)exit(2);}
         for(unsigned i=0;i<region->tile_count;i++) {
             const SmbTransferTile* tile=&region->tiles[i];unsigned x=tile->x,y=tile->y,cw=tile->width,ch=tile->height;
             float l=-1+2.f*x/region->surface_width,r=-1+2.f*(x+cw)/region->surface_width,t=1-2.f*y/region->surface_height,b=1-2.f*(y+ch)/region->surface_height;
-            float offset=tile->uniform?.5f:1.f,u=(tile->atlas_x+offset)/tw,v=(tile->atlas_y+offset)/th,du=tile->uniform?0:(float)cw/tw,dv=tile->uniform?0:(float)ch/th;
-            float quad[16]={l,b,u,v+dv,r,b,u+du,v+dv,r,t,u+du,v,l,t,u,v};memcpy(vertices+i*16,quad,sizeof quad);
+            float offset=tile->uniform?.5f:(!overlay&&royale.state?SMB_ROYALE_GUTTER:1.f),u=(tile->atlas_x+offset)/tw,v=(tile->atlas_y+offset)/th,du=tile->uniform?0:(float)cw/tw,dv=tile->uniform?0:(float)ch/th;
+            float quad[16]={l,b,u,v+dv,r,b,u+du,v+dv,r,t,u+du,v,l,t,u,v};
+            unsigned index=(tile->padding&SMB_TILE_NO_RIM)?--tail:rim_count++;
+            memcpy(vertices+index*16,quad,sizeof quad);
         }
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&previous_vao);
         if(!tile_vao){glGenVertexArrays(1,&tile_vao);glGenBuffers(1,&tile_vbo);}
@@ -105,12 +264,69 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
         glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(2,GL_FLOAT,4*sizeof(float),(void*)0);
         glClientActiveTexture(GL_TEXTURE0);glEnableClientState(GL_TEXTURE_COORD_ARRAY);glTexCoordPointer(2,GL_FLOAT,4*sizeof(float),(void*)(2*sizeof(float)));
     }
-    for(int layer=0;layer<(overlay?3:4);layer++) {
+    unsigned surface_w=region?region->surface_width:w,surface_h=region?region->surface_height:h;
+    int outline=!overlay&&(royale.state==R_INTRO||royale.state==R_FIGHT||royale.state==R_BOSS);
+    int rim_left=surface_w,rim_right=0,rim_bottom=surface_h,rim_top=0;
+    if(outline){
+        static const GLfloat palette[8][3]={
+            {1,.18f,.23f},{.19f,.52f,1},{1,.76f,.12f},{.12f,.95f,.43f},
+            {.84f,.36f,1},{.1f,.9f,1},{1,.38f,.70f},{.85f,.9f,1}
+        };
+        GLfloat bounds[8][4]={{0}},tints[8][3];
+        for(unsigned i=0;i<8;i++){
+            memcpy(tints[i],palette[r_team(i)],sizeof tints[i]);
+            if(!(royale.alive&(1u<<i))||(!royale.mode&&royale.state==R_INTRO&&i&&royale.views<2))continue;
+            float* p=royale.p[i].xyz;
+            float point[]={p[0],p[1]+10,p[2],1},eye[]={0,0,0,1},clip[4]={0};
+            for(int j=0;j<3;j++)for(int k=0;k<4;k++)eye[j]+=royale.view[4*j+k]*point[k];
+            for(int j=0;j<4;j++)for(int k=0;k<4;k++)clip[j]+=royale.projection[4*j+k]*eye[k];
+            if(clip[3]<1)continue;
+            bounds[i][0]=surface_w*(.5f+.5f*clip[0]/clip[3]);bounds[i][1]=surface_h*(.5f+.5f*clip[1]/clip[3]);
+            bounds[i][2]=surface_h*16.f*fabsf(royale.projection[5])/clip[3];
+            if(royale.views>1){
+                bounds[i][0]+=royale.rect[royale.current_view][0];
+                bounds[i][1]+=royale.rect[royale.current_view][1];
+            }
+            bounds[i][3]=-clip[2]/clip[3];
+            float x=bounds[i][0],y=bounds[i][1],r=bounds[i][2]+2;
+            if(royale.views>1){
+                x-=royale.rect[royale.current_view][0];
+                y-=royale.rect[royale.current_view][1];
+            }
+            if(x+r<0||x-r>surface_w||y+r<0||y-r>surface_h)continue;
+            rim_left=fminf(rim_left,fmaxf(0,x-r));rim_right=fmaxf(rim_right,fminf(surface_w,x+r));
+            rim_bottom=fminf(rim_bottom,fmaxf(0,y-r));rim_top=fmaxf(rim_top,fminf(surface_h,y+r));
+        }
+        glUniform3fv(glGetUniformLocation(program,"tint[0]"),8,&tints[0][0]);
+        float radius=fminf(5.f,fmaxf(1.5f,surface_h*.003f));
+        glUniform2f(glGetUniformLocation(program,"edgeStep"),radius/tw,radius/th);
+    }
+    /* Place the rim on the depth-tested backdrop. The transmission pass
+     * then attenuates it by the smoke opacity before adding the effect's
+     * own color. Drawing the rim last painted it over foreground particles. */
+    int draw_rim=outline&&rim_right>rim_left&&rim_top>rim_bottom;
+    /* Dual-source blend gives color + transmission * scene in one pass.
+     * Keep the ordered passes for subtractive effects and legacy drivers. */
+    int positive=region&&region->tile_count&&(region->tiles[0].padding&0x80000000u);
+    for(int pass=draw_rim?-1:0;pass<(overlay?3:4);pass++) {
+        int layer=pass<0?4:pass;
+        /* The GPU marked the entire image free of subtractive contributions. */
+        if(layer==1&&positive)continue;
+        if(dual&&positive&&layer==0)continue;
+        if(dual&&positive&&layer==2)layer=5;
         if(layer==3){glDepthMask(GL_TRUE);glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);}
         glUniform1i(glGetUniformLocation(program,"layer"),layer);
         glBlendEquation(layer==1?GL_FUNC_REVERSE_SUBTRACT:GL_FUNC_ADD);
-        glBlendFunc(layer?GL_ONE:GL_ZERO,layer?GL_ONE:GL_SRC_COLOR);
-        if(batch_tiles)glDrawArrays(GL_QUADS,0,region->tile_count*4);
+        glBlendFunc(layer?GL_ONE:GL_ZERO,layer==5?GL_SRC1_COLOR:layer?GL_ONE:GL_SRC_COLOR);
+        if(layer==4){
+            glPushAttrib(GL_SCISSOR_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(rim_left+(royale.views>1?royale.rect[royale.current_view][0]:0),
+                      rim_bottom+(royale.views>1?royale.rect[royale.current_view][1]:0),
+                      rim_right-rim_left,rim_top-rim_bottom);
+            glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        }
+        if(batch_tiles)glDrawArrays(GL_QUADS,0,(layer==4?rim_count:region->tile_count)*4);
         else if(region&&region->tile_count) {
             glBegin(GL_QUADS);
             for(unsigned i=0;i<region->tile_count;i++) {
@@ -118,7 +334,7 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
                 const SmbTransferTile* tile=&region->tiles[i];unsigned cw=tile->width,ch=tile->height;
                 float l=-1+2.f*x/region->surface_width,r=-1+2.f*(x+cw)/region->surface_width;
                 float t=1-2.f*y/region->surface_height,b=1-2.f*(y+ch)/region->surface_height;
-                float offset=tile->uniform?.5f:1.f;
+                float offset=tile->uniform?.5f:(!overlay&&royale.state?SMB_ROYALE_GUTTER:1.f);
                 float u=(tile->atlas_x+offset)/tw,v=(tile->atlas_y+offset)/th;
                 float du=tile->uniform?0:(float)cw/tw,dv=tile->uniform?0:(float)ch/th;
                 glTexCoord2f(u,v+dv);glVertex2f(l,b);glTexCoord2f(u+du,v+dv);glVertex2f(r,b);
@@ -130,6 +346,7 @@ static void smb_gl_composite_format(const void* rgba,const float* depth,const un
             glTexCoord2f(0,(float)h/th);glVertex2f(left,bottom);glTexCoord2f((float)w/tw,(float)h/th);glVertex2f(right,bottom);
             glTexCoord2f(0,0);glVertex2f(left,top);glTexCoord2f((float)w/tw,0);glVertex2f(right,top);glEnd();
         }
+        if(layer==4)glPopAttrib();
     }
     if(probe)for(unsigned i=0;i<5;i++) {
         unsigned x=w*(48+80*i)/640,y=h*152/480,j=(y*w+x)*4;
@@ -159,6 +376,9 @@ void smb_gl_composite_region_overlay(const SmbRegionFrame* frame,int overlay) {
     smb_gl_composite_format(frame->color,frame->depth,frame->transmission,frame->width,frame->height,overlay,1,&mapped,1,frame);
 }
 void smb_gl_composite_region(const SmbRegionFrame* frame){smb_gl_composite_region_overlay(frame,0);}
+void smb_gl_replay_region(const SmbRegionFrame* region){
+    smb_gl_composite_format(NULL,NULL,NULL,region->width,region->height,0,1,NULL,0,region);
+}
 void smb_gl_composite_cached(unsigned w,unsigned h,int overlay) {
     smb_gl_composite_format(NULL,NULL,NULL,w,h,overlay,1,NULL,0,NULL);
 }

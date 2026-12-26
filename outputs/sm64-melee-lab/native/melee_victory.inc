@@ -2,6 +2,8 @@
  * scripts. They animate only during SM64's star dance; gameplay fighters and
  * the SM64 cutscene/save/exit timing are preserved. GCC owns DAT access. */
 #include <melee/ft/ftdemo.h>
+#include <melee/ef/eflib.h>
+#include <melee/ef/efasync.h>
 #include <melee/ft/fighter.h>
 #include <melee/ft/ftanim.h>
 #include <melee/ft/ftparts.h>
@@ -15,16 +17,18 @@
 #include <melee/pl/types.h>
 #include <sysdolphin/baselib/gobjproc.h>
 #include <sysdolphin/baselib/gobjplink.h>
-static HSD_GObj* smb_victory[2];
+static HSD_GObj* smb_victory[16];
 /* Demo costumes have persistent native archive references. Keep completed
  * demos dormant and reuse them instead of recreating their animation tree. */
-static HSD_GObj* smb_result_costumes[40][8][2];
+static HSD_GObj* smb_result_costumes[40][8][8][2];
 static int smb_victory_active,smb_victory_kind=-1,smb_victory_costume=-1;
 static unsigned smb_victory_ticks;
 /* Host-owned interaction presentation: animate the real selected models,
  * without running input, locomotion, collision or other fighters' AI. */
 static int smb_interaction_pose,smb_interaction_kind=-1;
-int smb_native_crush_pose(void){return smb_interaction_pose>=22?smb_interaction_pose:0;}
+int smb_native_crush_pose(void){
+    return smb_interaction_pose==22||smb_interaction_pose==23?smb_interaction_pose:0;
+}
 static unsigned smb_interaction_ticks;
 static struct {HSD_GObj* object;unsigned spawn;int started,done,animation;} smb_idle_fidget[2];
 int smb_native_first_idle(Fighter* fp){
@@ -211,13 +215,88 @@ int smb_native_victory_item_hidden(HSD_GObj* owner) {
     if(!owner||owner->classifier!=HSD_GOBJ_CLASS_FIGHTER)return 0;
     Fighter* fp=owner->user_data;
     if(!fp||fp->kind>=40||fp->costume_id>=8)return 0;
-    HSD_GObj** demos=smb_result_costumes[fp->kind][fp->costume_id];
+    HSD_GObj** demos=smb_result_costumes[fp->kind][fp->costume_id][0];
     return (owner==demos[0]||owner==demos[1])&&
         (!smb_victory_active||(owner!=smb_victory[0]&&owner!=smb_victory[1]));
 }
-HSD_GObj* smb_native_celebrant(unsigned n) {return smb_victory_active&&n<2?smb_victory[n]:NULL;}
+HSD_GObj* smb_native_celebrant(unsigned n) {return smb_victory_active&&n<16?smb_victory[n]:NULL;}
+static int smb_result_pair(unsigned seat,unsigned copy,HSD_GObj** pair){
+        HSD_GObj* live=Player_GetEntity(seat);if(!live)return -2;
+        Fighter* game=live->user_data;
+        StaticPlayer savedSlot=*Player_GetPtrForSlot(0);
+        if(game->kind>=40||game->costume_id>=8)return -2;
+        HSD_GObj** demos=smb_result_costumes[game->kind][game->costume_id][copy];
+        int reused=demos[0]!=NULL;
+        for(unsigned i=0;i<2;i++)pair[i]=demos[i];
+        if(!reused) {
+            /* Presentation actors use the temporary slot zero. Fighter init
+             * reads its costume there, so lend it this entrant's settings
+             * only for creation, then restore the live player below. */
+            StaticPlayer* player=Player_GetPtrForSlot(0);
+            StaticPlayer saved=*Player_GetPtrForSlot(seat);
+            fprintf(stderr,"SMB VICTORY GAMEPLAY PRESERVED kind=%d entity=%d\n",game->kind,Player_GetEntity(seat)==live);
+            CharacterKind kind=Player_GetPlayerCharacter(seat);
+            /* Zelda/Sheik can transform without changing the select-screen ID. */
+            if(game->kind==7)kind=CKind_Seak;else if(game->kind==19)kind=CKind_Zelda;
+            const char* archive=gm_80160438(kind);
+            if(!archive)return -2;
+            Player_80036E20(kind,lbArchive_LoadArchive(archive),0);
+            for(unsigned i=0;i<2;i++) {
+                HSD_GObj* source=i?Player_GetEntityAtIndex(seat,1):live;
+                if(!source||(i&&game->kind!=Ft_Kind_Popo))continue;
+                Fighter* fp=source->user_data;
+                plAllocInfo2 info={0};info.internal_id=fp->kind;info.slot=0;info.unk8=0;
+                info.xC.has_transformation=i!=0;
+                *player=saved;
+                pair[i]=ftDemo_CreateFighter(&info);
+                HSD_GObjProc_RemoveAllProcs(pair[i]);
+                demos[i]=pair[i];
+                Fighter* demo=pair[i]->user_data;
+                fprintf(stderr,"SMB VICTORY LOAD kind=%d sub=%u archive=%s animation=%d tree=%d\n",demo->kind,i,archive,demo->anim_id,demo->x590!=NULL);
+            }
+        }
+        *Player_GetPtrForSlot(0)=savedSlot;
+        return reused;
+}
+static unsigned smb_cast_count,smb_front_count;
+static void smb_result_lineup(unsigned winner,int match){
+    unsigned mask=match?((smb_battle.results>>8)&255):0;
+    unsigned duos=match?smb_battle.duo_roster:0;
+    smb_cast_count=smb_front_count=0;
+    memset(smb_victory+2,0,14*sizeof *smb_victory);
+    for(int pass=0;pass<2;pass++)for(unsigned n=0;n<8;n++){
+        if(n==winner||!(mask&(1u<<n)))continue;
+        int front=(match&&(smb_battle.results&(1u<<(16+n))))||(duos&&smb_duo_team(duos,winner)==smb_duo_team(duos,n));
+        if(front!=(pass==0))continue;
+        unsigned copy=0;
+        HSD_GObj* live=Player_GetEntity(n);
+        if(!live)continue;
+        Fighter* fp=live->user_data;
+        unsigned first=2+2*smb_cast_count;
+        for(unsigned j=0;j<first;j+=2)if(smb_victory[j]){
+            Fighter* used=smb_victory[j]->user_data;
+            if(used->kind==fp->kind&&used->costume_id==fp->costume_id)copy++;
+        }
+        if(copy>=8||smb_result_pair(n,copy,smb_victory+first)<0)continue;
+        for(int k=0;k<2;k++){
+            HSD_GObj* obj=smb_victory[first+k];if(!obj)continue;
+            Fighter* demo=obj->user_data;
+            demo->is_sleeping=false;
+            int motion=front?0:4;
+            if(!front)for(int id=0;id<10;id++){
+                const char* name=DP(char,demo->x24[id].x0);
+                if(name&&strstr(name,"Lose")){motion=id;break;}
+            }
+            if(!demo->x24[motion].x8)motion=0;
+            Fighter_ChangeMotionState(obj,motion,Ft_MF_None,0,1,0,NULL);
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB CAST seat=%u front=%d motion=%d kind=%d\n",n,front,motion,demo->kind);
+        }
+        smb_cast_count++;smb_front_count+=front;
+    }
+}
 int smb_embed_celebrate(int enabled,const float* position) {
-    HSD_GObj* live=Player_GetEntity(0);if(!live)return -1;
+    unsigned seat=enabled>=100&&enabled<100+SMB_ROYALE_SEATS?enabled-100:0;
+    HSD_GObj* live=Player_GetEntity(seat);if(!live)return -1;
     Fighter* game=live->user_data;
     if(enabled>=2&&enabled<=26&&position) {
         if(enabled>14&&enabled<18&&game->kind!=Ft_Kind_Yoshi)return -1;
@@ -231,7 +310,7 @@ int smb_embed_celebrate(int enabled,const float* position) {
     if(!enabled) {
         if(smb_victory_active) {
             fprintf(stderr,"SMB VICTORY END kind=%d ticks=%u\n",smb_victory_kind,smb_victory_ticks);
-            for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
+            for(unsigned i=0;i<16;i++)if(smb_victory[i]) {
                 Fighter* demo=smb_victory[i]->user_data;
                 demo->is_sleeping=true;
             }
@@ -240,35 +319,9 @@ int smb_embed_celebrate(int enabled,const float* position) {
         return 0;
     }
     if(!smb_victory_active) {
-        if(game->kind>=40||game->costume_id>=8)return -2;
-        HSD_GObj** demos=smb_result_costumes[game->kind][game->costume_id];
-        int reused=demos[0]!=NULL;
-        for(unsigned i=0;i<2;i++)smb_victory[i]=demos[i];
-        if(!reused) {
-            /* Demo unload also unregisters a player's entity. These presentation
-             * fighters share slot 0, so preserve the real gameplay slot. */
-            StaticPlayer* player=Player_GetPtrForSlot(0);StaticPlayer saved=*player;
-            fprintf(stderr,"SMB VICTORY GAMEPLAY PRESERVED kind=%d entity=%d\n",game->kind,Player_GetEntity(0)==live);
-            CharacterKind kind=Player_GetPlayerCharacter(0);
-            /* Zelda/Sheik can transform without changing the select-screen ID. */
-            if(game->kind==7)kind=CKind_Seak;else if(game->kind==19)kind=CKind_Zelda;
-            const char* archive=gm_80160438(kind);
-            if(!archive)return -2;
-            Player_80036E20(kind,lbArchive_LoadArchive(archive),0);
-            for(unsigned i=0;i<2;i++) {
-                HSD_GObj* source=i?Player_GetEntityAtIndex(0,1):live;
-                if(!source||(i&&((Fighter*)source->user_data)->is_sleeping))continue;
-                Fighter* fp=source->user_data;
-                plAllocInfo2 info={0};info.internal_id=fp->kind;info.slot=0;info.unk8=0;
-                info.xC.has_transformation=i!=0;
-                *player=saved;
-                smb_victory[i]=ftDemo_CreateFighter(&info);
-                HSD_GObjProc_RemoveAllProcs(smb_victory[i]);
-                demos[i]=smb_victory[i];
-                Fighter* demo=smb_victory[i]->user_data;
-                fprintf(stderr,"SMB VICTORY LOAD kind=%d sub=%u archive=%s animation=%d tree=%d\n",demo->kind,i,archive,demo->anim_id,demo->x590!=NULL);
-            }
-        }
+        int reused=smb_result_pair(seat,0,smb_victory);
+        if(reused<0)return reused;
+        smb_result_lineup(seat,enabled>=100);
         smb_victory_kind=game->kind;smb_victory_costume=game->costume_id;
         smb_victory_ticks=0;smb_victory_active=1;
         for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
@@ -278,12 +331,39 @@ int smb_embed_celebrate(int enabled,const float* position) {
         fprintf(stderr,"SMB VICTORY BEGIN kind=%d native_result=1 costume=%d reused=%d\n",game->kind,smb_victory_costume,reused);
     }
     HSD_GObj* previous=HSD_GObj_804D7814;
-    for(unsigned t=0;t<2;t++)for(unsigned i=0;i<2;i++)if(smb_victory[i]) {
+    for(unsigned t=0;t<2;t++){
+      for(unsigned i=0;i<16;i++)if(smb_victory[i]) {
         HSD_GObj* object=smb_victory[i];Fighter* fp=object->user_data;
-        smb_present_root(fp,position,i);
+        float pos[]={position[0],position[1],position[2]};
+        if(i/2<=smb_front_count)pos[0]+=18.f*((int)(i/2)-.5f*smb_front_count);
+        else{
+            int slot=i/2-1-smb_front_count,count=smb_cast_count-smb_front_count;
+            /* A compact cheering section, entirely behind the winners.
+             * Follow the podium camera's off-axis center at each depth
+             * so the back row stays centered as the camera pushes in. */
+            int near=count<=3?count:(count+1)/2;
+            int back=slot>=near,cols=back?count-near:near;
+            float column=(back?slot-near:slot)-(cols-1)*.5f;
+            if(near==count-near)column+=back?.23f:-.23f;
+            float depth=back?57.f:38.f;
+            pos[0]+=.355f*depth+column*15.f;
+            pos[1]+=back?2.f:0.f;
+            pos[2]-=depth;
+        }
+        smb_present_root(fp,pos,i&1);
         HSD_GObj_804D7814=object;Fighter_procAnim(object);
-        smb_present_root(fp,position,i);
+        smb_present_root(fp,pos,i&1);
+        /* Demo fighters have no collision process to drain timed effects. */
+        if(enabled>=100&&fp->x60C)efAsync_QueueFlush(object,&fp->x60C);
         smb_present_dynamics(object);
+      }
+      if(enabled>=100){
+          /* Fighter_procAnim executes the demo's sound and effect script.
+           * Results do not step gameplay, so advance its emitters here. */
+          HSD_GObj_804D7814=previous;
+          efLib_particles_proc_main(NULL);
+          efLib_particles_proc_aux(NULL);
+      }
     }
     HSD_GObj_804D7814=previous;smb_victory_ticks+=2;
     if(smb_victory_ticks%30==0) {

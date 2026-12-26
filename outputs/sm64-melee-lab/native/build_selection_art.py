@@ -522,11 +522,15 @@ def sheik_view(archive,costume,angle,pitch,size,cx,top,scale):
         y,depth=(y-22000)*cp+forward*sp+22000,forward*cp-(y-22000)*sp
         light=(ny*.55+facing*.8-(nx*cosine-nz*sine)*.24)/16384
         return ((x*cosine-z*sine-cx)*scale,(top-y)*scale,depth,light,s/8192,t/8192)
+    return raster_mesh(sheik_mesh(archive),project,size,costume.data,textures)
+
+
+def raster_mesh(mesh,project,size,data,textures):
     w,h=size
     depth=[-float('inf')]*(w*h)
     result=Image.new('RGBA',size)
     pix=result.load()
-    for tex,triangle in sheik_mesh(archive):
+    for tex,triangle in mesh:
         a,b,c=map(project,triangle)
         x0,y0=a[:2];x1,y1=b[:2];x2,y2=c[:2]
         det=(x1-x0)*(y2-y0)-(x2-x0)*(y1-y0)
@@ -542,7 +546,7 @@ def sheik_view(archive,costume,angle,pitch,size,cx,top,scale):
                 light=p*a[3]+q*b[3]+r*c[3]
                 u=p*a[4]+q*b[4]+r*c[4]
                 v=p*a[5]+q*b[5]+r*c[5]
-                red,green,blue,alpha=sheik_sample(costume.data,textures[tex],u,v)
+                red,green,blue,alpha=sheik_sample(data,textures[tex],u,v)
                 if alpha<128:continue
                 level=.67+.63*light
                 pix[x,y]=(round(red*level),round(green*level),round(blue*level),255)
@@ -555,6 +559,10 @@ def sheik_sample(d,tex,s,t):
     x=math.floor(s*w)%w if wrap_s else max(0,min(w-1,int(s*w)))
     y=math.floor(t*h)%h if wrap_t else max(0,min(h-1,int(t*h)))
     if fmt==9:return start[x,y]
+    if fmt==6:  # GX RGBA8 tiles store AR and GB in separate 32-byte planes.
+        at=start+64*((y//4)*((w+3)//4)+x//4)+2*((y%4)*4+x%4)
+        return d[at+1],d[at+32],d[at+33],d[at]
+    if fmt is None:return start
     # GX CMPR stores four DXT1 sub-blocks in each 8x8 tile.
     if fmt==14:
         at=start+32*((y//8)*((w+7)//8)+x//8)+8*(2*(y//4%2)+x//4%2)
@@ -605,6 +613,114 @@ def sheik_art(files,portraits):
     return looks,tile
 
 
+# Melee's switch screen has a single container option. For separate switches,
+# project the five static models from the player's own trophy archives.
+CONTAINERS=(('Cupsul',-22,12,34),('Box',32,-23,0),('Baritm',-23,-21,-10),
+            ('Egg',12,-12,13),('Kusuda',0,5,0))
+
+
+def container_icon(archive,yaw,pitch,roll):
+    u,d=archive.u32,archive.data
+    textures=[]
+    mesh=[]
+    def objects(joint):
+        while joint:
+            obj=u(joint+16)
+            while obj:
+                yield obj
+                obj=u(obj+4)
+            yield from objects(u(joint+8))
+            joint=u(joint+12)
+    def rotate(x,y,z):
+        x,z=x*cy-z*sy,x*sy+z*cy
+        y,z=y*cp+z*sp,z*cp-y*sp
+        return x*cr+y*sr,y*cr-x*sr,z
+    cy,cp,cr=map(math.cos,map(math.radians,(yaw,pitch,roll)))
+    sy,sp,sr=map(math.sin,map(math.radians,(yaw,pitch,roll)))
+    for obj in objects(next(v for k,v in archive.public.items() if k.endswith('_joint'))):
+        material=u(obj+8)
+        tex=u(material+8)
+        if tex:
+            start,w,h,fmt=struct.unpack_from('>IHHI',d,u(tex+76))
+            if fmt==9:start=archive.image(tex).load()
+            textures.append((start,w,h,fmt,u(tex+52),u(tex+56)))
+        else:
+            mat=u(material+12)
+            textures.append((tuple(d[mat+4:mat+8]),1,1,None,0,0))
+        poly=u(obj+12)
+        while poly:
+            desc=u(poly+8)
+            indices='>'
+            fields=[]
+            while u(desc)!=255:
+                field,index,_,kind,shift,stride,base=struct.unpack_from('>4IBxHI',d,desc)
+                indices+='B' if index==2 else 'H'
+                fields.append((field,kind,shift,stride,base))
+                desc+=24
+            vertex=struct.Struct(indices)
+            def point(at):
+                uv=(0,0)
+                for (field,kind,shift,stride,base),index in zip(fields,vertex.unpack_from(d,at)):
+                    off=base+stride*index
+                    if field==9:pos=rotate(*struct.unpack_from('>3h',d,off))
+                    if field in (10,25):
+                        normal=rotate(*struct.unpack_from('>3f' if kind==4 else '>3h',d,off))
+                    if field==13:
+                        uv=tuple(v/(1<<shift) for v in struct.unpack_from('>2B' if kind==0 else '>2h',d,off))
+                nx,ny,nz=normal
+                light=(-.32*nx+.68*ny+.67*nz)/max(1e-7,math.hypot(nx,ny,nz))
+                return (*pos,light,*uv)
+            cursor=u(poly+16)
+            end=cursor+(u(poly+12)&65535)*32
+            while cursor<end and d[cursor]:
+                op,count=struct.unpack_from('>BH',d,cursor)
+                cursor+=3
+                verts=[point(cursor+i*vertex.size) for i in range(count)]
+                cursor+=count*vertex.size
+                step={0x80:4,0x90:3,0x98:1}[op]
+                for i in range(0,count-2,step):
+                    mesh.append((len(textures)-1,verts[i:i+3]))
+                    if step==4:mesh.append((len(textures)-1,[verts[i],verts[i+2],verts[i+3]]))
+            poly=u(poly+4)
+    xs,ys=zip(*[v[:2] for _,tri in mesh for v in tri])
+    scale=182/max(max(xs)-min(xs),max(ys)-min(ys))
+    cx,cy=(max(xs)+min(xs))/2,(max(ys)+min(ys))/2
+    def project(v):
+        return 95.5+(v[0]-cx)*scale,95.5-(v[1]-cy)*scale,*v[2:]
+    return raster_mesh(mesh,project,(192,192),d,textures).resize((64,64),Image.Resampling.LANCZOS)
+
+
+def build_royale_icons(assets,cache):
+    """Read the native item switch artwork from the local menu archive."""
+    path=assets/'MnMaAll.usd'
+    if not path.is_file():return
+    raw=path.read_bytes()
+    archive=Archive(path)
+    _,size,count=struct.unpack_from('>3I',raw)
+    offsets=set()
+    for field in struct.unpack_from('>'+str(count)+'I',raw,32+size):
+        if field+12>size:continue
+        start,w,h,fmt=struct.unpack_from('>IHHI',archive.data,field)
+        if (w,h,fmt)==(64,64,14) and start%32==0 and start+2048<=size:
+            offsets.add(start)
+    if len(offsets)!=34:return
+    sheet=bytearray(512*320*4)
+    for i,start in enumerate(sorted(offsets)):
+        tex=(start,64,64,14,0,0)
+        for y in range(64):
+            pos=((i//8*64+y)*512+i%8*64)*4
+            sheet[pos:pos+256]=bytes(c for x in range(64) for c in sheik_sample(archive.data,tex,x/64,y/64))
+    for i,(name,*angles) in enumerate(CONTAINERS,34):
+        path=assets/('Ty'+name+'.dat')
+        if path.is_file():
+            rgba=container_icon(Archive(path),*angles).tobytes()
+            for y in range(64):
+                pos=((i//8*64+y)*512+i%8*64)*4
+                sheet[pos:pos+256]=rgba[256*y:256*(y+1)]
+    cache.mkdir(exist_ok=True,parents=True)
+    (cache/'royale-icons.bin').write_bytes(sheet)
+
+
 def build(course_enemies=False):
     assets=ROOT/'work/melee-embedded/assets';cache=ROOT/('work/melee-selection-course' if course_enemies else 'work/melee-selection');cache.mkdir(exist_ok=True)
     abi=ROOT/'work/melee-embedded/abi/src'
@@ -619,9 +735,16 @@ def build(course_enemies=False):
     sources=[assets/'MnSlChr.usd',assets/'MxDt.dat',Path(__file__),HERE/'native_lineup.py',HERE/'campaign.json',HERE.parent/'branding/Super Melee 64.png',assets/'MnSlChr.dat',assets/'audio/menu02.hps',assets/'audio/main.ssm',assets/'audio/smash2.sem']
     sheik_files=[assets/'TySeakR.dat']+[assets/('PlSk'+code+'.dat') for code in ('Nr','Re','Bu','Gr','Wh')]
     sources.extend(sheik_files)
+    if (assets/'MnMaAll.usd').is_file():sources.append(assets/'MnMaAll.usd')
+    sources.extend(p for name,*_ in CONTAINERS if (p:=assets/('Ty'+name+'.dat')).is_file())
     digest=hashlib.sha256(bytes([course_enemies])+json.dumps(counts,sort_keys=True).encode()+b''.join(p.read_bytes() for p in sources)).hexdigest()
     manifest=cache/'art.json';output=cache/'selection.bin'
-    if manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest:
+    cached=manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest
+    if course_enemies:
+        from royale_previews import install_stage_photos
+        install_stage_photos(HERE.parent/'branding',cache)
+    if not cached or not (cache/'royale-icons.bin').exists():build_royale_icons(assets,cache)
+    if cached:
         from build_castle_menu_art import build as build_castle
         build_castle(ROOT,cache,json.loads(manifest.read_text())['characters']);return output
     css=Archive(sources[0]);mex=Archive(sources[1]);root=css.u32(css.public['mexSelectChr']);j=css.u32(root+8)
@@ -678,7 +801,7 @@ def build(course_enemies=False):
             portrait=readable_portrait(portrait,name,boxed=True)
             large.alpha_composite(portrait,(costume*136,row*188));preview_ids.append((name,costume,image))
     # The original CSS shares Zelda's cell with Sheik. Keep that native toggle.
-    names={'dk':'DONKEY KONG','falcon':'CAPTAIN FALCON','gamewatch':'MR. GAME & WATCH','iceclimbers':'ICE CLIMBERS','drmario':'DR. MARIO','younglink':'YOUNG LINK','dedede':'KING DEDEDE'}
+    names={'dk':'DONKEY KONG','diddy':'DIDDY KONG','falcon':'CAPTAIN FALCON','gamewatch':'MR. GAME & WATCH','iceclimbers':'ICE CLIMBERS','drmario':'DR. MARIO','younglink':'YOUNG LINK','dedede':'KING DEDEDE'}
     def font(size):
         for path in ('/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf','C:/Windows/Fonts/arialbi.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf'):
             if Path(path).is_file():return ImageFont.truetype(path,size)

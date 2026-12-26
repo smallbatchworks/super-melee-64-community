@@ -3,6 +3,13 @@
  */
 #define _XOPEN_SOURCE 700
 #include "bridge_protocol.h"
+SmbRoyaleFrame smb_battle,smb_last_battle;
+SmbAdventureParty smb_guests;
+int smb_embed_guests(const SmbAdventureParty* guests) {
+    if(!guests||guests->count>3)return -1;
+    smb_guests=*guests;
+    return 0;
+}
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -23,11 +30,14 @@
 #include <melee/pl/player.h>
 #include <sysdolphin/baselib/gobj.h>
 #include <sysdolphin/baselib/jobj.h>
+#include <melee/lb/lbarchive.h>
+#include <sysdolphin/baselib/archive.h>
 #include <sysdolphin/baselib/dobj.h>
 #include <sysdolphin/baselib/controller.h>
 #include <pc/world/m3d.h>
 #include <dolphin/os.h>
 #include <melee/ft/ftcommon.h>
+#include <melee/ft/ftdevice.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
 #include <melee/ft/kinds/ftFox/forward.h>
 #include <melee/mp/mpcoll.h>
@@ -58,7 +68,7 @@ static int smb_wolf_motion(Fighter* fp) {
 }
 int smb_native_rising_recovery_aim(Fighter* fp) {
     if(fp->kind!=Ft_Kind_Fox&&fp->kind!=Ft_Kind_Falco&&smb_wolf_motion(fp)!=1)return 0;
-    if(fp->player_idx||fp->pad_port>=4||!m3d_FighterIs3D(fp))return 0;
+    if((fp->player_idx>smb_guests.count&&(!smb_battle.active||!(smb_battle.human&(1u<<fp->player_idx))))||fp->pad_port>=4||!m3d_FighterIs3D(fp))return 0;
     Vec2 world,cstick;bool throttle;
     if(!m3d_GetMoveInput(fp,&world,&cstick,&throttle))return 0;
     float magnitude=hypotf(world.x,world.y);
@@ -226,8 +236,8 @@ static OSTime virtual_time;
 static const char* disc_path;
 static Vec3 tick_origin,partner_origin;
 static HSD_GObj* tick_partner;
-static Vec3 npc_origin[3][2];
-static HSD_GObj* tick_npc[3][2];
+static Vec3 npc_origin[SMB_ROYALE_SEATS-1][2];
+static HSD_GObj* tick_npc[SMB_ROYALE_SEATS-1][2];
 /* Transforming forms sleep; Ice Climbers' second fighter stays awake. */
 static HSD_GObj* smb_partner(void) {
     HSD_GObj* p=Player_GetEntityAtIndex(0,1);
@@ -263,7 +273,7 @@ extern void smb_native_encounter_test(void);
 extern void smb_native_ko_audio_tick(void);
 extern void smb_native_npc_levels(void);
 extern void smb_native_environment(const SmbInput*,Fighter*);
-static void smb_native_lava_bounce(Fighter*,const float*);
+static void smb_native_lava_bounce(Fighter*,const float*,int);
 static float smb_native_lava_steer(Fighter*,const SmbInput*);
 static void smb_native_bully_shove(Fighter*,const float*);
 extern void smb_native_trails(void);
@@ -286,6 +296,7 @@ void __wrap_pc_input_poll_init(void) {
 }
 #endif
 
+int smb_embed_royale_stocks(void){return smb_battle.active;}
 int smb_embed_hud_all(void) { return getenv("SM64_MELEE_LIBRARY")!=NULL; }
 OSTime OSGetTime(void) { return ready ? virtual_time : smb_real_OSGetTime(); }
 void smb_embed_alarm_progress(void) { virtual_time+=OSMillisecondsToTicks(1); }
@@ -337,10 +348,10 @@ void smb_embed_after_tick(void) {
         smb_native_encounter_test();
         smb_native_grab_after_tick();
         if(hard_landing_ticks){if(smb_native_hard_landing(fp))hard_landing_ticks=0;else if(!--hard_landing_ticks)fprintf(stderr,"SMB HOST FAIL hard landing missing floor\n");}
-        if(!smb_native_remote_controlled(fp)&&!smb_native_grab_borrowed(0,0))smb_native_constrain(fp,&tick_origin);
+        if(!fp->is_sleeping&&!smb_native_remote_controlled(fp)&&!smb_native_grab_borrowed(0,0))smb_native_constrain(fp,&tick_origin);
         HSD_GObj* partner=smb_partner();
         if(partner&&partner==tick_partner&&!smb_native_remote_controlled(partner->user_data)&&!smb_native_grab_borrowed(0,1))smb_native_constrain(partner->user_data,&partner_origin);
-        for(unsigned seat=0;seat<3;seat++)for(unsigned sub=0;sub<2;sub++) {
+        for(unsigned seat=0;seat<(smb_battle.active?SMB_ROYALE_SEATS-1:3);seat++)for(unsigned sub=0;sub<2;sub++) {
             HSD_GObj* npc=Player_GetEntityAtIndex(seat+1,sub);
             if(npc&&npc==tick_npc[seat][sub]&&!((Fighter*)npc->user_data)->is_sleeping&&!smb_native_remote_controlled(npc->user_data)&&!smb_native_grab_borrowed(seat+1,sub))smb_native_constrain(npc->user_data,&npc_origin[seat][sub]);
         }
@@ -367,6 +378,11 @@ void smb_embed_after_tick(void) {
         float lx=1,lz=0;m3d_GetLane(fp,&lx,&lz);
         out.facing[0]=lx*fp->facing_dir;out.facing[2]=lz*fp->facing_dir;
         smb_ganondorf_run_pose();
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_HELD_TEST")&&
+           (fp->motion_id==ftCo_MS_ItemScopeStart||fp->motion_id==ftCo_MS_ItemScopeAirStart))
+            fprintf(stderr,"SMB SCOPE CHARGE seq=%u timer=%.1f released=%d held=%d\n",
+                    input.sequence,fp->mv.co.itemscope.timer,fp->mv.co.itemscope.flag,
+                    !!(fp->input.held_buttons[0]&HSD_PAD_A));
         out.percent=fp->dmg.x1830_percent;out.animation=fp->cur_anim_frame;
         if(getenv("SMB_INPUT_TRACE"))fprintf(stderr,"SMB NATIVE INPUT seq=%u buttons=%x trigger=%x local_y=%.3f move=%d motion=%d y=%.3f\n",input.sequence,input.buttons,command_pad.trigger,fp->input.lstick[0].y,fp->x2068_attackID,fp->motion_id,fp->cur_pos.y);
         for(int i=0;i<4;i++)if(fp->x914[i].state)out.hitboxes|=1u<<i;
@@ -493,7 +509,7 @@ void smb_embed_after_tick(void) {
         /* Nana bounces only after her own collision, not her partner's. */
     }
     if(input.flags&SMB_ENV_LAVA_BOUNCE)
-        smb_native_lava_bounce(fp,input.slope_velocity);
+        smb_native_lava_bounce(fp,input.slope_velocity,(input.flags&SMB_ENV_COLD_WATER_BOUNCE)!=0);
     if(input.flags&SMB_ENV_BULLY_SHOVE)
         smb_native_bully_shove(fp,input.slope_velocity);
     smb_native_environment(&input,fp);
@@ -514,7 +530,7 @@ void smb_embed_after_tick(void) {
     smb_native_grab_before_tick();
     if(input.flags&SMB_ENV_HARD_LANDING){hard_landing_ticks=12;for(unsigned sub=0;sub<2;sub++)smb_pose_history[sub].valid=0;}
     tick_origin=fp->cur_pos;
-    for(unsigned seat=0;seat<3;seat++)for(unsigned sub=0;sub<2;sub++) {
+    for(unsigned seat=0;seat<(smb_battle.active?SMB_ROYALE_SEATS-1:3);seat++)for(unsigned sub=0;sub<2;sub++) {
         HSD_GObj* npc=Player_GetEntityAtIndex(seat+1,sub);tick_npc[seat][sub]=npc;
         if(npc)npc_origin[seat][sub]=((Fighter*)npc->user_data)->cur_pos;
     }
@@ -522,6 +538,18 @@ void smb_embed_after_tick(void) {
 void m3d_lab_pad(void) {
     if(!smb_embed_active()){m3d_lab_pad_original();return;}
     HSD_PadGameStatus[0]=command_pad;
+    for(unsigned n=1;n<(smb_battle.active?SMB_ROYALE_SEATS:1+smb_guests.count);n++) {
+        HSD_PadStatus* p=&HSD_PadGameStatus[n];
+        unsigned prev=p->button;
+        const SmbInput* c=smb_battle.active?&smb_battle.pad[n]:&smb_guests.pad[n-1];
+        memset(p,0,sizeof *p);
+        p->button=c->buttons&SMB_PAD_BUTTONS;p->last_button=prev;
+        p->repeat=p->trigger=p->button&~prev;p->release=prev&~p->button;
+        p->nml_stickX=c->stick_x;p->nml_stickY=c->stick_y;
+        p->stickX=(int8_t)(c->stick_x*80);p->stickY=(int8_t)(c->stick_y*80);
+        p->nml_subStickX=c->look_x;p->nml_subStickY=c->look_y;
+        p->subStickX=(int8_t)(c->look_x*80);p->subStickY=(int8_t)(c->look_y*80);
+    }
 }
 
 static void game_entry(void) {
@@ -606,12 +634,15 @@ int smb_embed_camera(float aspect,SmbCamera* result) {
 extern HSD_GObj* smb_native_celebrant(unsigned);
 extern int smb_native_victory_item_hidden(HSD_GObj*);
 int smb_native_rendering,smb_native_hud_rendering,smb_native_effect_depth;
+int smb_native_mirror_rendering,smb_native_mirror_scene,smb_native_mirror_shield;
+int smb_embed_mirror_supported(void) { return 1; }
 extern int smb_gpu_begin(unsigned,unsigned);
 extern int smb_gpu_end(float*,float*,unsigned char*);
 #include "melee_lives.inc"
 #include "melee_composite_probe.inc"
 extern int smb_native_npc_visible(unsigned);
 extern void smb_native_ground_markers(void);
+extern void smb_native_reflected_shadows(HSD_GObj*,HSD_GObj*);
 #include "melee_hud_layout.inc"
 extern IfDamageState* smb_native_bowser_panel(int hp,int maximum);
 extern HSD_GObj* smb_native_pause_overlay(int);
@@ -646,6 +677,24 @@ static void smb_render_bowser_hud(const SmbRender* request) {
         previous=health;previous_count=hud_count;
     }
 }
+#include <melee/if/if_2F6E.h>
+#include <melee/sc/types.h>
+#include <melee/lb/lbarchive.h>
+static HSD_JObj* smb_final_digit;
+static unsigned smb_digit_start;
+void smb_last_seconds(unsigned seconds,unsigned tick){
+    if(smb_final_digit){HSD_JObjRemoveAll(smb_final_digit);smb_final_digit=NULL;}
+    if(!seconds||seconds>5)return;
+    DiscU32* models=NULL;
+    lbArchive_LoadSections(*ifAll_GetArchive(),(void*)&models,"tdsce",0);
+    DynamicModelDesc* model=models?DP(DynamicModelDesc,models[0].v):NULL;
+    if(!model)return;
+    smb_final_digit=HSD_JObjLoadJoint(DP(HSD_Joint,model->joint));
+    if(!smb_final_digit)return;
+    lb_8000C0E8(smb_final_digit,5-seconds,model);
+    HSD_JObjSetTranslate(smb_final_digit,ifAll_GetTimerPosition());
+    smb_digit_start=tick;
+}
 static void smb_render_hud(const SmbRender* request) {
     smb_hud_layout_begin(request);
     /* Draw only the real damage digits and character emblem using Melee's
@@ -658,6 +707,20 @@ static void smb_render_hud(const SmbRender* request) {
         GXSetViewport(0,0,640,480,0,0);
         GXSetScissor(0,0,640,480);
         HSD_StateInvalidate(-1);HSD_StateInitTev();
+        if(smb_battle.active) {
+            if(smb_final_digit&&smb_battle.tick-smb_digit_start<30&&!smb_battle.results){
+                HSD_JObjReqAnimAll(smb_final_digit,2.f*(smb_battle.tick-smb_digit_start));
+                HSD_JObjAnimAll(smb_final_digit);
+                for(int pass=0;pass<3;pass++)HSD_JObjDispAll(smb_final_digit,NULL,HSD_GObj_80390EB8(pass),0);
+            }
+            for(unsigned i=0;i<=5;i++){
+                if(i==1||i==2)continue;
+                HSD_GObj* cue=ifStatus_803F9628[i].x0;
+                if(cue&&cue->render_cb)for(int pass=0;pass<3;pass++){
+                    HSD_GObj_804D7814=cue;cue->render_cb(cue,pass);
+                }
+            }
+        } else {
         for(unsigned seat=0;seat<GM_MAX_PLAYERS;seat++)if(smb_hud_visible(seat,request)) {
             IfDamageState* panel=&ifStatus_GetHUDInfo()->players[seat];
             HSD_GObj* objects[]={panel->next,panel->HUD_parent_entity};
@@ -681,6 +744,7 @@ static void smb_render_hud(const SmbRender* request) {
             }
         }
         smb_render_bowser_hud(request);
+        }
         smb_hud_layout_end();
         smb_native_hud_rendering=0;
         HSD_CObjEndCurrent();HSD_GObj_804D7814=previous;
@@ -689,7 +753,8 @@ static void smb_render_hud(const SmbRender* request) {
     float aspect=(float)request->width/request->height;
     if(request->flags&SMB_RENDER_BOWSER_HUD)
         smb_draw_bowser_stock_icon(aspect,(unsigned)request->position[1]);
-    smb_draw_lives_icon(aspect);HSD_GObj_804D7814=previous;
+    if(!smb_battle.active)smb_draw_lives_icon(aspect);
+    HSD_GObj_804D7814=previous;
 }
 static void smb_render_pause_hud(const SmbRender* request) {
     if(!smb_native_pause_camera_begin())return;
@@ -714,26 +779,872 @@ static void smb_render_pause_hud(const SmbRender* request) {
     HSD_GObj_804D7814=previous;
 }
 
+extern void GXInsertDebugMarker(const char*);
+static void smb_outline_tag(unsigned id){
+    static const char* tags[]={"SMB:0","SMB:1","SMB:2","SMB:3","SMB:4","SMB:5","SMB:6","SMB:7","SMB:8"};
+    /* Preserve seat tags. The compositor applies team colors once. */
+    if(smb_battle.active)GXInsertDebugMarker(tags[id<=8?id:0]);
+}
+static unsigned smb_held_item_tag(HSD_GObj* object){
+    if(!smb_battle.active||object->p_link!=9)return 0;
+    Item* it=object->user_data;
+    if(!it||it->kind==It_Kind_Kinoko||it->kind==It_Kind_DKinoko)return 0;
+    /* Throw ownership can persist well after release. Only a current
+     * hand attachment qualifies, including the second Ice Climber. */
+    for(unsigned i=0;i<SMB_ROYALE_SEATS;i++)if(smb_battle.alive&(1u<<i))
+        for(int j=0;j<2;j++){
+            HSD_GObj* g=Player_GetEntityAtIndex(i,j);
+            if(g&&((Fighter*)g->user_data)->item_gobj==object&&!((Fighter*)g->user_data)->x2226_b5)return i+1;
+        }
+    return 0;
+}
 static void smb_render_world_article(HSD_GObj* object,int pass,int native_pass) {
     int flat=0;
     if(object->p_link==9) {
         Item* item=object->user_data;
         if(smb_native_victory_item_hidden(item->owner))return;
+        if(smb_native_mirror_rendering&&item->pos.x>=SMB_CASTLE_MIRROR_X*.1f)return;
         /* Retail draws Game & Watch articles in the same separate
          * outline/material camera pass as the flat fighter. */
         flat=item->xDCF_flag.x0.b3;
     }
     HSD_GObj_804D7814=object;
     if(flat)Camera_80031074(1);
+    unsigned owner=smb_held_item_tag(object);
+    if(owner)smb_outline_tag(owner);
+    if(smb_native_mirror_scene&&object->classifier==HSD_GOBJ_CLASS_EFFECT&&object->user_data){
+        const EF_Effect* effect=object->user_data;
+        // These four live attachments are the native camera-facing shield models.
+        smb_native_mirror_shield=effect->stored_alpha_variant>=0&&effect->stored_alpha_variant<=3&&
+                                 effect->update==efLib_Cb_ApplyStoredAlpha;
+    }
     object->render_cb(object,pass);
+    smb_native_mirror_shield=0;
+    /* Tails' wind projectile is a sparse helix seen nearly end-on by
+     * Royale's high camera. Interleave a narrower winding of its animated
+     * material. Never run the simulation pass twice or scale collision. */
+    if(pass>0&&smb_battle.active&&object->p_link==9&&((Item*)object->user_data)->kind==284){
+        HSD_JObj* root=object->hsd_obj;
+        if(root&&!(root->flags&JOBJ_USE_QUATERNION)){
+            float yaw=HSD_JObjGetRotationY(root);
+            Vec3 scale=root->scale,inner={scale.x*.84f,scale.y*.94f,scale.z*.84f};
+            HSD_JObjSetScale(root,&inner);
+            HSD_JObjSetRotationY(root,yaw+2.61f);
+            object->render_cb(object,pass);
+            HSD_JObjSetRotationY(root,yaw);
+            HSD_JObjSetScale(root,&scale);
+        }
+    }
+    if(owner)smb_outline_tag(0);
     if(object->p_link==9&&pass==1&&!smb_native_effect_depth&&getenv("SMB_SMOKE")&&getenv("SMB_ARTICLE_RENDER_TRACE")) {
         Item* item=object->user_data;
         HSD_JObj* root=object->hsd_obj;
-        fprintf(stderr,"SMB ARTICLE DRAW tick=%u kind=%d age=%.2f vis=%u flat=%d pos=%.3f,%.3f,%.3f root=%x scale=%.3f\n",
-                ticks,item->kind,item->xD44_lifeTimer,item->xDAA.xDAA_flag.x0.b7,flat,item->pos.x,item->pos.y,item->pos.z,
+        fprintf(stderr,"SMB ARTICLE DRAW tick=%u kind=%d age=%.2f vis=%u flat=%d mirror=%d pos=%.3f,%.3f,%.3f root=%x scale=%.3f\n",
+                ticks,item->kind,item->xD44_lifeTimer,item->xDAA.xDAA_flag.x0.b7,flat,smb_native_mirror_rendering,item->pos.x,item->pos.y,item->pos.z,
                 root?root->flags:0,root?root->scale.x:0.f);
     }
     if(flat)Camera_80031074(native_pass);
+}
+
+/* The pill flash uses the fighter's regular textured draw with a warm RGB
+ * tint. Keep its material stage active at zero strength between flashes so
+ * the first shot can reuse the pipelines already drawn for this costume. */
+GXColor smb_native_dr_mario_pill_glow;
+
+static void smb_draw_fighter_model(HSD_GObj* object,int pass) {
+    enum { dr_mario_pill_colanim = 44 };
+    HSD_GObj_804D7814=object;
+    Fighter* fp=object->user_data;
+    if(fp->kind==Ft_Kind_DrMario&&!fp->x2226_b4&&fp->x61D==255&&
+       (fp->motion_id==ftMr_MS_SpecialN||fp->motion_id==ftMr_MS_SpecialAirN)) {
+        ColorOverlay* overlay=ftCo_800C0658(fp);
+        GXColor light=overlay->x50_light_color;
+        if(overlay->x28_colanim.i==dr_mario_pill_colanim&&
+           overlay->x7C_flag2&&overlay->x7C_light_enable&&light.a) {
+            light.a=(unsigned)light.a*3/4;
+            smb_native_dr_mario_pill_glow=light;
+            overlay->x7C_flag2=false;
+            ftDrawCommon_80080E18(object,pass);
+            overlay->x7C_flag2=true;
+            smb_native_dr_mario_pill_glow=(GXColor){0};
+            return;
+        }
+    }
+    ftDrawCommon_80080E18(object,pass);
+}
+
+static void smb_draw_fighter_pass(HSD_GObj* object,int pass){
+    unsigned seat=((Fighter*)object->user_data)->player_idx;
+    int mark=smb_battle.active&&seat<8&&(smb_battle.alive&(1u<<seat))&&!((Fighter*)object->user_data)->x2226_b5;
+    if(mark)smb_outline_tag(seat+1);
+    smb_draw_fighter_model(object,pass);
+    if(mark)smb_outline_tag(0);
+}
+static void smb_draw_world_articles(int first_pass,int native_pass) {
+    const int links[]={6,7,8};
+    for(int pass=first_pass;pass<3;pass++)for(unsigned i=0;i<3;i++)
+        for(HSD_GObj* object=HSD_GObjGXLinkHead[links[i]];object;object=object->next_gx)
+            if(object->render_cb)smb_render_world_article(object,pass,native_pass);
+}
+
+/* The results demo runs animation events, but gameplay item physics is
+ * frozen. Render the popguns at the current grips in place of the two
+ * stationary articles created on the first frame of Win1. */
+static void smb_diddy_result_guns(HSD_GObj* winner,int pass){
+    Fighter* fp=winner?winner->user_data:NULL;
+    if(!fp||fp->kind!=34||fp->motion_id!=0)return;
+    static HSD_JObj* gun[2];
+    DiscU32* items=DP(DiscU32,fp->ft_data->x48_items);
+    Article* article=items?DP(Article,items[0].v):NULL;
+    ItemModelDesc* desc=article?DP(ItemModelDesc,article->x10_modelDesc):NULL;
+    if(!desc||!desc->x0_joint)return;
+    for(int side=0;side<2;side++){
+        int bone=ftParts_GetBoneIndex(fp,side?FtPart_RThumbNb:FtPart_LThumbNb);
+        if(bone<0||!fp->parts[bone].joint)continue;
+        HSD_JObj* grip=fp->parts[bone].joint;
+        if(!gun[side]){
+            gun[side]=HSD_JObjLoadJoint(DP(HSD_Joint,desc->x0_joint));
+            // The grip is shared by the three barrel variants.
+            HSD_JObj* model=gun[side];
+            for(int n=0;n<3&&model;n++)model=model->child;
+            for(int j=0;model;j++,model=model->next)
+                if(j==2||j==3)HSD_JObjSetFlags(model,JOBJ_HIDDEN);
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB VICTORY POPGUN side=%d bone=%d\n",side,bone);
+        }
+        HSD_JObj* obj=gun[side];
+        if(!obj)continue;
+        // Borrow the animated grip for this draw only. The presentation
+        // model must never become an owned child of the live fighter.
+        HSD_JObjSetupMatrix(grip);
+        obj->parent=grip;
+        obj->flags&=~JOBJ_MTX_INDEP_PARENT;
+        HSD_JObjSetRotationX(obj,0);
+        HSD_JObjSetMtxDirtySub(obj);
+        HSD_JObjDispAll(obj,NULL,HSD_GObj_80390EB8(pass),0);
+        obj->parent=NULL;
+    }
+}
+
+/* The match is frozen. Restrict rendering to native particles and the
+ * winning demo's own props, excluding dropped items and the other fighters. */
+static void smb_result_articles(int first,int native_pass){
+    HSD_GObj* winner=smb_native_celebrant(0),*partner=smb_native_celebrant(1);
+    if(winner&&((Fighter*)winner->user_data)->kind==34){
+        if(!first)for(int pass=0;pass<3;pass++)smb_diddy_result_guns(winner,pass);
+        return;
+    }
+    for(int pass=first;pass<3;pass++)for(int link=6;link<=8;link++)
+        for(HSD_GObj* obj=HSD_GObjGXLinkHead[link];obj;obj=obj->next_gx){
+            if(!obj->render_cb)continue;
+            if(obj->p_link==9){
+                Item* item=obj->user_data;
+                if(!item||!item->owner||(item->owner!=winner&&item->owner!=partner))continue;
+            }else continue;
+            smb_render_world_article(obj,pass,native_pass);
+        }
+}
+static void smb_effect_depth_pass(int active) {
+    smb_native_effect_depth=active;
+    HSD_StateInvalidate(-1);
+    GXSetColorUpdate(active?GX_DISABLE:GX_ENABLE);
+    GXSetAlphaUpdate(active?GX_DISABLE:GX_ENABLE);
+}
+
+static void smb_draw_castle_reflection(HSD_CObj* camera,HSD_GObj* fighter,HSD_GObj* partner,int native_pass) {
+    /* Draw the same evaluated joints and effects from a reflected view.
+     * Pass zero advances native particle bookkeeping and runs only once. */
+    Mtx view;
+    memcpy(view,camera->view_mtx,sizeof view);
+    for(unsigned row=0;row<3;row++) {
+        camera->view_mtx[row][0]=-view[row][0];
+        camera->view_mtx[row][3]=view[row][3]+view[row][0]*(SMB_CASTLE_MIRROR_X*.2f);
+    }
+    camera->flags|=0x80000000u;
+    smb_native_mirror_rendering=1;
+    HSD_LObjSetupInit(camera);
+    smb_native_reflected_shadows(fighter,partner);
+    smb_effect_depth_pass(0);
+    HSD_GObj* local[]={fighter,partner};
+    for(int pass=0;pass<3;pass++)for(unsigned i=0;i<2;i++)if(local[i]) {
+        if(((Fighter*)local[i]->user_data)->x5AC.xC[4]) {
+            Camera_80031074(1);
+            smb_draw_fighter_pass(local[i],pass);
+            Camera_80031074(native_pass);
+        }
+        smb_draw_fighter_pass(local[i],pass);
+    }
+    smb_draw_world_articles(1,native_pass);
+    smb_effect_depth_pass(1);
+    for(int pass=1;pass<3;pass++)for(unsigned i=0;i<2;i++)
+        if(smb_native_cap_translucent(local[i]))smb_draw_fighter_pass(local[i],pass);
+    if(!getenv("SMB_EFFECT_DEPTH_OFF"))smb_draw_world_articles(1,native_pass);
+    smb_effect_depth_pass(0);
+    smb_native_mirror_rendering=0;
+    memcpy(camera->view_mtx,view,sizeof view);
+    camera->flags|=0x80000000u;
+    HSD_LObjSetupInit(camera);
+}
+
+/* Keep simulation, projectiles and item effects running even when a
+ * remote body lies outside this camera's expanded view frustum. */
+/* Use standalone joints so arena hazards never displace a fighter slot. */
+/* Both supplied skeletons have mirrored digit chains below the wrist.
+ * Bend the three finger joints independently, preserving the authored
+ * fingertip transforms and the thumb's separate orientation. */
+#include <melee/lb/lbfile.h>
+#include <melee/lb/lbanim.h>
+typedef struct { HSD_JObj* bone[31];float rest[31];Quaternion bind[31];int count; } SmbHandRig;
+static void smb_hand_bind(SmbHandRig* rig,HSD_JObj* node){
+    for(;node&&rig->count<31;node=HSD_JObjGetNext(node)){
+        int j=rig->count++;
+        rig->bone[j]=node;rig->rest[j]=node->rotate.x;rig->bind[j]=node->rotate;
+        smb_hand_bind(rig,HSD_JObjGetChild(node));
+    }
+}
+static void smb_hand_pose(SmbHandRig* rig,float curl,float flex){
+    static const int finger[]={8,13,18,23};
+    if(rig->count<30)return;
+    for(int i=0;i<4;i++){
+        int joint=finger[i];
+        float bend=fminf(1.48f,fmaxf(-.15f,curl+flex*(i-1.5f)));
+        for(int j=0;j<3;j++){
+            int k=joint+j;
+            HSD_JObjSetRotationX(rig->bone[k],rig->rest[k]+bend*(j==1?1.18f:j==2?.74f:1.f));
+        }
+    }
+    HSD_JObjSetRotationX(rig->bone[28],rig->rest[28]+.46f*curl);
+    HSD_JObjSetRotationX(rig->bone[29],rig->rest[29]+.63f*curl);
+}
+/* Animation archives are concatenated, 32-byte aligned DATs. Read the
+ * supplied motions into a separate tree. The arena controls the trajectory
+ * and heading, the motion owns the entire wrist and fingers. */
+static SmbHandRig entry_rig[2];
+/* Slot zero is the entrance. Attack slots follow RH_PUNCH..RH_CRUSH.
+ * Keep only one animated skeleton per hand, even in four viewports. */
+enum { HAND_CLIPS=48 };
+static FigaTree* hand_trees[2][HAND_CLIPS];
+static int bound_clip[2]={-1,-1};
+static void smb_entry_load(int i,HSD_Joint* joint){
+    const char* clips[]={"Entry","Okupunch","Harauloop","Drill","Paatsubusu","Tsutsuku1",
+        i?"Kumo":"Walkloop",i?"Notautsu":"Hippataku","Taghakusyu","Taggoopaa","Tagtsubusu",
+        "Tsutsuku2","Waitharau","Harauwait",i?"Kumostart":"Walk2",i?"Kumoend":"Walkwait","Wait1",
+        "Yubibeamstart","Yubibeamloop","Yubibeamend","Yubibomb",
+        "Yubideppou1","Yubideppou2","Yubideppou3","Gootsubusuup","Gootsubusuwait",
+        "Gootsubusudown","Okukie","Okutsubushi","Okuhikouki1","Okuhikouki2","Okuhikouki3",
+        "Hippataku","Walkshoot","Tsukamu","Nigiri","Nigiru","Nageru","Tatakituke","Shippai",
+        "Tagtsukamu","Tagnigiru","Tagshippai","Tagcancel","Cancel","Wait2","Yarare","Yarare2"};
+    void* data=NULL;size_t size=0;
+    lbFile_80016760(i?"PlChAJ.dat":"PlMhAJ.dat",&data,&size);
+    smb_hand_bind(&entry_rig[i],HSD_JObjLoadJoint(joint));
+    unsigned found=0;
+    for(size_t off=0;data&&off+32<=size;){
+        u8* start=(u8*)data+off;
+        HSD_ArchiveHeader* hdr=(HSD_ArchiveHeader*)start;
+        size_t len=hdr->file_size;
+        if(len<32||len>size-off)break;
+        size_t name=32+(size_t)hdr->data_size+4*(size_t)hdr->nb_reloc+8;
+        if(hdr->nb_public==1&&!hdr->nb_extern)for(int n=0;n<HAND_CLIPS;n++){
+            char symbol[100];
+            snprintf(symbol,sizeof symbol,"Ply%s_Share_ACTION_%s_figatree",i?"Crazyhand":"Masterhand",clips[n]);
+            if(name+strlen(symbol)>=len||memcmp(start+name,symbol,strlen(symbol)+1))continue;
+            HSD_Archive arc;
+            if(HSD_ArchiveParse(&arc,start,len)<0)break;
+            FigaTree* tree=HSD_ArchiveGetPublicAddress(&arc,symbol);
+            if(tree&&tree->frames>0){hand_trees[i][n]=tree;found++;}
+            break;
+        }
+        off+=(len+31)&~(size_t)31;
+    }
+    fprintf(stderr,"SMB ARENA animation bank hand=%d clips=%u\n",i,found);
+}
+static void smb_hand_clip(int i,SmbHandRig* rig,unsigned clip,float u,float mix){
+    SmbHandRig* src=&entry_rig[i];
+    if(clip>=HAND_CLIPS||!hand_trees[i][clip]||!src->count||mix<=0)return;
+    FigaTree* tree=hand_trees[i][clip];
+    if(bound_clip[i]!=(int)clip){
+        HSD_JObjRemoveAnimAll(src->bone[0]);
+        s8* nodes=DP(s8,tree->nodes);
+        FigaTrack* tracks=DP(FigaTrack,tree->tracks);
+        for(int k=0;k<src->count;k++)HSD_JObjSetRotation(src->bone[k],&src->bind[k]);
+        for(int k=0;k<src->count&&nodes[k]>=0;k++){
+            if(k>=4&&nodes[k])lbAnim_8001E6D8(src->bone[k],tree,tracks,nodes[k]);
+            tracks+=nodes[k];
+        }
+        bound_clip[i]=clip;
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB HAND CLIP hand=%d move=%u frames=%.0f\n",i,clip,tree->frames);
+    }
+    /* Phase for an attack is an absolute frame in its own archive.
+     * Interpolate monotonically through a loop boundary before wrapping. */
+    float frame=clip?u:u*(tree->frames-1);
+    if(clip==6||clip==16||clip==22||clip==25||clip==36||clip==41)frame=fmodf(frame,tree->frames);
+    HSD_JObjReqAnimAll(src->bone[0],fminf(tree->frames-1,fmaxf(0,frame)));
+    HSD_JObjAnimAll(src->bone[0]);
+    for(int k=clip?4:6;k<rig->count&&k<src->count;k++){
+        Quaternion q=rig->bone[k]->rotate,pose=src->bone[k]->rotate;
+        // Preserve the arena's upright defeat silhouette. The native collapse
+        // still drives the fingers fully, with a reduced wrist excursion.
+        float blend=clip>=46&&k<=6?.12f*mix:mix;
+        if(blend>=1){HSD_JObjSetRotation(rig->bone[k],&pose);continue;}
+        q.x+=blend*remainderf(pose.x-q.x,6.2831853f);
+        q.y+=blend*remainderf(pose.y-q.y,6.2831853f);
+        q.z+=blend*remainderf(pose.z-q.z,6.2831853f);
+        HSD_JObjSetRotation(rig->bone[k],&q);
+    }
+}
+/* The two gloves share a 16-point opening on joint 5, mirrored in local Z.
+ * A recessed opaque lining shades down from the lip without exposing the
+ * arena through the back of the palm. Use the current interpolated pose. */
+static void smb_hand_lining(SmbHandRig* rig,int left){
+    if(rig->count!=31||!HSD_CObjGetCurrent())return;
+    static const float rim[16][3]={
+        {11.36f,11.94f,.64f},{9.61f,11.98f,3.95f},{7.05f,11.98f,6.33f},{3.03f,12.11f,8.09f},
+        {-1.94f,12.11f,8.03f},{-7.14f,12.12f,6.39f},{-10,12.06f,3.73f},{-11.95f,11.98f,.36f},
+        {-11.81f,11.94f,-2.84f},{-9.97f,11.88f,-6},{-7.02f,11.88f,-7.98f},{-1.97f,11.88f,-9.28f},
+        {3.5f,11.88f,-9.28f},{6.98f,11.86f,-8.17f},{9.62f,11.92f,-6.62f},{11.56f,11.88f,-2.66f}
+    };
+    /* Both original sleeve materials are translucent. Continue the solid
+     * wrist up the entire flare and fade the color, keeping coverage at
+     * every viewing angle. Roll the lip inward into a shaded recess. */
+    static const struct {float scale,depth;unsigned char r,g,b;} shade[]={
+        {.72f,19.7f,230,228,238},{.84f,17.7f,246,244,252},
+        {.90f,13.1f,255,254,255},{.96f,7.3f,249,248,255},
+        {.998f,2.1f,224,223,240},{1.01f,.46f,204,205,229},
+        {1,.02f,221,222,241},{.948f,.14f,184,185,209},
+        {.89f,.72f,122,123,152},{.76f,1.65f,73,72,99},
+        {.54f,2.8f,39,38,60},{0,3.6f,19,18,33}
+    };
+    enum { bands=sizeof shade/sizeof shade[0] };
+    HSD_JObj* cuff=rig->bone[5];
+    HSD_JObjSetupMatrix(cuff);
+    float v[bands][16][3],light[16];
+    for(int m=0;m<16;m++){
+        float nx=rim[m][0],nz=(rim[m][2]+.6f)*(left?-1:1);
+        float normal[3];
+        for(int k=0;k<3;k++)normal[k]=cuff->mtx[k][0]*nx+cuff->mtx[k][2]*nz;
+        float l=(-.4f*normal[0]+.85f*normal[1]+.34f*normal[2])/fmaxf(.001f,
+            sqrtf(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2]));
+        light[m]=fminf(1,.945f+.145f*l);
+        for(int j=0;j<bands;j++){
+            float s=shade[j].scale;
+            float y=12+(rim[m][1]-12)*s-shade[j].depth;
+            float z=nz*s+(left?.6f:-.6f);
+            for(int k=0;k<3;k++)v[j][m][k]=cuff->mtx[k][0]*nx*s+cuff->mtx[k][1]*y+cuff->mtx[k][2]*z+cuff->mtx[k][3];
+        }
+    }
+    HSD_StateInvalidate(-1);HSD_StateInitTev();
+    GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
+    GXSetBlendMode(GX_BM_NONE,GX_BL_ONE,GX_BL_ZERO,GX_LO_NOOP);
+    GXSetZMode(GX_ENABLE,GX_LEQUAL,GX_ENABLE);GXSetZCompLoc(GX_ENABLE);GXSetCullMode(GX_CULL_NONE);
+    GXSetAlphaCompare(GX_ALWAYS,0,GX_AOP_AND,GX_ALWAYS,0);
+    GXSetNumTexGens(0);GXSetNumTevStages(1);GXSetNumChans(1);
+    GXSetChanCtrl(GX_COLOR0A0,GX_DISABLE,GX_SRC_REG,GX_SRC_VTX,0,GX_DF_NONE,GX_AF_NONE);
+    GXSetTevOrder(GX_TEVSTAGE0,GX_TEXCOORD_NULL,GX_TEXMAP_NULL,GX_COLOR0A0);
+    GXSetTevOp(GX_TEVSTAGE0,GX_PASSCLR);
+    GXClearVtxDesc();GXSetVtxDesc(GX_VA_POS,GX_DIRECT);GXSetVtxDesc(GX_VA_CLR0,GX_DIRECT);
+    GXSetVtxAttrFmt(GX_VTXFMT0,GX_VA_POS,GX_POS_XYZ,GX_F32,0);
+    GXSetVtxAttrFmt(GX_VTXFMT0,GX_VA_CLR0,GX_CLR_RGBA,GX_RGBA8,0);
+    GXLoadPosMtxImm(HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent()),0);GXSetCurrentMtx(0);
+    GXBegin(GX_TRIANGLES,GX_VTXFMT0,16*(6*(bands-2)+3));
+    for(int j=0;j<bands-1;j++)for(int m=0;m<16;m++)for(int t=0;t<(j==bands-2?3:6);t++){
+        int band=j+(t==2||t==3||t==5),index=(m+(t==1||t>=4))%16;
+        float* p=v[band][index];
+        float f=band<7?light[index]:1;
+        GXPosition3f32(p[0],p[1],p[2]);
+        GXColor4u8(shade[band].r*f,shade[band].g*f,shade[band].b*f,255);
+    }
+    GXEnd();
+    HSD_StateInvalidate(-1);
+}
+/* Draw in the same depth pass as the glove. A laser begins on its
+ * animated finger, and ends at the arena collision point. */
+/* Draw the article from the fighter's own item table. Its lifetime and
+ * damage are owned by the arena, not a second independent item simulation. */
+static HSD_JObj* smb_hand_article(int i,int bomb){
+    static HSD_JObj* model[3];static unsigned tried[3];
+    int n=bomb?2:i;
+    if(!tried[n]){
+        tried[n]=1;
+        HSD_Archive* arc=lbArchive_LoadArchive(i?"PlCh.dat":"PlMh.dat");
+        ftData* data=arc?HSD_ArchiveGetPublicAddress(arc,i?"ftDataCrazyhand":"ftDataMasterhand"):NULL;
+        DiscU32* items=data?DP(DiscU32,data->x48_items):NULL;
+        Article* article=items?DP(Article,items[bomb?2:1].v):NULL;
+        ItemModelDesc* desc=article?DP(ItemModelDesc,article->x10_modelDesc):NULL;
+        if(desc&&desc->x0_joint)model[n]=HSD_JObjLoadJoint(DP(HSD_Joint,desc->x0_joint));
+        fprintf(stderr,"SMB HAND article=%d loaded=%d\n",n,model[n]!=NULL);
+    }
+    return model[n];
+}
+float smb_digit[2][4][3],smb_grip_offset[2][3];
+unsigned smb_digit_tick[2];
+// The host reads GX depth to composite light against the stage. Keep depth
+// for visible samples only, with additive falloff all the way to black.
+static void smb_light_pass(int enabled){
+    GXSetZCompLoc(enabled?GX_DISABLE:GX_ENABLE);
+    GXSetAlphaCompare(enabled?GX_GREATER:GX_ALWAYS,0,GX_AOP_AND,GX_ALWAYS,0);
+    GXSetBlendMode(enabled?GX_BM_BLEND:GX_BM_NONE,enabled?GX_BL_SRCALPHA:GX_BL_ONE,
+                   enabled?GX_BL_ONE:GX_BL_ZERO,GX_LO_NOOP);
+}
+static void smb_glove_light(const float* p,float radius,int pink){
+    float (*view)[4]=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent());
+    smb_light_pass(1);
+    for(int pass=0;pass<2;pass++){
+        GXBegin(GX_TRIANGLES,GX_VTXFMT0,48);
+        for(int n=0;n<16;n++)for(int v=0;v<3;v++){
+            int j=n+(v==2);
+            float a=j*.39269908f;
+            float d=v?radius*(pass?(j%4?.105f:1.12f):1.f):0;
+            float x=cosf(a)*d,y=sinf(a)*d;
+            GXPosition3f32(p[0]+x*view[0][0]+y*view[1][0],p[1]+x*view[0][1]+y*view[1][1],p[2]+x*view[0][2]+y*view[1][2]);
+            // Fade both color and coverage. No ring of bright edge vertices.
+            if(v)GXColor4u8(0,0,0,0);
+            else GXColor4u8(pass||pink?255:66,pass?255:pink==2?120:pink?64:152,pink==2?(pass?144:24):255,pass?250:165);
+        }
+        GXEnd();
+    }
+    smb_light_pass(0);
+}
+static void smb_finger_beam(const SmbHandShot* s,int pink){
+    // A single ribbon perpendicular to the projected ray stays equally
+    // thin as the camera orbits. A white filament fades into colored light.
+    float (*view)[4]=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent());
+    float x=0,y=0,side[3];
+    for(int k=0;k<3;k++){
+        float d=s->to[k]-s->from[k];
+        x+=d*view[0][k];y+=d*view[1][k];
+    }
+    float length=hypotf(x,y);
+    if(length<.001f)return;
+    for(int k=0;k<3;k++)side[k]=(x*view[1][k]-y*view[0][k])*s->size/length;
+    static const float width[]={0,.105f,.28f,.6f,1.35f};
+    static const unsigned char alpha[]={255,242,172,57,0};
+    static const unsigned char white[]={255,205,78,18,0};
+    smb_light_pass(1);
+    GXBegin(GX_TRIANGLES,GX_VTXFMT0,48);
+    for(int sign=-1;sign<=1;sign+=2)for(int band=0;band<4;band++)for(int n=0;n<6;n++){
+        int j=band+(n==1||n==2||n==4),end=n==2||n==4||n==5;
+        const float* p=end?s->to:s->from;
+        float r=sign*width[j]*(end?.88f:1.f);
+        GXPosition3f32(p[0]+side[0]*r,p[1]+side[1]*r,p[2]+side[2]*r);
+        int w=white[j];
+        GXColor4u8(pink?255:w,pink?w:92+w*163/255,255,alpha[j]);
+    }
+    GXEnd();
+    smb_light_pass(0);
+}
+// Queue both gloves for the same view. A translucent ribbon must never
+// write depth before the other rays have added their light at a crossing.
+typedef struct { SmbHandShot shot; int hand; } SmbBeamDraw;
+static SmbBeamDraw smb_beams[16]; // two hands, eight shot slots each
+static unsigned smb_beam_count;
+static void smb_shot_state(void){
+    HSD_StateInvalidate(-1);HSD_StateInitTev();
+    GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
+    GXSetBlendMode(GX_BM_NONE,GX_BL_ONE,GX_BL_ZERO,GX_LO_NOOP);
+    GXSetZMode(GX_ENABLE,GX_LEQUAL,GX_ENABLE);GXSetZCompLoc(GX_ENABLE);GXSetCullMode(GX_CULL_NONE);
+    GXSetAlphaCompare(GX_ALWAYS,0,GX_AOP_AND,GX_ALWAYS,0);
+    GXSetNumTexGens(0);GXSetNumTevStages(1);GXSetNumChans(1);
+    GXSetChanCtrl(GX_COLOR0A0,GX_DISABLE,GX_SRC_REG,GX_SRC_VTX,0,GX_DF_NONE,GX_AF_NONE);
+    GXSetTevOrder(GX_TEVSTAGE0,GX_TEXCOORD_NULL,GX_TEXMAP_NULL,GX_COLOR0A0);
+    GXSetTevOp(GX_TEVSTAGE0,GX_PASSCLR);
+    GXClearVtxDesc();GXSetVtxDesc(GX_VA_POS,GX_DIRECT);GXSetVtxDesc(GX_VA_CLR0,GX_DIRECT);
+    GXSetVtxAttrFmt(GX_VTXFMT0,GX_VA_POS,GX_POS_XYZ,GX_F32,0);
+    GXSetVtxAttrFmt(GX_VTXFMT0,GX_VA_CLR0,GX_CLR_RGBA,GX_RGBA8,0);
+    GXLoadPosMtxImm(HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent()),0);GXSetCurrentMtx(0);
+}
+
+/* Use the same percentage / weight inputs as knockback, independent of HP.
+ * Short rising sparks travel in camera space so they read from any heading. */
+static void smb_draw_danger(HSD_GObj** actors,unsigned count){
+    if(smb_battle.results||smb_battle.freeze||smb_native_celebrant(0))return;
+    int started=0;
+    float (*view)[4]=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent());
+    for(unsigned i=0;i<count;i++)if(actors[i]){
+        Fighter* fp=actors[i]->user_data;
+        if(fp->is_sleeping||fp->x2226_b5||fp->kind==Ft_Kind_MasterH||fp->kind==Ft_Kind_CrezyH||
+           fp->kind==Ft_Kind_GKoops||fp->dmg.x1830_percent<35)continue;
+        extern float smb_native_weight(Fighter*);
+        float risk=fminf(1,(fp->dmg.x1830_percent*200/(100+smb_native_weight(fp))-40)/105.f);
+        if(risk<=0)continue;
+        if(!started){smb_shot_state();smb_light_pass(1);started=1;}
+        int amount=2+(int)(risk*4);
+        for(int n=0;n<amount;n++){
+            float age=((ticks+19*n+13*fp->player_idx)%56)/56.f;
+            float width=(.75f+1.3f*risk)*sinf(age*3.14159f);
+            float center=(n&1?-1:1)*(5.8f+1.8f*sinf(6*age+n));
+            float y=1+18*age;
+            GXBegin(GX_TRIANGLES,GX_VTXFMT0,18);
+            for(int a=0;a<6;a++)for(int j=0;j<3;j++){
+                float angle=(a+(j==2))*1.04719755f;
+                float dx=center+(j?width*cosf(angle):0),dy=y+(j?1.6f*width*sinf(angle):0);
+                GXPosition3f32(fp->cur_pos.x+dx*view[0][0]+dy*view[1][0],
+                               fp->cur_pos.y+dx*view[0][1]+dy*view[1][1],
+                               fp->cur_pos.z+dx*view[0][2]+dy*view[1][2]);
+                if(j)GXColor4u8(0,0,0,0);
+                else GXColor4u8(255,118-76*risk,25,(65+142*risk)*sinf(age*3.14159f));
+            }
+            GXEnd();
+        }
+    }
+    if(started){smb_light_pass(0);HSD_StateInvalidate(-1);}
+}
+static void smb_draw_beams(float alpha){
+    if(!smb_beam_count)return;
+    smb_shot_state();
+    // Test against the opaque scene in both passes. Publish the nearest
+    // light depth for terrain compositing only after accumulating color.
+    for(int depth=0;depth<2;depth++){
+        GXSetColorUpdate(depth?GX_DISABLE:GX_ENABLE);
+        GXSetAlphaUpdate(depth?GX_DISABLE:GX_ENABLE);
+        GXSetZMode(GX_ENABLE,GX_LEQUAL,depth?GX_ENABLE:GX_DISABLE);
+        for(unsigned j=0;j<smb_beam_count;j++){
+            SmbHandShot s=smb_beams[j].shot;
+            int i=smb_beams[j].hand;
+            smb_finger_beam(&s,i);
+            // Keep both emitters outside the finger skin and the stage surface.
+            const float* source=s.from;
+            smb_glove_light(source,3.65f*s.size,i);
+            smb_glove_light(s.to,3.5f*s.size,i);
+            for(int n=0;n<4;n++){
+                float t=fmodf((smb_battle.hand_phase[i]+alpha)*.078f+n*.25f+s.id*.13f,1.f);
+                float a=n*2.4f+s.id*1.7f+t*.65f;
+                float x=cosf(a)*t,z=sinf(a)*t;
+                float spark[3]={source[0]+5*x,source[1]-4*t,source[2]+5*z};
+                smb_glove_light(spark,1.28f*(1-t)+.28f,i);
+                float grit[3]={s.to[0]+7*x,s.to[1]+8*t*(1-t),s.to[2]+7*z};
+                smb_glove_light(grit,1.95f*(1-t)+.32f,i);
+            }
+        }
+    }
+    GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
+    HSD_StateInvalidate(-1);
+}
+static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaHand* last,float alpha,int i){
+    int tunnel=smb_battle.hand_clip[i]==1&&smb_battle.hand_phase[i]<60&&smb_battle.hand_mix[i]>.99f;
+    if((!h->shot_count&&!tunnel)||!HSD_CObjGetCurrent()||smb_battle.hand_final||h->hp<=0)return;
+    smb_shot_state();
+    if(tunnel){
+        // Follow the actual cuff, including its vertical travel and subframes.
+        if(rig->count==31){
+            HSD_JObj* cuff=rig->bone[5],*fist=rig->bone[13];
+            HSD_JObjSetupMatrix(cuff);HSD_JObjSetupMatrix(fist);
+            for(int n=0;n<4;n++){
+                float trail[3];
+                for(int k=0;k<3;k++)trail[k]=cuff->mtx[k][3]+(.08f+.28f*n)*(cuff->mtx[k][3]-fist->mtx[k][3]);
+                smb_glove_light(trail,10.5f-1.8f*n,0);
+            }
+        }
+    }
+    // Native article display changes vertex descriptors, so finish billboards first.
+    for(unsigned j=0;j<h->shot_count;j++){
+        const SmbHandShot* s=&h->shot[j];
+        if(s->kind==SMB_BURST){
+            /* Short, expanding fire lobes with a bright central flash.
+             * Derive progress from the existing twelve-frame damage effect. */
+            float t=fminf(1,fmaxf(0,1-s->size/7.f));
+            smb_glove_light(s->to,s->size*1.42f,2);
+            for(int k=0;k<5;k++){
+                float a=1.256637f*k+s->id%7,reach=2.3f+t*5;
+                float p[]={s->to[0]+reach*cosf(a),s->to[1]+1+t*(4+k%3),s->to[2]+reach*sinf(a)};
+                smb_glove_light(p,s->size*(.84f-.065f*k),2);
+            }
+        }
+        if(s->kind==SMB_BULLET){
+            float trail[3];
+            for(int k=0;k<3;k++)trail[k]=s->to[k]+.06f*(s->from[k]-s->to[k]);
+            smb_glove_light(trail,2.75f,2);
+        }
+    }
+    for(unsigned j=0;j<h->shot_count;j++){
+        SmbHandShot s=h->shot[j];
+        if(s.kind==SMB_BURST)continue;
+        for(unsigned n=0;n<last->shot_count&&alpha<1;n++){
+            const SmbHandShot* p=&last->shot[n];
+            if(p->id==s.id&&p->kind==s.kind){
+                for(int k=0;k<3;k++)s.to[k]+=(1-alpha)*(p->to[k]-s.to[k]);
+                break;
+            }
+        }
+        if((s.kind==SMB_BOMB||s.kind==SMB_BULLET)&&rig->count==31){
+            int bomb=s.kind==SMB_BOMB;
+            HSD_JObj* obj=bomb?NULL:smb_hand_article(i,0);
+            if(bomb||obj){
+                unsigned id=s.id%16;
+                static const int times[]={70,80,90,105,114,127,157,184,195,201,208,225};
+                float age=bomb?smb_battle.hand_phase[i]-times[id%12]:34*(s.size-2.4f);
+                float v=bomb?fminf(1,fmaxf(0,age/30.f)):fminf(1,fmaxf(0,s.size-2.4f));
+                HSD_JObj* tip=rig->bone[bomb?11+5*(id%4):11];
+                HSD_JObjSetupMatrix(tip);
+                static struct {unsigned id,tick;float origin[3];} launches[2][16];
+                __typeof__(launches[0][0])* launch=&launches[i][id];
+                if(launch->id!=s.id||launch->tick>smb_battle.tick||smb_battle.tick-launch->tick>28||!launch->tick){
+                    if(bomb)for(int b=11;b<=26;b+=5){
+                        HSD_JObj* finger=rig->bone[b];HSD_JObjSetupMatrix(finger);
+                        if(finger->mtx[1][3]<tip->mtx[1][3])tip=finger;
+                    }
+                    if(!bomb){
+                        // Match the two lanes to the fingers in world space so
+                        // mirrored poses never swap the shots as they leave.
+                        HSD_JObj* middle=rig->bone[16];
+                        HSD_JObjSetupMatrix(middle);
+                        float side=(middle->mtx[0][3]-tip->mtx[0][3])*(s.to[2]-s.from[2])
+                                  -(middle->mtx[2][3]-tip->mtx[2][3])*(s.to[0]-s.from[0]);
+                        if((side>=0)==(id&1))tip=middle;
+                    }
+                    launch->id=s.id;launch->tick=smb_battle.tick;
+                    for(int k=0;k<3;k++)launch->origin[k]=tip->mtx[k][3]-s.to[k];
+                }
+                if(!bomb)v=1-(1-v)*(1-v)*(1-v);
+                Vec3 p={s.to[0]+launch->origin[0]*(1-v),s.to[1]+launch->origin[1]*(1-v),s.to[2]+launch->origin[2]*(1-v)};
+                if(bomb){
+                    // The article contains loose fragments. Draw a single sealed,
+                    // opaque shell in world depth until the burst replaces it.
+                    GXBegin(GX_TRIANGLES,GX_VTXFMT0,16*10*6);
+                    for(int row=0;row<10;row++)for(int col=0;col<16;col++)for(int j=0;j<6;j++){
+                        float a=(col+(j==1||j==2||j==4))*.39269908f;
+                        float b=(row-5+(j==2||j>=4))*.31415927f;
+                        float y=sinf(b),x=cosf(b)*cosf(a),z=cosf(b)*sinf(a);
+                        float dot=fmaxf(0,.8f*y-.36f*x+.48f*z);
+                        float spec=dot*dot;spec*=spec;spec*=spec;spec*=spec;
+                        int l=10+22*dot+172*spec+14*fmaxf(0,-y);
+                        GXPosition3f32(p.x+2.45f*x,p.y+2.45f*y,p.z+2.45f*z);
+                        GXColor4u8(l,l+3,l+14,255);
+                    }
+                    GXEnd();
+                    continue;
+                }
+                Vec3 size={.58f,.58f,.58f};
+                HSD_JObjSetTranslate(obj,&p);HSD_JObjSetScale(obj,&size);
+                HSD_JObjSetRotationY(obj,atan2f(s.to[0]-s.from[0],s.to[2]-s.from[2]));
+                HSD_JObjSetMtxDirtySub(obj);
+                for(int pass=0;pass<3;pass++)HSD_JObjDispAll(obj,NULL,HSD_GObj_80390EB8(pass),0);
+                continue;
+            }
+        }
+        if(s.kind==SMB_BEAM&&rig->count==31){
+            s.size*=1+.14f*sinf(.55f*smb_battle.hand_phase[i]+s.id);
+            HSD_JObj* tip=rig->bone[11+5*(s.id%4)];
+            HSD_JObjSetupMatrix(tip);
+            HSD_JObj* distal=rig->bone[10+5*(s.id%4)];
+            HSD_JObjSetupMatrix(distal);
+            for(int k=0;k<3;k++)s.from[k]=tip->mtx[k][3]+.14f*(tip->mtx[k][3]-distal->mtx[k][3]);
+            if(smb_beam_count<sizeof smb_beams/sizeof *smb_beams)
+                smb_beams[smb_beam_count++]=(SmbBeamDraw){s,i};
+        }
+        if(s.kind==SMB_BEAM)continue;
+        float r=s.size;
+        GXBegin(GX_TRIANGLES,GX_VTXFMT0,8*4*6);
+        for(int lat=0;lat<4;lat++)for(int lon=0;lon<8;lon++)for(int v=0;v<6;v++){
+            float a=(lon+(v==1||v==2||v==4))*.78539816f;
+            float b=(lat-2+(v==2||v>=4))*.78539816f;
+            float y=sinf(b),x=cosf(b)*cosf(a),z=cosf(b)*sinf(a);
+            GXPosition3f32(s.to[0]+r*x,s.to[1]+r*y,s.to[2]+r*z);
+            int l=(int)(66+50*y-22*x);
+            if(s.kind==SMB_BOMB&&lat<3){GXColor4u8(l/2,l/3,l,255);}
+            else{GXColor4u8(255,90+l,l/2,255);}
+        }
+        GXEnd();
+    }
+    HSD_StateInvalidate(-1);
+}
+// HSD stores XYZ Euler angles even though the field is called Quaternion.
+// Interpolate the orientation itself. Independent angle wraps at the vertical
+// pose can otherwise send the wrist through a complete roll.
+typedef struct {float x,y,z,w;} SmbHandRotation;
+static SmbHandRotation smb_hand_rotation(Quaternion q){
+    float x=sinf(q.x*.5f),y=sinf(q.y*.5f),z=sinf(q.z*.5f);
+    float a=cosf(q.x*.5f),b=cosf(q.y*.5f),c=cosf(q.z*.5f);
+    return (SmbHandRotation){x*b*c-a*y*z,a*y*c+x*b*z,a*b*z-x*y*c,a*b*c+x*y*z};
+}
+static Quaternion smb_hand_turn(Quaternion from,Quaternion to,float t,float limit){
+    SmbHandRotation a=smb_hand_rotation(from),b=smb_hand_rotation(to);
+    float dot=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;
+    float angle=acosf(fminf(1,fabsf(dot)));
+    if(angle<.0001f)return to;
+    t=fminf(t,limit/(2*angle));
+    if(t>=1)return to;
+    float inv=1/sinf(angle);
+    float l=sinf((1-t)*angle)*inv,r=copysignf(sinf(t*angle)*inv,dot);
+    float x=l*a.x+r*b.x,y=l*a.y+r*b.y,z=l*a.z+r*b.z,w=l*a.w+r*b.w;
+    float sy=2*(w*y-z*x);
+    if(fabsf(sy)>.999999f){
+        to.x=2*atan2f(x,w);to.y=copysignf(1.57079633f,sy);to.z=0;
+    }else{
+        to.x=atan2f(2*(w*x+y*z),1-2*(x*x+y*y));
+        to.y=asinf(sy);
+        to.z=atan2f(2*(w*z+x*y),1-2*(y*y+z*z));
+    }
+    return to;
+}
+/* Advance once per displayed time, not once per split-screen viewport.
+ * The end pose goes straight to idle, never through a neutral bind pose. */
+static void smb_blend_hand(int i,SmbHandRig* rig,float alpha,unsigned clip){
+    static struct {unsigned clip,tick;float start,span,time,progress;Quaternion last[31];} poses[2];
+    __typeof__(poses[0])* state=&poses[i];
+    float now=smb_battle.tick+alpha,dt=now-state->time;
+    int reset=!state->tick||dt<0||smb_battle.tick-state->tick>2||!clip;
+    if(reset)state->span=0;
+    else if(state->clip!=clip){
+        state->start=now;state->progress=0;
+        state->span=clip==16||state->clip==16?9.f:3.f;
+    }
+    float t=state->span?fminf(1,(now-state->start)/state->span):1;
+    t=t*t*(3-2*t);
+    float step=t>=1?1:(t-state->progress)/fmaxf(.00001f,1-state->progress);
+    for(int k=4;k<rig->count;k++){
+        Quaternion q=rig->bone[k]->rotate;
+        // Limit only the wrist during anticipation, recovery and the
+        // airplane's non-damaging return. Preserve active spins and slams.
+        int settling=k<=6&&(clip==16||clip==31||(clip==1&&smb_battle.hand_phase[i]>=60)||smb_battle.hand_mix[i]<.999f);
+        if(!reset&&(step<1||settling||dt==0)){
+            q=dt==0?state->last[k]:smb_hand_turn(state->last[k],q,step,settling?.40f*dt:3.15f);
+            HSD_JObjSetRotation(rig->bone[k],&q);
+        }
+        state->last[k]=q;
+    }
+    state->time=now;state->progress=t;state->clip=clip;state->tick=smb_battle.tick;
+}
+static void smb_draw_arena_hands(float alpha){
+    static HSD_JObj* model[2];
+    static SmbHandRig rig[2];
+    for(int i=0;i<2;i++){
+        SmbArenaHand pose=smb_battle.hands[i],*h=&pose;
+        float roll=smb_battle.hand_roll[i],flex=smb_battle.hand_flex[i];
+        const SmbArenaHand* last=&smb_last_battle.hands[i];
+        if(alpha<1&&smb_last_battle.tick+1==smb_battle.tick&&(last->hp>0||smb_last_battle.hand_death[i])){
+            float t=1-fmaxf(0,alpha);
+            for(int k=0;k<3;k++)h->pos[k]+=t*(last->pos[k]-h->pos[k]);
+            h->yaw+=t*remainderf(last->yaw-h->yaw,6.2831853f);
+            h->tilt+=t*(last->tilt-h->tilt);
+            h->curl+=t*(last->curl-h->curl);
+            h->plant+=t*(last->plant-h->plant);
+            h->floor+=t*(last->floor-h->floor);
+            roll+=t*(smb_last_battle.hand_roll[i]-roll);
+            flex+=t*(smb_last_battle.hand_flex[i]-flex);
+        }
+        if(i&&smb_battle.hand_entry[0]&&!smb_battle.hand_entry[1]&&!smb_battle.hand_final&&h->hp>0)continue;
+        if(h->hp<=0&&(!smb_battle.hand_death[i]||smb_battle.hand_death[i]>=90))continue;
+        if(!model[i]){
+            HSD_Archive* archive=lbArchive_LoadArchive(i?"PlChNr.dat":"PlMhNr.dat");
+            HSD_Joint* joint=archive?HSD_ArchiveGetPublicAddress(archive,i?"PlyCrazyhand_Share_joint":"PlyMasterhand_Share_joint"):NULL;
+            if(!joint)continue;
+            model[i]=HSD_JObjLoadJoint(joint);
+            if(!model[i])continue;
+            smb_hand_bind(&rig[i],model[i]);
+            smb_entry_load(i,joint);
+        }
+        HSD_JObj* root=model[i];
+        /* Transform the wrist relative to a fixed origin. No previous
+         * frame or camera can feed its translation back into this pose. */
+        unsigned entry=smb_battle.hand_entry[i];
+        float size=.69f;
+        if(entry){
+            float reveal=fminf(1,(entry-1+alpha)/24.f);
+            size*=.01f+.99f*reveal*reveal*(3-2*reveal);
+        }
+        for(int k=4;k<rig[i].count;k++)
+            HSD_JObjSetRotation(rig[i].bone[k],&rig[i].bind[k]);
+        Vec3 pos={0,0,0},scale={size,size,size};
+        HSD_JObjSetTranslate(root,&pos);HSD_JObjSetScale(root,&scale);
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_CARD")){
+            h->tilt=0;roll=0;h->curl=.26f;flex=0;
+            h->yaw=(i?1:-1)*(.38f+.004f*(smb_battle.tick-260));
+            if(getenv("SMB_R_ACTION_CARD")){
+                float side=i?-1:1;
+                h->pos[0]=side*(smb_battle.hands[1].hp>0?30:17);
+                h->pos[1]=smb_battle.hand_floor+48+4*i;
+                h->pos[2]=-17+5*i;
+                h->yaw=-side*(.52f+.009f*(smb_battle.tick-350.f));
+            }
+        }
+        HSD_JObjSetRotationY(root,h->yaw);HSD_JObjSetRotationX(root,h->tilt);
+        HSD_JObjSetRotationZ(root,roll);
+        smb_hand_pose(&rig[i],h->curl,flex);
+        if(entry&&hand_trees[i][0]){
+            float u=fminf(1,2.f*(entry-1+alpha)/fmaxf(1,hand_trees[i][0]->frames-1));
+            smb_hand_clip(i,&rig[i],0,u,fminf(1,7*(1-u)));
+        }else if(smb_battle.hand_death[i]&&h->hp<=0){
+            float t=2.f*(smb_battle.hand_death[i]-1+alpha);
+            float first=hand_trees[i][46]?hand_trees[i][46]->frames:10;
+            if(t<first)smb_hand_clip(i,&rig[i],46,t,1);
+            else if(hand_trees[i][47])smb_hand_clip(i,&rig[i],47,fmodf(t-first,hand_trees[i][47]->frames),1);
+        }else if(smb_battle.hand_clip[i]){
+            unsigned clip=smb_battle.hand_clip[i];
+            float phase=smb_battle.hand_phase[i];
+            if(clip==smb_last_battle.hand_clip[i]&&smb_last_battle.tick+1==smb_battle.tick){
+                phase+=(1-alpha)*(smb_last_battle.hand_phase[i]-phase);
+            }
+            smb_hand_clip(i,&rig[i],clip,phase,1);
+        }
+        smb_blend_hand(i,&rig[i],alpha,entry?0:smb_battle.hand_death[i]?46:smb_battle.hand_clip[i]);
+        /* Lock the palm to the simulation origin as the wrist turns. */
+        if(rig[i].count>=30){
+            HSD_JObj* wrist=rig[i].bone[6],*knuckle=rig[i].bone[13];
+            HSD_JObjSetMtxDirtySub(root);
+            HSD_JObjSetupMatrix(root);HSD_JObjSetupMatrix(wrist);HSD_JObjSetupMatrix(knuckle);
+            float offset[3];
+            for(int k=0;k<3;k++)offset[k]=h->pos[k]-(.28f*wrist->mtx[k][3]+.72f*knuckle->mtx[k][3]);
+            pos.x=offset[0];pos.y=offset[1];pos.z=offset[2];
+            /* The original collision plane is flat. In the arena, measure
+             * the lowest animated joint over the local deck on every pose.
+             * Settle the knuckles on impact, without shifting the aim in XZ. */
+            if(!entry&&!smb_battle.hand_final&&h->hp>0){
+                float bottom=1e6f;
+                for(int k=5;k<rig[i].count;k++){
+                    HSD_JObj* bone=rig[i].bone[k];
+                    HSD_JObjSetupMatrix(bone);
+                    float skin=k==5?5.f:k==6?4.f:1.65f;
+                    bottom=fminf(bottom,pos.y+bone->mtx[1][3]-skin);
+                }
+                unsigned motion=smb_battle.hand_clip[i];
+                if(h->plant>0&&(motion==4||motion==28||motion==10)){
+                    // The cuff and attachment joints can extend below the palm.
+                    // Settle the pad itself on the deck for open-hand impacts.
+                    float pad=pos.y+.35f*wrist->mtx[1][3]+.65f*knuckle->mtx[1][3]-4.2f;
+                    bottom+=h->plant*(pad-bottom);
+                }
+                float correction=h->floor-bottom;
+                pos.y+=fmaxf(0,correction)+fminf(0,correction)*h->plant;
+            }
+        }else memcpy(&pos,h->pos,12);
+        if(smb_battle.hand_death[i]&&h->hp<=0&&!smb_battle.hand_final){
+            // Shake the mesh only. The orbit and burst follow a smooth ascent.
+            float age=smb_battle.hand_death[i]-1+alpha;
+            float a=fminf(1,age/7.f)*fminf(1,fmaxf(0,(90-age)/5.f));
+            float phase=age*1.48f+i*2.15f;
+            pos.x+=a*.68f*sinf(phase);
+            pos.z+=a*.53f*cosf(phase*1.13f);
+            pos.y+=a*.28f*sinf(phase*1.36f);
+        }
+        HSD_JObjSetTranslate(root,&pos);
+        HSD_JObjSetMtxDirtySub(root);
+        for(int pass=0;pass<3;pass++)HSD_JObjDispAll(root,NULL,HSD_GObj_80390EB8(pass),0);
+        if(rig[i].count==31){
+            for(int j=0;j<4;j++){
+                HSD_JObj* tip=rig[i].bone[11+5*j];
+                HSD_JObjSetupMatrix(tip);
+                for(int k=0;k<3;k++)smb_digit[i][j][k]=tip->mtx[k][3];
+            }
+            for(int k=0;k<3;k++){
+                float center=.25f*(smb_digit[i][0][k]+smb_digit[i][1][k]+smb_digit[i][2][k]+smb_digit[i][3][k]);
+                smb_grip_offset[i][k]=fminf(9,fmaxf(-9,.55f*(center-h->pos[k])));
+            }
+            smb_digit_tick[i]=smb_battle.tick;
+        }
+        smb_hand_lining(&rig[i],i);
+        smb_hand_shots(&rig[i],h,last,alpha,i);
+    }
+}
+static int smb_visible_fighter(const SmbRender* r,Fighter* fp){
+    if(!smb_battle.active)return 1;
+    const float* m=r->view;
+    Vec3 p=fp->cur_pos;p.y+=10;
+    float depth=-(m[8]*p.x+m[9]*p.y+m[10]*p.z+m[11]);
+    float radius=52.f;
+    if(depth < -radius)return 0;
+    float x=m[0]*p.x+m[1]*p.y+m[2]*p.z+m[3];
+    float y=m[4]*p.x+m[5]*p.y+m[6]*p.z+m[7];
+    return fabsf(x)<=radius+(depth+radius)/fabsf(r->projection[0])&&
+           fabsf(y)<=radius+(depth+radius)/fabsf(r->projection[5]);
 }
 int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned char* transmission) {
     if(!ready||!request||!color||!depth)return -1;
@@ -741,6 +1652,7 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     extern void smb_gpu_target_bank(unsigned);smb_gpu_target_bank((request->flags&2)?1:0);
     if(smb_gpu_begin(request->width,request->height))return -2;
     smb_native_rendering=1;
+    smb_native_mirror_scene=(request->flags&SMB_RENDER_CASTLE_MIRROR)!=0;
     if(request->flags&2) {
         HSD_StartRender(HSD_RP_SCREEN);
         if(request->flags&SMB_RENDER_MELEE_PAUSE)smb_render_pause_hud(request);
@@ -748,7 +1660,7 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
             smb_native_pause_overlay(0);
             smb_render_hud(request);
         }
-        int result=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;return result;
+        int result=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;smb_native_mirror_scene=0;return result;
     }
     static HSD_CObj* camera;
     if(!camera)camera=HSD_CObjAlloc();
@@ -797,7 +1709,9 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
             HSD_JObjSetScale(root,&scale);
         }
     }
-    if(fighter) {
+    /* The host proxy follows a survivor when P1 goes down. Keep the
+     * eliminated fighter and partner in their own simulation coordinates. */
+    if(fighter&&!smb_native_celebrant(0)&&!(smb_battle.active&&!(smb_battle.alive&1))) {
         Fighter* fp=fighter->user_data;
         Vec3 delta={request->position[0]-fp->cur_pos.x,request->position[1]-fp->cur_pos.y,request->position[2]-fp->cur_pos.z};
         fp->cur_pos=(Vec3){request->position[0],request->position[1],request->position[2]};
@@ -831,7 +1745,43 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     HSD_GObj* fighters[GM_MAX_PLAYERS*2]={fighter,partner};unsigned fighter_count=2;
     for(unsigned seat=1;seat<GM_MAX_PLAYERS;seat++)for(unsigned sub=0;sub<2;sub++) {
         HSD_GObj* npc=Player_GetEntityAtIndex(seat,sub);
-        if(!(request->flags&4)&&npc&&!((Fighter*)npc->user_data)->is_sleeping)fighters[fighter_count++]=npc;
+        if(!(request->flags&4)&&npc&&!((Fighter*)npc->user_data)->is_sleeping&&smb_visible_fighter(request,npc->user_data))fighters[fighter_count++]=npc;
+    }
+    if(smb_battle.active&&(request->flags&SMB_RENDER_INTRO_SEAT)){
+        unsigned seat=(request->flags>>9)&3;
+        fighter_count=0;
+        for(int sub=0;sub<2;sub++){
+            HSD_GObj* actor=Player_GetEntityAtIndex(seat,sub);
+            if(actor)fighters[fighter_count++]=actor;
+        }
+    }
+    if(smb_battle.results&&smb_native_celebrant(0)){
+        fighter_count=0;
+        for(int i=0;i<16;i++){
+            HSD_GObj* actor=smb_native_celebrant(i);
+            if(actor)fighters[fighter_count++]=actor;
+        }
+    }
+    if(smb_battle.hand_final)fighter_count=0;
+    extern unsigned smb_arena_hidden;
+    if(smb_battle.active&&smb_arena_hidden&&!smb_battle.results){
+        unsigned visible=0;
+        for(unsigned j=0;j<fighter_count;j++)if(fighters[j]){
+            Fighter* fp=fighters[j]->user_data;
+            if(fp->player_idx<8&&(smb_arena_hidden&(1u<<fp->player_idx))&&!fp->is_sub_fighter)continue;
+            fighters[visible++]=fighters[j];
+        }
+        for(unsigned j=visible;j<fighter_count;j++)fighters[j]=NULL;
+        fighter_count=visible;
+    }
+    if(getenv("SMB_SMOKE")&&getenv("SMB_CLOTH_TRACE")){
+        static unsigned long long seen;
+        for(unsigned i=0;i<fighter_count;i++)if(fighters[i]){
+            Fighter* f=fighters[i]->user_data;
+            if((unsigned)f->kind>=64||seen&(1ull<<f->kind))continue;
+            seen|=1ull<<f->kind;
+            fprintf(stderr,"SMB CLOTH MODEL kind=%d sets=%d\n",f->kind,f->dynamics_num);
+        }
     }
     float posed_yaw[GM_MAX_PLAYERS*2]={0};
     for(unsigned i=0;i<2;i++)if(fighters[i]&&(request->flags&1)) {
@@ -879,37 +1829,33 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         ftParts_800750C8(fp,2,0);ftParts_800750C8(fp,4,0);
     }
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],1);
-    unsigned char vitamin_overlay[GM_MAX_PLAYERS*2]={0};
-    for(unsigned i=0;i<fighter_count;i++)if(fighters[i]) {
-        Fighter* fp=fighters[i]->user_data;
-        GXColor flash=fp->x610_color_rgba[1];
-        if(fp->kind==Ft_Kind_DrMario&&!fp->x2226_b4&&fp->x2223_b2&&
-           (fp->motion_id==ftMr_MS_SpecialN||fp->motion_id==ftMr_MS_SpecialAirN)&&
-           flash.r>=230&&flash.g>=230&&flash.b>=230) {
-            vitamin_overlay[i]=1;fp->x2223_b2=false;
-        }
-    }
     if(request->flags&8)for(unsigned i=0;i<fighter_count;i++)
         smb_pose_apply(fighters[i],request->yaw,i==0&&(request->flags&SMB_RENDER_PLATFORM_ROOT));
     int native_pass=Camera_80031060();
     for(int i=0;i<fighter_count;i++)if(fighters[i]&&((Fighter*)fighters[i]->user_data)->x5AC.xC[4]) {
-        Camera_80031074(1);HSD_GObj_804D7814=fighters[i];
-        for(int pass=0;pass<3;pass++)ftDrawCommon_80080E18(fighters[i],pass);
+        Camera_80031074(1);
+        for(int pass=0;pass<3;pass++)smb_draw_fighter_pass(fighters[i],pass);
     }
     Camera_80031074(native_pass);
     for(int pass=0;pass<3;pass++)for(int i=0;i<fighter_count;i++)if(fighters[i]) {
-        HSD_GObj_804D7814=fighters[i];ftDrawCommon_80080E18(fighters[i],pass);
+        smb_draw_fighter_pass(fighters[i],pass);
     }
-    /* Native opacity disables depth writes. Publish the same cloak geometry's
-     * coverage depth so SM64 can occlude it without hiding it behind terrain. */
-    smb_native_effect_depth=1;HSD_StateInvalidate(-1);GXSetColorUpdate(GX_DISABLE);GXSetAlphaUpdate(GX_DISABLE);
-    for(int pass=0;pass<3;pass++)for(unsigned i=0;i<fighter_count;i++)if(smb_native_cap_translucent(fighters[i])) {
-        HSD_GObj_804D7814=fighters[i];ftDrawCommon_80080E18(fighters[i],pass);
+    smb_beam_count=0;
+    if(smb_battle.active)smb_draw_arena_hands((request->flags&8)?request->yaw:1.f);
+    if(smb_battle.active&&smb_battle.platforms){
+        extern void smb_royale_platform_draw(unsigned,int);
+        for(int pass=0;pass<3;pass++)for(unsigned i=0;i<fighter_count;i++)if(fighters[i]){
+            Fighter* fp=fighters[i]->user_data;
+            if(!fp->is_sub_fighter)smb_royale_platform_draw(fp->player_idx,pass);
+        }
     }
-    smb_native_effect_depth=0;HSD_StateInvalidate(-1);GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
+    /* Cloaks can disable depth writes. Publish their geometry's coverage
+     * so SM64 can occlude them against real terrain. */
+    smb_effect_depth_pass(1);
+    for(int pass=0;pass<3;pass++)for(unsigned i=0;i<fighter_count;i++)
+        if(smb_native_cap_translucent(fighters[i]))smb_draw_fighter_pass(fighters[i],pass);
+    smb_effect_depth_pass(0);
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],0);
-    for(unsigned i=0;i<fighter_count;i++)if(vitamin_overlay[i])
-        ((Fighter*)fighters[i]->user_data)->x2223_b2=true;
     extern void smb_native_model_probe(HSD_GObj*);
     if(getenv("SMB_MODEL_TRACE"))for(unsigned i=0;i<fighter_count;i++)smb_native_model_probe(fighters[i]);
     for(unsigned seat=0;seat<fighter_count;seat++)if(flat_models[seat])HSD_JObjSetRotationY(flat_models[seat],flat_yaws[seat]);
@@ -922,32 +1868,33 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     static unsigned previous_items=UINT32_MAX;unsigned items_drawn=0;
     for(HSD_GObj* object=HSD_GObjPLinkHead[9];object;object=object->next)if(object->render_cb)items_drawn++;
     if(items_drawn!=previous_items){previous_items=items_drawn;fprintf(stderr,"SMB ITEM RENDER count=%u\n",items_drawn);}
-    const int links[]={6,7,8};
     int interpolate_effects=(request->flags&8)&&!(request->flags&4);
     if(interpolate_effects)smb_effect_apply(request->yaw);
-    for(int pass=0;pass<3;pass++)for(unsigned i=0;i<3;i++)for(HSD_GObj* object=HSD_GObjGXLinkHead[links[i]];object;object=object->next_gx) {
-        if(!(request->flags&4)&&object->render_cb)smb_render_world_article(object,pass,native_pass);
-    }
+    /* Lay down the reflected scene before drawing foreground smoke and shields. */
+    if(smb_native_mirror_scene&&fighter)
+        smb_draw_castle_reflection(camera,fighter,partner,native_pass);
+    int podium=smb_battle.results&&smb_native_celebrant(0)&&!smb_battle.hand_final;
+    if(podium)smb_result_articles(0,native_pass);
+    else if(!smb_battle.hand_final&&!(request->flags&4))smb_draw_world_articles(0,native_pass);
+    if(!(request->flags&4))smb_draw_danger(fighters,fighter_count);
+    smb_draw_beams((request->flags&8)?request->yaw:1.f);
     /* Transparent GX particles often disable depth writes. Retain their
      * colour pass, then record coverage depth without changing that colour.
      * Otherwise GL receives the untouched background depth and hides them
      * behind SM64 terrain. Skip pass 0: it advances native particle bookkeeping. */
-    smb_native_effect_depth=1;
-    HSD_StateInvalidate(-1);GXSetColorUpdate(GX_DISABLE);GXSetAlphaUpdate(GX_DISABLE);
-    if(!getenv("SMB_EFFECT_DEPTH_OFF"))for(int pass=1;pass<3;pass++)for(unsigned i=0;i<3;i++)for(HSD_GObj* object=HSD_GObjGXLinkHead[links[i]];object;object=object->next_gx) {
-        if(!(request->flags&4)&&object->render_cb)smb_render_world_article(object,pass,native_pass);
-    }
+    smb_effect_depth_pass(1);
+    if(podium)smb_result_articles(1,native_pass);
+    else if(!smb_battle.hand_final&&!(request->flags&4)&&!getenv("SMB_EFFECT_DEPTH_OFF"))smb_draw_world_articles(1,native_pass);
     if(interpolate_effects)smb_effect_finish();
     for(int pass=1;pass<3;pass++)for(int i=0;i<fighter_count;i++)if(fighters[i]) {
         Fighter* p=fighters[i]->user_data;
         if(p->x20A0_accessory){HSD_GObj_804D7814=fighters[i];HSD_JObjDispAll(p->x20A0_accessory,NULL,HSD_GObj_80390EB8(pass),0);}
     }
-    smb_native_effect_depth=0;
-    HSD_StateInvalidate(-1);GXSetColorUpdate(GX_ENABLE);GXSetAlphaUpdate(GX_ENABLE);
-    if(!(request->flags&4))smb_native_ground_markers();
+    smb_effect_depth_pass(0);
+    if(!smb_battle.hand_final&&!(request->flags&4))smb_native_ground_markers();
     HSD_CObjEndCurrent();HSD_GObj_804D7814=previous;
     if(getenv("SMB_RENDER_DIAGNOSTIC"))smb_draw_composite_probe();
-    int status=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;
+    int status=smb_gpu_end(color,depth,transmission);smb_native_rendering=0;smb_native_mirror_scene=0;
     smb_pose_finish();
     /* A render request may interpolate a hosted shell/carry position. It
      * must never rewind gameplay coordinates or accumulate a partner offset. */
@@ -999,7 +1946,7 @@ int smb_embed_render_region(const SmbRender* request,SmbRegionFrame* frame) {
     if(!frame||frame->size!=sizeof(*frame)||!request||(request->flags&2)||request->width>8192||request->height>8192||request->width*request->height<1920u*1080u||getenv("SMB_GPU_FULL_FRAME")||getenv("SMB_RENDER_DIAGNOSTIC")||getenv("SMB_EFFECT_PROBE"))return -1;
     extern int smb_gpu_region_frame(SmbRegionFrame*);
     float unused_color=0,unused_depth=0;unsigned char unused_transmission=0;
-    smb_gpu_half_output(3);
+    smb_gpu_half_output((request->flags&SMB_RENDER_ROYALE_RIM)?4:3);
     int result=smb_embed_render(request,&unused_color,&unused_depth,&unused_transmission);
     smb_gpu_half_output(0);
     if(!result)result=smb_gpu_region_frame(frame);

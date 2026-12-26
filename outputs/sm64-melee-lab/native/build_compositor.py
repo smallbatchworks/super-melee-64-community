@@ -83,6 +83,18 @@ void smb_transmittance_target(wgpu::TextureView view) {
 }
 void end_color_pass() {''')
     compile('gfx/recording.cpp',s,'libaurora_gx.a')
+    # Record the actual draw owner in the spare immediate word. Process tags
+    # in FIFO order so the threaded renderer cannot read next frame's owner.
+    s=(ABI/'gx/command_processor.cpp').read_text()
+    s=s.replace('static uint32_t sMarkerTag = 0;', 'static uint32_t sMarkerTag = 0, smbSeat = 0;')
+    s=s.replace('    sMarkerTag = static_cast', """    if (label.size()==5 && label.compare(0,4,"SMB:")==0) {
+      smbSeat=static_cast<u32>(label[4]-'0'); return;
+    }
+    sMarkerTag = static_cast""")
+    s=s.replace('  immediates.fogRangeBase =', """  immediates._pad = state.blendMode==GX_BM_BLEND && state.blendFacDst!=GX_BL_ZERO ? 255u : smbSeat;
+  immediates.fogRangeBase =""")
+    s=s.replace('lastDraw != nullptr && lastDraw->instanceCount', 'lastDraw != nullptr && (lastDraw->immediateData._pad==255u || lastDraw->immediateData._pad==smbSeat) && lastDraw->instanceCount')
+    compile('gx/command_processor.cpp',s,'libaurora_gx.a')
     s=(ABI/'gx/shader.cpp').read_text()
     # Native normals are unused in this pass; location 1 carries the unmodified
     # TEV output, including its real texture/vertex alpha, for T's blend factor.
@@ -92,7 +104,10 @@ void end_color_pass() {''')
       fragReturn += "\\n    out_frag.normal = prev;";
     }
 '''+s[end:]
-    compile('gx/shader.cpp',refraction_shader_source(s),'libaurora_gx.a')
+    s=refraction_shader_source(s).replace('out_frag.normal = prev;', 'out_frag.normal = vec4f(prev.rgb,select(f32(imm._pad)/255.0,prev.a,imm._pad==255u));')
+    # Particle depth must not move a hidden fighter in front of terrain.
+    s=s.replace('out_frag.color = prev;', 'out_frag.color = prev; if (imm._pad >= 1u && imm._pad <= 8u) { out_frag.color.a = in.pos.z; }')
+    compile('gx/shader.cpp',s,'libaurora_gx.a')
     compile('webgpu/gpu.cpp',device_synchronization_source((ABI/'webgpu/gpu.cpp').read_text()),'libaurora_core.a')
     s=(ABI/'gx/pipeline.cpp').read_text()
     s=s.replace('if (config.alphaUpdate && config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {',
@@ -113,11 +128,24 @@ void end_color_pass() {''')
   } else if(config.blendMode==GX_BM_SUBTRACT ||
             (config.blendMode==GX_BM_LOGIC && config.blendOp==GX_LO_NOOP))
     retain=wgpu::BlendFactor::One;
-  trans.color.dstFactor=retain;trans.alpha=trans.color;
+  trans.color.dstFactor=retain;
+  // Use T.a only for solid silhouettes. Preserve T.rgb and all source
+  // alpha blend factors on translucent particles, shadows and overlays.
+  trans.alpha.srcFactor=retain==wgpu::BlendFactor::Zero?wgpu::BlendFactor::One:wgpu::BlendFactor::Zero;
+  trans.alpha.dstFactor=retain==wgpu::BlendFactor::Zero?wgpu::BlendFactor::Zero:wgpu::BlendFactor::One;
   if(layout.colorAttachmentCount==2) {
     colorTargets[1].blend=&trans;
     colorTargets[1].writeMask=options.colorUpdate?wgpu::ColorWriteMask::All:wgpu::ColorWriteMask::None;
   }
 '''+needle)
-    compile('gx/gx.cpp',refraction_pipeline_source(s),'libaurora_gx.a')
+    s=refraction_pipeline_source(s)
+    mask='  colorTargets[gfx::SceneColorAttachmentIndex].writeMask = to_write_mask(options.colorUpdate, options.alphaUpdate);'
+    assert mask in s
+    s=s.replace(mask,mask+"""
+  // Preserve the fighter depth on blended draws. The cloak override below
+  // still needs all four channels for its signed refraction marker.
+  if(layout.colorAttachmentCount==2 && options.colorUpdate && retain!=wgpu::BlendFactor::Zero)
+    colorTargets[gfx::SceneColorAttachmentIndex].writeMask=wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue;
+""")
+    compile('gx/gx.cpp',s,'libaurora_gx.a')
 if __name__=='__main__':build()

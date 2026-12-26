@@ -60,11 +60,40 @@ static int smb_controller_preferred(int i) {
     /* Connection/firmware versions may change; retain the chosen VID/PID. */
     return !memcmp(a.data,b.data,16)||(!memcmp(a.data+4,b.data+4,8)&&SDL_JoystickGetDeviceVendor(i)!=0);
 }
+/* A disconnected leader must never adopt a guest's controller. */
+extern int smb_local_pad_owner(SDL_JoystickID id);
 static int smb_controller_choose(int configured) {
     smb_controller_prepare();int count=SDL_NumJoysticks();
-    for(int i=0;i<count;i++)if(smb_controller_preferred(i)&&SDL_IsGameController(i))return i;
-    if(configured>=0&&configured<count&&SDL_IsGameController(configured))return configured;
-    for(int i=0;i<count;i++)if(SDL_IsGameController(i))return i;
+    int fallback=-1,preferred=-1;
+    for(int i=0;i<count;i++)if(SDL_IsGameController(i)){
+        int seat=smb_local_pad_owner(SDL_JoystickGetDeviceInstanceID(i));
+        if(!seat)return i;
+        if(seat>0)continue;
+        if(preferred<0&&smb_controller_preferred(i))preferred=i;
+        if(fallback<0||configured==i)fallback=i;
+    }
+    if(preferred>=0)return preferred;
+    if(fallback>=0)return fallback;
     return -1;
+}
+
+/* Read both stick axes from the calibrated Windows receiver profile, even
+ * when the wireless controller wakes without a new SDL device instance. */
+static void smb_controller_read_left(SDL_GameController* pad,int16_t* x,int16_t* y) {
+    *x=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTX);
+    *y=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTY);
+#ifdef _WIN32
+    SDL_Joystick* joystick=SDL_GameControllerGetJoystick(pad);
+    if(SDL_JoystickGetVendor(joystick)==0x10f5&&SDL_JoystickGetProduct(joystick)==0x7103&&
+       SDL_JoystickNumAxes(joystick)>=5) {
+        SDL_GameControllerButtonBind bx=SDL_GameControllerGetBindForAxis(pad,SDL_CONTROLLER_AXIS_LEFTX);
+        SDL_GameControllerButtonBind by=SDL_GameControllerGetBindForAxis(pad,SDL_CONTROLLER_AXIS_LEFTY);
+        if(bx.bindType==SDL_CONTROLLER_BINDTYPE_AXIS&&bx.value.axis==0&&
+           by.bindType==SDL_CONTROLLER_BINDTYPE_AXIS&&by.value.axis==1) {
+            *x=SDL_JoystickGetAxis(joystick,0);
+            *y=SDL_JoystickGetAxis(joystick,1);
+        }
+    }
+#endif
 }
 #endif

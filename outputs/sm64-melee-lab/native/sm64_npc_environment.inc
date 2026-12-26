@@ -8,13 +8,13 @@
 static struct {
     unsigned dead,hit_until,lava_until,last_reset,life,kind,initialized;
     float quicksand;
-} npc_environment[4][2];
+} npc_environment[SMB_ROYALE_SEATS][2];
 static unsigned npc_environment_scene=~0u;
 static int smb_npc_environment_dead(unsigned slot) {
     return slot>=1&&slot<=3&&npc_environment[slot][0].dead;
 }
 static void smb_npc_environment_kill(unsigned slot,unsigned sub,const char* reason) {
-    if(slot<1||slot>3||sub>1||!smb_npc_authoritative()||npc_environment[slot][sub].dead)return;
+    if((royale.state?slot>=SMB_ROYALE_SEATS:(slot<1||slot>3))||sub>1||!smb_npc_authoritative()||npc_environment[slot][sub].dead)return;
     if(sub&&embedded_actor_world_ko&&embedded_actor_world_ko(slot,sub)<=0)return;
     npc_environment[slot][sub].dead=1;
     fprintf(stderr,"SMB NPC ENVIRONMENT KO slot=%u sub=%u reason=%s ledger=%u\n",slot,sub,reason?reason:"world",!sub);
@@ -23,15 +23,96 @@ static SmbHit smb_npc_environment_hit(float damage,unsigned element,unsigned ang
     SmbHit hit={0};hit.damage=damage;hit.element=element;hit.kb_angle=angle;
     hit.growth=100;hit.base=base;hit.radius=1;hit.severity=1;hit.sound=1;return hit;
 }
+/* Some flames deal damage through Mario's burning action and therefore
+ * advertise zero damage on the object itself. */
+static float smb_world_flame_damage(const struct Object* flame) {
+    return fmaxf(1.f,flame->oDamageOrCoinValue)*8.f;
+}
+/* Anchors belong to Bowser, but his flames and shock waves are separate
+ * hazards. Idle body contact is safe in front. The native pass owns the rear. */
+static int smb_bowser_attacking(const struct Object* o){
+    return (o->oAction==7&&fabsf(o->oForwardVel)>12)||
+           ((o->oAction==2||o->oAction==13||o->oAction==17)&&o->oVelY<-8);
+}
+int smb_host_passive_bowser(struct Object* o){
+    if(!embedded_step||!o)return 0;
+    if(o->behavior==segmented_to_virtual(bhvBowserBodyAnchor))o=o->parentObj;
+    return o&&o->behavior==segmented_to_virtual(bhvBowser)&&(royale.state||!smb_bowser_attacking(o));
+}
+static unsigned grab_startup[SMB_ROYALE_SEATS];
+static unsigned shell_until[SMB_ROYALE_SEATS][2],shell_strike[SMB_ROYALE_SEATS][2];
+/* Resolve body touches after both native combat steps. A real attack can
+ * therefore win the collision on its first active frame. */
+static struct { unsigned object; SmbHit hit; } r_contacts[SMB_ROYALE_SEATS][2];
+static void smb_royale_contacts(void){
+    for(unsigned i=0;i<SMB_ROYALE_SEATS;i++)for(unsigned sub=0;sub<2;sub++){
+        typeof(r_contacts[0][0])* c=&r_contacts[i][sub];
+        if(!c->object)continue;
+        struct Object* o=&gObjectPool[c->object-1];
+        c->object=0;
+        if(!(o->activeFlags&ACTIVE_FLAG_ACTIVE)||o->oHeldState!=HELD_FREE||
+           (o->oInteractStatus&INT_STATUS_WAS_ATTACKED)||
+           ((o->oInteractType&INTERACT_BULLY)&&(o->oInteractStatus&INT_STATUS_INTERACTED)))continue;
+        int hit=embedded_actor_world_hit(i,sub,&c->hit,4);
+        if(hit>0)npc_environment[i][sub].hit_until=frames+30;
+        if(hit==1)o->oInteractStatus|=INT_STATUS_INTERACTED|INT_STATUS_ATTACKED_MARIO;
+    }
+}
+static void smb_shell_hit(unsigned slot,unsigned sub,struct Object* boss,int strike){
+    if(!embedded_actor_world_hit||slot>=SMB_ROYALE_SEATS||sub>=2)return;
+    int recent=frames<shell_until[slot][sub];
+    if(recent&&(!strike||shell_strike[slot][sub]))return;
+    SmbHit tap=smb_npc_environment_hit(strike?(recent?5:7):2,0,55,strike?24:12);
+    tap.growth=18;tap.source=0x76000000u|slot;
+    tap.start[0]=tap.end[0]=boss->oPosX*.1f;
+    tap.start[1]=tap.end[1]=boss->oPosY*.1f+12;
+    tap.start[2]=tap.end[2]=boss->oPosZ*.1f;
+    if(embedded_actor_world_hit(slot,sub,&tap,1)>0){
+        shell_until[slot][sub]=frames+24;shell_strike[slot][sub]=strike;
+    }
+}
+/* A rising fighter can hit the underside before SM64 observes its
+ * proxy. Sweep the head through both native updates, even if the second
+ * one cancelled vertical speed against a solid box. */
+static void smb_box_jump_contacts(void){
+    static struct {unsigned seq,scene;float y,vy;} previous[SMB_ROYALE_SEATS][2];
+    if(!embedded_actor_state)return;
+    for(unsigned n=0;n<(royale.state?SMB_ROYALE_SEATS:1+smb_npc_count());n++){
+        if(royale.state&&!(royale.alive&(1u<<n)))continue;
+        for(unsigned sub=0;sub<2;sub++){
+            SmbFighterState s;
+            if(embedded_actor_state(n,sub,&s))continue;
+            typeof(previous[0][0])* prev=&previous[n][sub];
+            float y=s.position[1]*10,vy=s.velocity[1]*10,from=prev->y;
+            int rising=prev->seq+1==sequence&&prev->scene==world_generation&&
+                (prev->vy>0||vy>0)&&y>=from-5&&y-from<140&&!s.grounded;
+            float reach=fmaxf(y,from+fmaxf(0,prev->vy));
+            prev->seq=sequence;prev->scene=world_generation;prev->y=y;prev->vy=vy;
+            if(!rising)continue;
+            for(unsigned i=0;i<OBJECT_POOL_CAPACITY;i++){
+                struct Object* obj=&gObjectPool[i];
+                if(!(obj->activeFlags&ACTIVE_FLAG_ACTIVE)||obj->behavior!=segmented_to_virtual(bhvExclamationBox)||
+                   obj->oAction!=2||obj->oIntangibleTimer!=0||obj->oTimer==0||
+                   (obj->oInteractStatus&INT_STATUS_WAS_ATTACKED))continue;
+                float bottom=obj->oPosY-obj->hitboxDownOffset;
+                if(bottom<from+80||bottom>reach+165||
+                   hypotf(s.position[0]*10-obj->oPosX,s.position[2]*10-obj->oPosZ)>obj->hitboxRadius+32)continue;
+                obj->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|ATTACK_FROM_BELOW;
+                if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB BOX JUMP seat=%u kind=%d height=%.1f\n",n,obj->oBehParams2ndByte,bottom-y);
+                break;
+            }
+        }
+    }
+}
 static void smb_host_npc_environment(struct MarioState* player) {
     (void)player;
     if(!smb_npc_authoritative()||!embedded_actor_state||!embedded_actor_world_hit)return;
     unsigned scene=((unsigned)gCurrLevelNum<<16)|((unsigned)gCurrAreaIndex<<8)|(unsigned)gCurrActNum;
-    if(scene!=npc_environment_scene){memset(npc_environment,0,sizeof npc_environment);npc_environment_scene=scene;}
+    if(scene!=npc_environment_scene|| (royale.state&&royale.tick<=2)){memset(grab_startup,0,sizeof grab_startup);memset(shell_until,0,sizeof shell_until);memset(npc_environment,0,sizeof npc_environment);npc_environment_scene=scene;}
     static unsigned last_frame=~0u;if(last_frame==frames)return;last_frame=frames;
-    for(unsigned slot=1;slot<=3;slot++)for(unsigned sub=0;sub<2;sub++) {
-        unsigned i=slot-1;
-        if(slot>smb_npc_count()||!npc_ready[i]||(encounter_defeated&(1u<<i)))continue;
+    for(unsigned slot=0;slot<(royale.state?SMB_ROYALE_SEATS:4);slot++)for(unsigned sub=0;sub<2;sub++) {
+        unsigned i=royale.state||!slot?0:slot-1;
+        if(royale.state?!(royale.alive&(1u<<slot)):(slot&&(slot>smb_npc_count()||!npc_ready[i]||(encounter_defeated&(1u<<i)))))continue;
         SmbFighterState state={0};if(embedded_actor_state(slot,sub,&state))continue;
         typeof(npc_environment[0][0])* env=&npc_environment[slot][sub];
         if(!env->initialized||env->last_reset!=npc_last_reset[i]||env->life!=npc_ko_serial[i]||env->kind!=state.kind) {
@@ -39,6 +120,25 @@ static void smb_host_npc_environment(struct MarioState* player) {
         }
         if(env->dead)continue;
         float x=state.position[0]*10,y=state.position[1]*10,z=state.position[2]*10;
+        /* P1 Adventure already has SM64 collision. Only add passive shell
+         * contact there. Avoid another object-pool scan on ordinary stages. */
+        int arena=gCurrLevelNum==LEVEL_BOWSER_1||gCurrLevelNum==LEVEL_BOWSER_2||gCurrLevelNum==LEVEL_BOWSER_3;
+        if(royale.state&&(battle.pad[slot].buttons&0x10)&&!grab_startup[slot])grab_startup[slot]=frames+10;
+        if(!(battle.pad[slot].buttons&0x10)&&frames>=grab_startup[slot])grab_startup[slot]=0;
+        int reaching=royale.state&&frames<grab_startup[slot];
+        if(!reaching&&arena&&(!royale.state||royale.state==R_BOSS))for(int j=0;j<OBJECT_POOL_CAPACITY;j++){
+            struct Object* boss=&gObjectPool[j];
+            if(!(boss->activeFlags&ACTIVE_FLAG_ACTIVE)||boss->behavior!=segmented_to_virtual(bhvBowser)||
+               boss->oAction==4||boss->oHeldState!=HELD_FREE||boss->oOpacity<100||smb_bowser_attacking(boss))continue;
+            float dx=x-boss->oPosX,dz=z-boss->oPosZ,dy=y-boss->oPosY;
+            float dot=dx*sins(boss->oFaceAngleYaw)+dz*coss(boss->oFaceAngleYaw);
+            if(royale.state==R_BOSS&&dot>=-32&&dy>=-30&&dy<258&&hypotf(dx,dz)<186)
+                smb_shell_hit(slot,sub,boss,0);
+            else if(dot<-32&&dy>=-68&&dy<325&&hypotf(dx+93*sins(boss->oFaceAngleYaw),dz+93*coss(boss->oFaceAngleYaw))<241)
+                smb_shell_hit(slot,sub,boss,0);
+            break;
+        }
+        if(!royale.state&&!slot)continue;
         if(find_poison_gas_level(x,z)>y+80&&frames>=env->hit_until) {
             SmbHit gas=smb_npc_environment_hit(2,0,80,10);memcpy(gas.start,state.position,12);memcpy(gas.end,state.position,12);
             if(embedded_actor_world_hit(slot,sub,&gas,1)>0)env->hit_until=frames+30;
@@ -55,17 +155,101 @@ static void smb_host_npc_environment(struct MarioState* player) {
         if(touching&&floor->type==SURFACE_BURNING&&state.velocity[1]<=.1f&&frames>=env->lava_until) {
             SmbHit hit=smb_npc_environment_hit(24,1,80,70);hit.source=0x70000000u|floor->type;
             memcpy(hit.start,state.position,sizeof hit.start);memcpy(hit.end,state.position,sizeof hit.end);
-            if(embedded_actor_world_hit(slot,sub,&hit,3)>0){env->lava_until=frames+45;env->hit_until=frames+15;}
+            unsigned flags=3|(smb_snowman_burning_water(floor)?SMB_ACTOR_COLD_WATER_BOUNCE:0);
+            if(embedded_actor_world_hit(slot,sub,&hit,flags)>0){env->lava_until=frames+45;env->hit_until=frames+15;}
         }
-        if(frames<env->hit_until)continue;
+        if(!royale.state&&frames<env->hit_until)continue;
         for(unsigned object_index=0;object_index<OBJECT_POOL_CAPACITY;object_index++) {
             struct Object* object=&gObjectPool[object_index];
+            if(royale.state==R_FIGHT&&gCurrLevelNum==LEVEL_WDW&&(object->activeFlags&ACTIVE_FLAG_ACTIVE)){
+                if(object->behavior==segmented_to_virtual(bhvWaterLevelDiamond)){
+                    extern s16 gWDWWaterLevelChanging;
+                    if(object->oAction==1&&!gWDWWaterLevelChanging&&fabsf(y+65-object->oPosY)<131&&
+                       hypotf(x-object->oPosX,z-object->oPosZ)<115){
+                        object->oAction=2;gWDWWaterLevelChanging=1;
+                    }
+                    continue;
+                }
+                if(object->behavior==segmented_to_virtual(bhvHeaveHoThrowMario)&&frames>=env->hit_until&&
+                   state.velocity[1]<=.15f&&fabsf(y-object->oPosY)<104&&hypotf(x-object->oPosX,z-object->oPosZ)<111){
+                    SmbHit flip=smb_npc_environment_hit(4,0,88,78);
+                    flip.source=object_index+1;flip.growth=20;
+                    memcpy(flip.start,state.position,12);memcpy(flip.end,state.position,12);
+                    if(embedded_actor_world_hit(slot,sub,&flip,1)>0){
+                        env->hit_until=frames+36;
+                        play_sound(SOUND_OBJ_HEAVEHO_TOSSED,object->header.gfx.cameraToObject);
+                        if(object->parentObj)object->parentObj->oAction=2;
+                    }
+                    continue;
+                }
+            }
             if(!(object->activeFlags&ACTIVE_FLAG_ACTIVE)||object->oIntangibleTimer!=0||object->oHeldState!=HELD_FREE||
                (object->oInteractStatus&(INT_STATUS_WAS_ATTACKED|INT_STATUS_ATTACKED_MARIO)))continue;
+            if(royale.state&&royale.state!=R_BOSS&&
+               (object->behavior==segmented_to_virtual(bhvBowser)||
+                object->behavior==segmented_to_virtual(bhvBowserBodyAnchor)||
+                object->behavior==segmented_to_virtual(bhvBowserTailAnchor)))continue;
+            if(object->behavior==segmented_to_virtual(bhvBowserTailAnchor)||smb_host_passive_bowser(object)){
+                if(royale.state!=R_BOSS||!object->parentObj||object->behavior!=segmented_to_virtual(bhvBowserBodyAnchor)||
+                   !smb_bowser_attacking(object->parentObj))continue;
+            }
             unsigned type=object->oInteractType;
+            if(royale.state==R_FIGHT&&(type&(INTERACT_BOUNCE_TOP|INTERACT_BOUNCE_TOP2|INTERACT_KOOPA|INTERACT_MR_BLIZZARD))&&
+               !(object->oInteractionSubtype&INT_SUBTYPE_HOLDABLE_NPC)&&object->hitboxHeight>0){
+                float top=object->oPosY-object->hitboxDownOffset+object->hitboxHeight;
+                float range=object->hitboxRadius+42;
+                float dx=x-object->oPosX,dz=z-object->oPosZ;
+                int stomp=!state.grounded&&state.velocity[1]<-.12f&&y>=top-45+20*state.velocity[1]&&y<=top+25;
+                int dash=state.grounded&&hypotf(state.velocity[0],state.velocity[2])>=1.5f&&
+                    dx*state.velocity[0]+dz*state.velocity[2]<0&&y<=top&&y+125>top-object->hitboxHeight;
+                if((stomp||dash)&&dx*dx+dz*dz<range*range){
+                    object->oInteractStatus=INT_STATUS_INTERACTED|INT_STATUS_WAS_ATTACKED|(stomp?ATTACK_FROM_ABOVE:ATTACK_FAST_ATTACK);
+                    if(stomp){
+                        SmbHit bounce=smb_npc_environment_hit(0,0,90,0);
+                        bounce.source=object_index+1;
+                        embedded_actor_world_hit(slot,sub,&bounce,3);
+                    }
+                    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB ROYALE physical slot=%u stomp=%d object=%u\n",slot,stomp,object_index);
+                    continue;
+                }
+            }
+            /* Level caps belong to whoever touches them, even with item
+             * drops off. The proxy must not pick them up a second time. */
+            if(royale.state==R_FIGHT&&(type&INTERACT_CAP)&&!(object->oInteractStatus&INT_STATUS_INTERACTED)){
+                int metal=object->behavior==segmented_to_virtual(bhvMetalCap);
+                float bottom=object->oPosY-object->hitboxDownOffset;
+                if((metal||object->behavior==segmented_to_virtual(bhvVanishCap))&&
+                   y<bottom+object->hitboxHeight&&y+150>bottom&&
+                   hypotf(x-object->oPosX,z-object->oPosZ)<=object->hitboxRadius+45){
+                    if(metal)battle.metal_pickup|=1u<<slot;
+                    else battle.vanish_pickup|=1u<<slot;
+                    object->oInteractStatus|=INT_STATUS_INTERACTED;
+                    play_sound(SOUND_MENU_STAR_SOUND,object->header.gfx.cameraToObject);
+                }
+                continue;
+            }
+            if(royale.state&&(type&INTERACT_COIN)&&!(object->oInteractStatus&INT_STATUS_INTERACTED)){
+                float bottom=object->oPosY-object->hitboxDownOffset;
+                if(object->oDamageOrCoinValue>0&&y<bottom+object->hitboxHeight&&y+150>bottom&&
+                   hypotf(x-object->oPosX,z-object->oPosZ)<=object->hitboxRadius+45){
+                    RoyaleFighter* fighter=&royale.p[slot];
+                    float old_hp=fighter->hp;
+                    fighter->hp=fminf(300,fighter->hp+5.f*object->oDamageOrCoinValue);
+                    fighter->healed+=fighter->hp-old_hp;
+                    fighter->air[sub].heal+=256.f*object->oDamageOrCoinValue;
+                    fighter->flash=royale.tick+18;
+                    r_earn(slot,object->oDamageOrCoinValue,object->behavior==segmented_to_virtual(bhvRedCoin),0);
+                    object->oInteractStatus|=INT_STATUS_INTERACTED;
+                    play_sound(SOUND_GENERAL_COIN,object->header.gfx.cameraToObject);
+                }
+                continue;
+            }
+            if(frames<env->hit_until)continue;
             unsigned hostile=INTERACT_DAMAGE|INTERACT_BOUNCE_TOP|INTERACT_BOUNCE_TOP2|INTERACT_HIT_FROM_BELOW|
                 INTERACT_MR_BLIZZARD|INTERACT_SNUFIT_BULLET|INTERACT_SHOCK|INTERACT_FLAME|
                 INTERACT_KOOPA|INTERACT_CLAM_OR_BUBBA|INTERACT_BULLY|INTERACT_TORNADO|INTERACT_STRONG_WIND|INTERACT_WHIRLPOOL;
+            if((reaching&&(type&INTERACT_GRABBABLE))||
+               (object->behavior==segmented_to_virtual(bhvChuckya)&&object->oAction==2))continue;
             if(!(type&hostile)&&!((type&INTERACT_GRABBABLE)&&(object->oInteractionSubtype&INT_SUBTYPE_GRABS_MARIO)))continue;
             if(object->oInteractionSubtype&INT_SUBTYPE_HOLDABLE_NPC)continue;
             float radius=object->hitboxRadius,height=object->hitboxHeight,bottom=object->oPosY-object->hitboxDownOffset;
@@ -79,12 +263,21 @@ static void smb_host_npc_environment(struct MarioState* player) {
                 if(embedded_actor_world_hit(slot,sub,&touch,12)>0){smb_npc_environment_kill(slot,sub,(type&INTERACT_WHIRLPOOL)?"whirlpool":"eaten");break;}
                 continue;
             }
-            float damage=fmaxf(0,object->oDamageOrCoinValue)*8;
+            float damage=(type&INTERACT_FLAME)?smb_world_flame_damage(object):fmaxf(0,object->oDamageOrCoinValue)*8;
             if(damage==0&&!(type&(INTERACT_BULLY|INTERACT_TORNADO|INTERACT_STRONG_WIND|INTERACT_GRABBABLE)))continue;
             SmbHit hit=smb_npc_environment_hit(damage,(type&INTERACT_FLAME)?1:(type&INTERACT_SHOCK)?2:0,(type&INTERACT_TORNADO)?80:45,
                 (object->oInteractionSubtype&INT_SUBTYPE_BIG_KNOCKBACK)?90:(type&INTERACT_BULLY)?45:60);
             hit.source=object_index+1;hit.start[0]=hit.end[0]=object->oPosX*.1f;hit.start[2]=hit.end[2]=object->oPosZ*.1f;
             hit.start[1]=bottom*.1f;hit.end[1]=(bottom+height)*.1f;hit.radius=radius*.1f;
+            if(royale.state==R_FIGHT&&(type&(INTERACT_BOUNCE_TOP|INTERACT_BOUNCE_TOP2|INTERACT_KOOPA|
+               INTERACT_BULLY|INTERACT_MR_BLIZZARD|INTERACT_GRABBABLE|INTERACT_HIT_FROM_BELOW))){
+                if(embedded_actor_world_hit(slot,sub,&hit,12)>0){
+                    r_contacts[slot][sub].object=object_index+1;
+                    r_contacts[slot][sub].hit=hit;
+                    break;
+                }
+                continue;
+            }
             int result=embedded_actor_world_hit(slot,sub,&hit,4);
             if(result>0) {
                 env->hit_until=frames+30;

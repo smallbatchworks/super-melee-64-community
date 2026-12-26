@@ -554,6 +554,7 @@ int smb_native_item_contact(HSD_GObj* object) {
     if(!object||!object->user_data)return -1;Item* item=object->user_data;
     unsigned kind=item->kind;
     switch(kind) {
+    case It_Kind_L_Gun_Beam:case It_Kind_S_Scope_Beam:case It_Kind_StarRod_Star:
     case It_Kind_Fox_Laser:case It_Kind_Falco_Laser:
     case It_Kind_Kirby_FoxLaser:case It_Kind_Kirby_FalcoLaser:
     case It_Kind_Mario_Fire:case It_Kind_DrMario_Vitamin:case It_Kind_Luigi_Fire:

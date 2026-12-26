@@ -17,7 +17,7 @@ import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zlib
-from verify_repository import ROOT, MANIFEST, PNG, audit, git, load_terms, png_chunks
+from verify_repository import ROOT, MANIFEST, PNG, MENU_ART, audit, git, load_terms, png_chunks
 
 LEGACY = {'verify_independence.py', 'export_link.py', 'build_worker.py',
           'play_adventure.py', 'play_castle.py'}
@@ -62,7 +62,7 @@ def manifest_for(root, changes, evidence):
             'historical_evidence_omitted_by_default': True,
             'selected_historical_evidence_files': len(evidence),
             'files_with_sanitization_changes': changes,
-            'files': {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            'files': {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in sorted(root.rglob('*')) if path.is_file() and path.name != MANIFEST}}
 
 
@@ -91,7 +91,7 @@ def export(source, destination, policy_path=None, audit_output=None):
             if original.is_symlink() or not original.is_file():
                 raise ValueError('Source export refuses missing files and symlinks')
             data = original.read_bytes()
-            if name == PNG:
+            if name == PNG or name in MENU_ART:
                 prepared = clean_png(data)
             elif relative.suffix.lower() == '.svg':
                 prepared = clean_svg(data)

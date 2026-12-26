@@ -3,8 +3,10 @@
 static Fighter* smb_campaign_target(Fighter* cpu) {
     Fighter* best=NULL;float best_distance=1.e30f;
     for(unsigned seat=0;seat<19;seat++) {
-        if(seat>0&&seat<4)continue;
-        if(Player_GetPlayerSlotType(seat)!=Gm_PKind_Human)continue;
+        if(smb_battle.active){
+            if(seat>=SMB_ROYALE_SEATS||!(smb_battle.alive&(1u<<seat))||seat==cpu->player_idx||
+               (smb_battle.duo_roster&&smb_duo_team(smb_battle.duo_roster,seat)==smb_duo_team(smb_battle.duo_roster,cpu->player_idx)))continue;
+        } else if((seat>smb_guests.count&&seat<4)||Player_GetPlayerSlotType(seat)!=Gm_PKind_Human)continue;
         for(unsigned sub=0;sub<2;sub++) {
             HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(!object)continue;
             Fighter* candidate=object->user_data;

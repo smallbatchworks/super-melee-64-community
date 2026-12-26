@@ -32,7 +32,7 @@ static int encounter_course=-1;
 static unsigned npc_launched[3],npc_deferred[3],npc_transition_ko[3],npc_sampled[3];
 static float npc_launch_origin[3][3],npc_previous[3][3];
 static int smb_course_enemies(void){return getenv("SMB_COURSE_ENEMIES")!=NULL;}
-static int smb_no_melee_enemies(void){const char* mode=getenv("SMB_DIFFICULTY");return !manual_npcs&&((mode&&!strcmp(mode,"none"))||smb_cpu_limit_count(3)==0);}
+static int smb_no_melee_enemies(void){const char* mode=getenv("SMB_DIFFICULTY");return !adventure_party.count&&!manual_npcs&&((mode&&!strcmp(mode,"none"))||smb_cpu_limit_count(3)==0);}
 static unsigned smb_npc_count(void) {
 #ifdef SMB_COOP_CAMPAIGN
     if(!smb_npc_authoritative())return encounter_count;
@@ -46,7 +46,7 @@ static void smb_host_npc_queue(unsigned reason) {
     for(unsigned i=0;i<smb_npc_count();i++) {
         if(encounter_defeated&(1u<<i))continue;
         SmbNpc state;
-        if(npc_ready[i]&&!embedded_npc(i+1,NULL,&state)&&!state.grounded) {
+        if(i>=adventure_party.count&&npc_ready[i]&&!embedded_npc(i+1,NULL,&state)&&!state.grounded) {
             npc_deferred[i]|=reason;
             if((reason&1)&&(npc_launched[i]||state.damage_flight))npc_transition_ko[i]=1;
             if(getenv("SMB_SCENARIO"))fprintf(stderr,"SMB NPC AIR RECALL DEFERRED frame=%u slot=%u reason=%u damage=%u launched=%u\n",frames,i+1,reason,state.damage_flight,npc_launched[i]);
@@ -65,11 +65,21 @@ static int smb_npc_act(void) {
 #endif
 }
 static void smb_encounter_wave(void) {
-    encounter_count=smb_cpu_limit_count(encounter_sizes[encounter_wave]);encounter_defeated=0;encounter_next_wave=0;
+    unsigned guests=adventure_party.count;
+    unsigned enemies=smb_cpu_limit_count(encounter_sizes[encounter_wave]);
+    if(getenv("SMB_DIFFICULTY")&&!strcmp(getenv("SMB_DIFFICULTY"),"none"))enemies=0;
+    if(enemies>3-guests)enemies=3-guests;
+    encounter_count=guests+enemies;encounter_defeated=0;encounter_next_wave=0;
     uint32_t* roster=encounter_roster[encounter_wave];
-    SmbEncounter plan={0};memcpy(plan.character,roster,sizeof plan.character);memcpy(plan.costume,encounter_costumes[encounter_wave],sizeof plan.costume);
+    SmbEncounter plan={0};
+    for(unsigned i=0;i<guests;i++){
+        plan.character[i]=adventure_party.character[i];plan.costume[i]=adventure_party.costume[i];
+    }
+    for(unsigned i=0;i<enemies;i++){
+        plan.character[i+guests]=roster[i];plan.costume[i+guests]=encounter_costumes[encounter_wave][i];
+    }
     if(embedded_encounter&&embedded_encounter(encounter_count,&plan)){fprintf(stderr,"SMB HOST FAIL encounter roster\n");exit(2);}
-    for(unsigned i=0;i<encounter_count;i++)if(embedded_npc_configure)embedded_npc_configure(i+1,smb_cpu_level(encounter_levels[encounter_wave][i]),encounter_count>1&&!smb_impossible()?.7f:1.f);
+    for(unsigned i=0;i<enemies;i++)if(embedded_npc_configure)embedded_npc_configure(i+guests+1,smb_cpu_level(encounter_levels[encounter_wave][i]),enemies>1&&!smb_impossible()?.7f:1.f);
     memset(npc_ready,0,sizeof npc_ready);memset(npc_pending,0,sizeof npc_pending);
     memset(npc_launched,0,sizeof npc_launched);memset(npc_deferred,0,sizeof npc_deferred);memset(npc_sampled,0,sizeof npc_sampled);memset(npc_transition_ko,0,sizeof npc_transition_ko);
     for(unsigned i=1;i<=3;i++)smb_npc_water_reset(i);
@@ -126,6 +136,17 @@ static void smb_encounter_enter(int course) {
             }
             encounter_roster[w][i]=candidate;encounter_costumes[w][i]=0;encounter_levels[w][i]=smb_cpu_level(3);
         }
+        /* The local picker promises mystery opponents. Keep each course's
+         * wave structure, level and costume variation, dealing without repeats. */
+        if(getenv("SMB_RANDOM_LOCAL_CPUS")&&royale_local_available()){
+            static const unsigned pool[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,34,35,36,37,38,39,40};
+            uint64_t used=0;
+            for(unsigned i=0;i<wanted;i++){
+                unsigned c;
+                do{c=pool[royale_random()%(sizeof pool/sizeof pool[0])];}while(used&(1ull<<c));
+                used|=1ull<<c;encounter_roster[w][i]=c;
+            }
+        }
         encounter_sizes[w]=wanted;
     }
     smb_encounter_wave();
@@ -151,13 +172,13 @@ int smb_host_cpu_settings(int count,int level) {
     const char* mode=getenv("SMB_DIFFICULTY");
     if(count&&mode&&!strcmp(mode,"none"))setenv("SMB_DIFFICULTY","default",1);
     if(!count)setenv("SMB_DIFFICULTY","none",1);
-    if(previous!=(unsigned)count||!count||encounter_defeated){
+    if(previous!=(unsigned)count+adventure_party.count||!count||encounter_defeated){
         manual_npcs=0;smb_encounter_enter(gCurrCourseNum);
         encounter_round_serial=serial+1;manual_npcs=1;
         manual_course=gCurrCourseNum;manual_level=gCurrLevelNum;manual_act=smb_npc_act();
         for(unsigned i=0;i<3;i++)npc_ko_serial[i]++;
         npc_ko_star_mask=0;memset(npc_ko_position,0,sizeof npc_ko_position);
-    }else for(unsigned i=0;i<previous;i++)embedded_npc_configure(i+1,(unsigned)level,previous>1&&!smb_impossible()?.7f:1.f);
+    }else for(unsigned i=adventure_party.count;i<previous;i++)embedded_npc_configure(i+1,(unsigned)level,count>1&&!smb_impossible()?.7f:1.f);
     char value[16];snprintf(value,sizeof value,"%d",count);setenv("SMB_CPU_COUNT",value,1);
 #ifdef SMB_COOP_CAMPAIGN
     smb_coop_campaign_spawned();
@@ -306,7 +327,16 @@ static void smb_host_npcs(struct MarioState* m) {
         if(encounter_defeated&(1u<<i))continue;
         SmbNpc npc;if(embedded_npc(i+1,NULL,&npc))continue;
         int ko=npc_ready[i]?(smb_course_enemies()?smb_npc_knocked_out(i,&npc,m):smb_npc_environment_dead(i+1)):0;
-        if(ko) {
+        int local=i<adventure_party.count;
+        if(local&&npc_ready[i]&&(ko||hypotf(npc.position[0]*10-m->pos[0],npc.position[2]*10-m->pos[2])>1450||
+               fabsf(npc.position[1]*10-m->pos[1])>1450)){
+            /* Rescue a guest on a fall, dropped camera or door transition.
+             * Retain the selected costume and never count them as a wave KO. */
+            npc_ready[i]=0;npc_pending[i]=1;npc_due[i]=UINT32_MAX;
+            npc_anchor_ready[i]=npc_launched[i]=npc_transition_ko[i]=npc_deferred[i]=0;
+            embedded_npc_wait(i+1);
+        }
+        if(ko&&!local) {
             encounter_defeated|=1u<<i;npc_ready[i]=0;
             if(embedded_npc_ko) {
                 float dx=npc.position[0]*10-m->pos[0],dz=npc.position[2]*10-m->pos[2],d=hypotf(dx,dz);
@@ -316,7 +346,7 @@ static void smb_host_npcs(struct MarioState* m) {
                 embedded_npc_ko(i+1,effect,ko==2);
             }
             fprintf(stderr,"SMB ENCOUNTER KO course=%d slot=%u kind=%u percent=%.2f defeated=%u count=%u\n",encounter_course,i+1,npc.kind,npc.percent,encounter_defeated,encounter_count);
-            if(encounter_defeated==((1u<<encounter_count)-1)) {
+            if((encounter_defeated|((1u<<adventure_party.count)-1))==((1u<<encounter_count)-1)) {
                 if(!encounter_round_serial&&encounter_wave+1<encounter_waves){encounter_next_wave=frames+90;fprintf(stderr,"SMB ENCOUNTER NEXT course=%d due=%u\n",encounter_course,encounter_next_wave);}
                 else fprintf(stderr,"SMB ENCOUNTER CLEARED course=%d\n",encounter_course);
             }
@@ -334,7 +364,7 @@ static void smb_host_npcs(struct MarioState* m) {
         int transition=!npc_ready[i];
         if(transition&&npc_due[i]==UINT32_MAX) {
             npc_wait_start[i]=frames;
-            npc_due[i]=frames+((npc_pending[i]&15)?90:0); /* Three seconds of active host gameplay. */
+            npc_due[i]=frames+(!local&&(npc_pending[i]&15)?90:0); /* Three seconds of active host gameplay. */
             memcpy(npc_entry[i],m->pos,sizeof npc_entry[i]);npc_entry_room[i]=npc_room;
             fprintf(stderr,"SMB NPC WAIT frame=%u slot=%u due=%u reason=%u\n",frames,i+1,npc_due[i],npc_pending[i]);
         }
@@ -358,10 +388,19 @@ static void smb_host_npcs(struct MarioState* m) {
                 if(len<1){fx=sins(m->faceAngle[1]);fz=coss(m->faceAngle[1]);len=1;}
                 fx/=len;fz/=len;
                 const float angles[]={0,.261799f,-.261799f,.523599f,-.523599f,.785398f,-.785398f,1.047198f,-1.047198f};
-                const float radii[]={900,700,500,350};
+                const float cpu_radii[]={900,700,500,350},nearby[]={250,190,140,95};
+                const float* radii=local?nearby:cpu_radii;
                 for(unsigned ring=0;ring<4&&!found;ring++)for(unsigned probe=0;probe<9;probe++) {
-                    float angle=angles[(probe+i*3)%9],dx=(fx*cosf(angle)+fz*sinf(angle))*radii[ring],dz=(fz*cosf(angle)-fx*sinf(angle))*radii[ring];
+                    float angle=angles[(probe+(local?(i==0?5:i==1?6:0):i*3))%9],dx=(fx*cosf(angle)+fz*sinf(angle))*radii[ring],dz=(fz*cosf(angle)-fx*sinf(angle))*radii[ring];
                     if(!smb_npc_safe_spawn(m->pos[0]+dx,m->pos[2]+dz,m->pos[1],npc_room,300,point,&spawn_room))continue;
+                    if(local){
+                        int occupied=0;
+                        for(unsigned k=0;k<adventure_party.count;k++)if(k!=i&&npc_ready[k]){
+                            SmbNpc guest;
+                            if(!embedded_npc(k+1,NULL,&guest)&&hypotf(guest.position[0]-point[0],guest.position[2]-point[2])<11)occupied=1;
+                        }
+                        if(occupied)continue;
+                    }
                     if(!smb_npc_spawn_path(m->pos,point))continue;
                     front_dot=(dx*fx+dz*fz)/radii[ring];found=1;break;
                 }
@@ -420,7 +459,7 @@ int smb_host_spawn_enemy(unsigned character,unsigned costume,unsigned level) {
 #ifdef SMB_COOP_CAMPAIGN
     if(!smb_npc_authoritative())return smb_coop_campaign_request_spawn(character,costume,level);
 #endif
-    if(!embedded_npc_add||!gMarioState||!active)return -1;
+    if(!embedded_npc_add||!gMarioState||!active||adventure_party.count>=3)return -1;
     unsigned count=smb_npc_count(),slot=count<3?count:2;
     for(unsigned i=0;i<count;i++)if(encounter_defeated&(1u<<i)){slot=i;break;}
     struct MarioState* m=gMarioState;float point[3];int room=0,found=0;

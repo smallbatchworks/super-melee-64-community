@@ -23,6 +23,9 @@
 /tools/*
 !/tools/mac_playtest.py
 !/tools/test_mac_playtest.py
+!/tools/verify_royale.py
+!/tools/test_release_assets.py
+!/tools/prepare_community_release.py
 !/media/
 /media/*
 !/media/*.svg
@@ -31,6 +34,7 @@
 !/installer/Install Community Patch.cmd
 !/installer/bootstrap_windows.ps1
 !/installer/community.patch
+!/installer/branding.json
 !/installer/install_windows.py
 !/outputs/
 /outputs/*
@@ -75,6 +79,11 @@
 
 /outputs/sm64-melee-lab/verification/*
 !/outputs/sm64-melee-lab/verification/*.json
+
+!/outputs/sm64-melee-lab/branding/title-sonic.png
+!/outputs/sm64-melee-lab/branding/title-charizard.png
+!/outputs/sm64-melee-lab/branding/royale-arenas.png
+!/outputs/sm64-melee-lab/branding/royale-previews.png
 
 # Defense in depth for game data, credentials and generated files.
 **/__pycache__/

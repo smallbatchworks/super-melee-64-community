@@ -8,6 +8,24 @@ from prepare_pause import pause_sources
 HERE=Path(__file__).resolve().parent
 ROOT=project_root(__file__)
 SOURCE=Path(os.environ.get('SMB_HOST_SOURCE_DIR',str(ROOT/'work/sm64ex-source')))
+def controller_adventure_stick(source):
+    declaration='void smb_host_controller_move(int,int);'
+    if declaration in source:return source
+    source=declaration+'\n'+source
+    source=source.replace(
+        '    int16_t leftx = SDL_GameControllerGetAxis(sdl_cntrl, SDL_CONTROLLER_AXIS_LEFTX);\n'
+        '    int16_t lefty = SDL_GameControllerGetAxis(sdl_cntrl, SDL_CONTROLLER_AXIS_LEFTY);',
+        '    int16_t leftx,lefty;\n    smb_controller_read_left(sdl_cntrl,&leftx,&lefty);',1)
+    anchor='    magnitude_sq = (uint32_t)(rightx * rightx) + (uint32_t)(righty * righty);'
+    if source.count(anchor)!=1 or 'smb_controller_read_left(sdl_cntrl,&leftx,&lefty);' not in source:
+        raise ValueError('Classic controller stick boundary')
+    return source.replace(anchor,'''    if (getenv("SM64_MELEE_LIBRARY")) {
+        int moving=magnitude_sq > (uint32_t)(stickDeadzoneActual * stickDeadzoneActual);
+        smb_host_controller_move(moving ? pad->stick_x : 0,moving ? pad->stick_y : 0);
+    }
+
+'''+anchor,1)
+
 def controller_hotplug_cleanup(source):
     before='''        SDL_HapticClose(sdl_haptic);
         SDL_GameControllerClose(sdl_cntrl);
@@ -38,7 +56,7 @@ def controller_hotplug_cleanup(source):
         source=source.replace(block,'    if(!getenv("SM64_MELEE_LIBRARY")) { /* Native right stick is C attacks; camera uses LB. */\n'+block+'\n    }')
     return source
 
-for name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
+for name in ('sm64_castle_menu.inc','sm64_royale.h','sm64_royale.inc','sm64_royale_ui.inc','sm64_title_call.inc','melee_bowser_emblem.inc','sm64_local_select.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
     copy_build_source(HERE/name,SOURCE/'src/pc'/name)
 
 def edit(path,before,after):
@@ -336,7 +354,9 @@ if 'void smb_host_coin(struct MarioState*,int);' not in s:s=s.replace('u32 inter
 s=s.replace('    smb_host_coin(m,o->oDamageOrCoinValue);\n','')
 a=s.rindex('u32 interact_coin(');b=s.index('\nu32 ',a+4)
 part=s[a:b].replace('m->healCounter += 4 * o->oDamageOrCoinValue;', 'm->healCounter += 4 * o->oDamageOrCoinValue;\n    smb_host_coin(m,o->oDamageOrCoinValue);')
-from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources
+from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources,castle_mirror_source
+p=SOURCE/'src/game/mario_misc.c'
+p.write_text(castle_mirror_source(p.read_text(),coop=False))
 s=s[:a]+part+s[b:]
 p.write_text(bowser_fire_source(cap_pickup_source(s)))
 for name,source in metal_switch_sources(lambda name:(SOURCE/name).read_text(),coop=False).items():
@@ -542,7 +562,7 @@ p.write_text(s)
 
 # Preserve late controller discovery and clear state across reconnection.
 p=SOURCE/"src/pc/controller/controller_sdl2.c"
-p.write_text(controller_hotplug_cleanup(p.read_text()))
+p.write_text(controller_adventure_stick(controller_hotplug_cleanup(p.read_text())))
 
 from prepare_coop_host import camera_feedback_source
 p=SOURCE/"src/game/camera.c"
@@ -594,9 +614,20 @@ if 'void smb_host_menu_music_tick(void)' not in t:
  t=t[:at]+'void smb_host_menu_music_tick(void) {\n'+audio+'}\n\n'+t[at:]
  p.write_text(t)
 
+# The startup selector needs the same keyboard translation as gameplay.
+p=SOURCE/'src/pc/gfx/gfx_sdl2.c';t=p.read_text()
+window=t.index('    ctx = SDL_GL_CreateContext(wnd);')
+bindings=t.index('    for (size_t i = 0; i < sizeof(windows_scancode_table)')
+if bindings>window:
+    last=t.index('inverted_scancode_table[scancode_rmapping_nonextended[i][1]] += 0x100;',bindings)
+    end=t.index('\n    }',last)+len('\n    }')
+    t=t[:window]+t[bindings:end]+'\n\n'+t[window:bindings]+t[end:]
+    p.write_text(t)
+
 # Live castle overlay shares the original frame presentation and world/audio loop.
 p=SOURCE/'src/pc/gfx/gfx_sdl2.c';t=p.read_text()
 if 'void smb_host_castle_draw(void);' not in t:t='void smb_host_castle_draw(void);\n'+t
+t=t.replace('    smb_host_castle_draw();\n','')
 if '    smb_host_castle_draw();' not in t:t=t.replace('    SDL_GL_SwapWindow(wnd);','    smb_host_castle_draw();\n    SDL_GL_SwapWindow(wnd);')
 p.write_text(t)
 
@@ -615,5 +646,8 @@ if '    smb_host_frozen_presentation();' not in t:
 from prepare_world_repairs import world_repair_sources
 for name,text in world_repair_sources(lambda name:(SOURCE/name).read_text()).items():(SOURCE/name).write_text(text)
 
+from prepare_pause import local_views
+p=SOURCE/'src/pc/gfx/gfx_pc.c'
+p.write_text(local_views(p.read_text()))
 for pause_path, pause_source in pause_sources(lambda name: (SOURCE/name).read_text()).items():
     (SOURCE/pause_path).write_text(pause_source)

@@ -28,6 +28,29 @@ def embedded_ledge_spark_source(source):
         }
 '''+spawn,1)
 
+def embedded_shadow_source(source):
+    # Retain one backing image per simultaneous shadow. The embedded host
+    # keeps the same heap across CSS re-entry and renders its own shadows.
+    start=source.index('void HSD_ShadowRemove(')
+    return source[:start]+"""
+static struct { void* pixels; int busy; } smb_shadow_pool[32];
+static void* smb_shadow_image(u32 size){
+    if(size==32768)for(int i=0;i<32;i++)if(!smb_shadow_pool[i].busy){
+        if(!smb_shadow_pool[i].pixels)smb_shadow_pool[i].pixels=HSD_MemAlloc(size);
+        smb_shadow_pool[i].busy=1;
+        return smb_shadow_pool[i].pixels;
+    }
+    return HSD_MemAlloc(size);
+}
+static void smb_release_shadow(void* pixels){
+    for(int i=0;i<32;i++)if(pixels==smb_shadow_pool[i].pixels){
+        smb_shadow_pool[i].busy=0;
+        return;
+    }
+    HSD_Free(pixels);
+}
+"""+source[start:].replace('HSD_Free(DP(void,','smb_release_shadow(DP(void,').replace('HSD_MemAlloc(size)','smb_shadow_image(size)')
+
 def embedded_shadow_ball_source(source):
     start=source.index('void it_802C53F0(')
     end=source.index('\nvoid it_2725_Logic101_Destroyed',start)
@@ -136,15 +159,27 @@ static bool animated(HSD_GObj* object)
 }''', 1)
 
 def embedded_charizard_particle_bank_source(source):
-    if 'EfLzData stores 22 command lists' in source:
+    if 'smb_particle_range' in source:
         return source
     boundary = '    if (idx >= psCmdListArray[bank]) {'
     if source.count(boundary) != 1:
-        raise ValueError('Charizard particle bank lookup boundary')
-    return source.replace(boundary, '''    /* Charizard's effect bank is registered at 24 by the PC port.
-     * EfLzData stores 22 command lists with an authored base ID of 12000.
-     * Use those on-disk IDs while preserving the port's texture bank. */
-    if (bank == 24 && idx >= 24000 && idx < 24022) idx -= 12000;
+        raise ValueError('Custom particle bank lookup boundary')
+    return source.replace(boundary, '''    /* PC effect IDs use bank*1000. The archive command table is biased
+     * by its authored first ID, so an upper bound alone allows reads
+     * BEFORE the allocation (notably Diddy projectiles, 23000 vs 49000).
+     * Counts from Ef{Wf,Dd,Lz,Lc,Sn,De,Ts}Data, in m3d_effect_data order. */
+    if (bank >= 22 && bank <= 28) {
+        static const int smb_particle_range[7][2] = {
+            {22000,14},{49000,3},{12000,22},{22000,30},
+            {22000,9},{5000,10},{22000,11}
+        };
+        int first = smb_particle_range[bank-22][0];
+        int count = smb_particle_range[bank-22][1];
+        int slot = idx - bank*1000;
+        if (slot < 0 || slot >= count || psCmdListArray[bank] != first + count)
+            return NULL;
+        idx = first + slot;
+    }
 
 ''' + boundary, 1)
 
@@ -529,12 +564,23 @@ def embedded_peach_steering_source(source):
             fp->motion_id==ftPe_MS_SpecialAirHiEnd||fp->motion_id==ftPe_MS_ItemParasolOpen||
             fp->motion_id==ftPe_MS_ItemParasolFall))) {''',1)
 
+def embedded_heavy_steering_source(source):
+    # Enable the normal ground lane projection for walking with a container.
+    # Keep attack selection, throws, native U-turns and their timing intact.
+    marker="if (m3d_CanSteerGround(fp)) {"
+    decl="extern int smb_native_swim_steering(Fighter*);"
+    if source.count(marker)!=1 or decl not in source:
+        raise ValueError("Royale heavy carry steering boundary")
+    return source.replace(decl,decl+"\nextern int smb_native_heavy_steering(Fighter*);",1).replace(
+        marker,"if (m3d_CanSteerGround(fp) || smb_native_heavy_steering(fp)) {",1)
+
 def embedded_course_air_source(source):
     boundary='        if (fp->ground_or_air==GA_Air && smb_charizard_wing_jump(fp)) {'
     if source.count(boundary)!=1:raise ValueError('Course jump steering boundary')
     source=source.replace(boundary,'''        float course_drive=0;
         if (smb_embed_active() && fp->player_idx==0 && fp->ground_or_air==GA_Air &&
             ((fp->motion_id>=ftCo_MS_JumpF && fp->motion_id<=ftCo_MS_FallAerialB) ||
+             fp->motion_id==ftCo_MS_PassiveWallJump ||
              fp->phys_cb==ftLk_SpecialAirHi_Phys || fp->phys_cb==ftCo_CliffJump2_Phys)) {
             /* Rotate the direction of travel through the full circle. A
              * back jump still moves backward relative to its animation. */
@@ -546,7 +592,9 @@ def embedded_course_air_source(source):
                           '        local_x = course_drive ? course_drive : (ux * m->lx + uz * m->lz) * mag;',1)
     source=source.replace('fp->ground_or_air==GA_Air && fp->can_walljump &&',
                           'fp->ground_or_air==GA_Air && fp->phys_cb!=ftCo_CliffJump2_Phys &&\n'
-                          '               fp->phys_cb!=ftLk_SpecialAirHi_Phys && smb_native_can_walljump(fp) &&',1)
+                          '               fp->phys_cb!=ftLk_SpecialAirHi_Phys && smb_native_can_walljump(fp) &&\n'
+                          '               fp->motion_id!=ftCo_MS_PassiveWallJump &&\n'
+                          '               (fabsf(dx*m->lx+dz*m->lz) >= .44f || mag <= m3d_stick_deadzone) &&',1)
     return ('#include <melee/ft/types.h>\n#include <melee/ft/kinds/ftLink/ftlinkspecialhi.h>\n'
             '#include <melee/ft/kinds/ftCommon/ftCo_CliffJump.h>\n'
             'extern int smb_native_can_walljump(Fighter*);\n'+source)
@@ -781,6 +829,109 @@ def embedded_charizard_air_source(source):
             if (fp->ground_or_air == GA_Ground) {''',1)
 
 
+def embedded_attachment_facing_source(source):
+    """Supply facing for custom directional particles queued with just a joint."""
+    boundary='        efSync_Spawn(gfx_id, gobj, jobj);'
+    if source.count(boundary)!=1:
+        raise ValueError('Deferred attachment dispatch boundary')
+    return source.replace(boundary, """        /* Dedede's attached smoke uses placement 6, which consumes a
+         * float pointer after the joint even for EF_SPAWN_ATTACH. Leave
+         * explicit parameters alone and default only the missing one. */
+        if (gfx_id >= 6000 && gfx_id < 7000 && gobj && ftLib_IsFighter(gobj)) {
+            float facing = ((Fighter*)gobj->user_data)->facing_dir;
+            efSync_Spawn(gfx_id, gobj, jobj, &facing);
+        } else {
+            efSync_Spawn(gfx_id, gobj, jobj);
+        }""")
+
+def embedded_warp_star_source(source):
+    # The stock camera blast ceiling spans a whole world in the 3D host.
+    # Use one local apex for the jump and fall, including takeoffs in midair.
+    marker='void ftCo_WarpStarJump_Anim(Fighter_GObj* gobj)'
+    if source.count('Stage_GetBlastZoneTopOffset()')!=2 or marker not in source:
+        raise RuntimeError('Warp Star motion changed')
+    source=source.replace('Stage_GetBlastZoneTopOffset()', 'smb_warp_top(fp)')
+    source=source.replace(marker, """extern int smb_royale_warp_arena(void);
+static float smb_warp_top(Fighter* fp){
+    return smb_royale_warp_arena()?fp->mv.co.warpstar.cur_pos.y+135.f:Stage_GetBlastZoneTopOffset();
+}
+"""+marker)
+    source=source.replace('fp->mv.co.warpstar.x1C == 0','fp->mv.co.warpstar.x1C == 0 || (smb_royale_warp_arena() && (fp->cur_pos.y>=smb_warp_top(fp)-.01f || fp->mv.co.warpstar.x1C<=67))')
+    source=source.replace('    fp->mv.co.warpstar.self_vel = self_vel;',"""    if(smb_royale_warp_arena()){
+        /* Character root tracks differ. Give every rider the same bounded
+         * takeoff, relative to the pickup rather than the world origin. */
+        float t=fminf(1.f,fmaxf(0.f,(120.f-fp->mv.co.warpstar.x1C)/39.f));
+        float goal=fp->mv.co.warpstar.cur_pos.y+135.f*t*t*(3.f-2.f*t);
+        fp->self_vel.y=fminf(6.f,fmaxf(0.f,goal-fp->cur_pos.y));
+    }
+    fp->mv.co.warpstar.self_vel = self_vel;""")
+    return source.replace('    fp->cur_pos.y = smb_warp_top(fp);',"""    if(smb_royale_warp_arena()){
+        fp->cur_pos.y=fminf(fp->cur_pos.y,smb_warp_top(fp));
+        fp->self_vel=(Vec3){0,-1,0};
+    }else fp->cur_pos.y = smb_warp_top(fp);""")
+
+def embedded_container_source(source,kind):
+    """Use Royale's loot pool in the existing open animation callbacks."""
+    roll,release={'itbox':('it_80286340','it_80286248'),
+                  'itkusudama':('it_8028A114','it_80289BE8')}[kind]
+    for func,body in ((roll,'if(smb_box_enabled())return true;'),
+                      (release,'if(smb_box_enabled()){smb_box_open(gobj);return;}')):
+        at=source.index('\n{',source.index(' '+func+'(Item_GObj* gobj,'))+2
+        source=source[:at]+'\n    '+body+source[at:]
+    return 'extern int smb_box_enabled(void);\nextern void smb_box_open(void*);\n'+source
+
+def embedded_particle_source(source):
+    """Retire an expired effect with no command stream through normal cleanup."""
+    cursor = '        pc = pp->cmdList + pp->cmdPtr;'
+    if source.count(cursor) != 1:
+        raise ValueError('particle cursor boundary')
+    return source.replace(cursor, '        if (!pp->cmdList) goto delete_particle;\n' + cursor)
+
+
+def embedded_hand_audio_source(source):
+    """Time the arena laughs from the game clock, retaining the bank's mix."""
+    marker='v->cmd_stream = DP(DiscU32, AXDriver_804D77BC[sample_idx].v);'
+    priority='v->pri = v->cmd_stream->v;'
+    if source.count(marker)!=1 or source.count(priority)!=1:
+        raise ValueError('Unexpected arena voice command boundary')
+    # The US bank goes directly from wait to sample. The other bank
+    # includes a matching marker. Keep unknown command sequences intact.
+    source=source.replace(marker,marker+"""
+    if ((sound_id == 320001 || sound_id == 320002) &&
+        track == SMB_HAND_VOICE_TRACK + (sound_id - 320001)) {
+        unsigned delay = sound_id == 320001 ? 300u : 400u;
+        if (v->cmd_stream[0].v == delay) {
+            unsigned skip = v->cmd_stream[1].v == (0xfd000000u | delay) ? 2 : 1;
+            if ((v->cmd_stream[skip].v >> 24) == 1)
+                v->cmd_stream += skip;
+        }
+    }""")
+    return '#include "bridge_protocol.h"\n'+source.replace(priority,priority+"""
+            if (v->track == SMB_HAND_VOICE_TRACK || v->track == SMB_HAND_VOICE_TRACK+1)
+                v->pri = 22;""")
+
+def embedded_particle_owner_source(source):
+    """Keep Tails' spin-dash particle context in the guest address space."""
+    if 'SMB TAILS PARTICLE' in source:
+        return source
+    # SpecialLw_SpawnParticle stores a guest fighter-relative context at
+    # generator + 0x58. It is not a native HSD_PSUserFunc pointer. The
+    # particle's own guest view retains this word until it is retired.
+    field='else m3d_guest_field(handles[i].handle+0x4c,4);'
+    check='if(offset!=0x4c || size!=4)m3d_vm_fail("Unbound original generator field");'
+    if source.count(field)!=1 or source.count(check)!=1:
+        raise ValueError('Guest particle context boundary')
+    source=source.replace(field,'''else {
+        m3d_guest_field(handles[i].handle+0x4c,4);
+        if(object&&object->classifier==HSD_GOBJ_CLASS_FIGHTER&&((Fighter*)object->user_data)->kind==39)
+            m3d_guest_field(handles[i].handle+0x58,4);
+    }''')
+    return source.replace(check,r'''if(offset==0x58&&size==4){
+            if(writing&&getenv("SMB_SMOKE"))fprintf(stderr,"SMB TAILS PARTICLE context stored\n");
+            return 1;
+        }
+        '''+check)
+
 def embedded_charizard_custom_smoke_source(source):
     boundary = 'return efLib_CreateGenerator_Translate_FacingDir(final_id,&pos,facing);'
     marker = 'SMB CHARIZARD AUTHORED SMOKE'
@@ -882,7 +1033,84 @@ bool smb_dynamics_swordfighter_cape(void)
     if source.count(before)!=1:raise ValueError('Native cloth heading boundary')
     return embedded_cloth_frame_source(source.replace(before,after))
 
+def embedded_damped_outerwear_source(source):
+    if 'smb_dynamics_damped_outerwear' in source or 'Dr. Mario coat anchor' in source:
+        return source
+    anchor='Vec3 pivot=fp->kind==Ft_Kind_Ganon?previous_position:fp->cur_pos;'
+    if anchor in source:
+        source=source.replace(anchor,'''/* Dr. Mario coat anchor follows the same loose-cloth turn. */
+                Vec3 pivot=(fp->kind==Ft_Kind_Ganon||fp->kind==Ft_Kind_DrMario)
+                    ?previous_position:fp->cur_pos;''',1)
+        source=source.replace('return dynamics_owner && dynamics_owner->kind == Ft_Kind_Ganon;',
+            '''return dynamics_owner && (dynamics_owner->kind == Ft_Kind_Ganon ||
+        dynamics_owner->kind == Ft_Kind_DrMario);''',1)
+        source=source.replace('dynamics_owner->kind == Ft_Kind_CLink);',
+            'dynamics_owner->kind == Ft_Kind_CLink || dynamics_owner->kind == Ft_Kind_DrMario);',1)
+    return source.replace('smb_dynamics_ganondorf_cape','smb_dynamics_damped_outerwear').replace(
+        'ganondorf_cape ?', 'damped_outerwear ?').replace(
+        'bool ganondorf_cape =','bool damped_outerwear =').replace(
+        'if (ganondorf_cape)', 'if (damped_outerwear)')
+
+def embedded_live_fighter_lane(source):
+    if 'smb_loose_outerwear' not in source:
+        source=source.replace('static Fighter* dynamics_owner;', '''static int smb_loose_outerwear(const Fighter* fp){
+    /* Match the costume's animated root on turns and damp the same chain
+     * in the solver. The Akaneia slot at +5 is King Dedede. */
+    switch(fp->kind){
+        case Ft_Kind_Ganon:case Ft_Kind_Mars:case Ft_Kind_Emblem:
+        case Ft_Kind_Peach:case Ft_Kind_Zelda:case Ft_Kind_Seak:
+        case Ft_Kind_DrMario:case Ft_Kind_Akaneia0+5:return 1;
+        default:return 0;
+    }
+}
+static Fighter* dynamics_owner;''',1)
+        source=source.replace('(fp->kind==Ft_Kind_Ganon||fp->kind==Ft_Kind_DrMario)','smb_loose_outerwear(fp)')
+        source=source.replace('''(dynamics_owner->kind == Ft_Kind_Ganon ||
+        dynamics_owner->kind == Ft_Kind_DrMario)''','smb_loose_outerwear(dynamics_owner)')
+        source=source.replace('return dynamics_owner && (dynamics_owner->kind == Ft_Kind_Mars','return dynamics_owner && (smb_loose_outerwear(dynamics_owner) || dynamics_owner->kind == Ft_Kind_Mars')
+    if 'smb_royale_attack_input' not in source:
+        source=source.replace('    m->stick_hist[1] = m->stick_hist[0];','''    extern int smb_royale_attack_input(Fighter*,int,int,float*,float*);
+    if((pad->trigger&HSD_PAD_A)&&!(pad->trigger&HSD_PAD_B)&&
+       smb_royale_attack_input(fp,mag>.93f&&m->stick_hist[0]<.22f,up||down,&local_x,&local_y)){
+        fp->input.lstick[1].y=local_y;
+    }
+    m->stick_hist[1] = m->stick_hist[0];''',1)
+    boundary='    m = &m3d_ft[fp->player_idx][fp->is_sub_fighter ? 1 : 0];'
+    assert source.count(boundary)==1
+    return source.replace(boundary,'''    /* A cached victory model shares the player's slot number. Dormant
+     * models may still be enumerated by native effects and must never take
+     * ownership of the live fighter's lane, drift or cloth history. */
+    if (smb_embed_active() && fp->is_sleeping &&
+        Player_GetEntityAtIndex(fp->player_idx, fp->is_sub_fighter) != fp->gobj)
+        return NULL;
+'''+boundary,1)
+
+def embedded_royale_navigation(source):
+    source=source.replace('''    dx=pos->x-origin.x-fp->facing_dir*offset->x*lx;
+    dz=pos->z-origin.z-fp->facing_dir*offset->x*lz;''','''    /* Allow a glancing hand overlap while retaining the height test. */
+    radius+=fminf(2.6f,radius*.18f);
+    yr+=.65f;
+    dx=pos->x-origin.x-fp->facing_dir*offset->x*.89f*lx;
+    dz=pos->z-origin.z-fp->facing_dir*offset->x*.89f*lz;''',1)
+    # Apply steering after the native CPU's temporary 2D view has been restored.
+    anchor='    m3d_MapEnd(&view);\n    view.fp = NULL;'
+    assert source.count(anchor)==1
+    return source.replace(anchor,
+        '    m3d_MapEnd(&view);\n    view.fp = NULL;\n'
+        '    extern void smb_royale_drive(Fighter*);\n'
+        '    if(smb_embed_active())smb_royale_drive(fp);',1)
+
+def embedded_cpu_live_fighters(source):
+    boundary='''        float dx, dy, dz, dist;
+        if (view.nf == M3D_CPU_FIGHTERS) return false;'''
+    assert source.count(boundary)==1
+    return source.replace(boundary,'''        float dx, dy, dz, dist;
+        if (smb_embed_active() && other->is_sleeping) continue;
+        if (view.nf == M3D_CPU_FIGHTERS) return false;''',1)
+
 def embedded_ganondorf_cape_frame(source):
+    if 'smb_dynamics_damped_outerwear' in source:
+        return source
     if 'smb_dynamics_ganondorf_cape' in source:
         return source
     at='    m->dyn_position=fp->cur_pos;'
@@ -906,6 +1134,8 @@ bool smb_dynamics_ganondorf_cape(void)
 
 
 def embedded_ganondorf_cape_solver(source):
+    if 'smb_dynamics_damped_outerwear' in source:
+        return source
     if 'smb_dynamics_ganondorf_cape' in source:
         return source
     at='        lbVector_Normalize(&link_dir);\n\n        /* Save link direction */'
@@ -1104,6 +1334,42 @@ void smb_native_pause_stick(float x, float y)
 '''
 
 
+def embedded_mirror_particles(source):
+    source = source.replace('pp->appsrt->frameNum != psFrameNum',
+                            'smb_native_mirror_scene || pp->appsrt->frameNum != psFrameNum')
+    source = source.replace('GXSetCullMode(GX_CULL_BACK);',
+                            'GXSetCullMode(smb_native_mirror_rendering ? GX_CULL_NONE : GX_CULL_BACK);')
+    source = source.replace('                    psSetupTev(pp);',
+        '                    if (smb_native_mirror_scene && smb_native_effect_depth)\n'
+        '                        GXSetAlphaCompare(GX_GREATER, 12, GX_AOP_AND, GX_ALWAYS, 0);\n\n'
+        '                    psSetupTev(pp);')
+    return 'extern int smb_native_mirror_rendering, smb_native_mirror_scene;\n'+source
+
+
+def embedded_mirror_shield_state(source):
+    source = source.replace("void HSD_StateSetCullMode(int mode)\n{",
+        "void HSD_StateSetCullMode(int mode)\n{\n    if(smb_native_mirror_shield)mode=GX_CULL_NONE;")
+    source = source.replace("void HSD_StateSetZCompLoc(int arg0)\n{",
+        "void HSD_StateSetZCompLoc(int arg0)\n{\n    if(smb_native_mirror_shield)arg0=GX_FALSE;")
+    source = source.replace(
+        "void HSD_StateSetAlphaCompare(int arg0, u8 arg1, int arg2, int arg3, u8 arg4)\n{",
+        "void HSD_StateSetAlphaCompare(int arg0, u8 arg1, int arg2, int arg3, u8 arg4)\n{\n"
+        "    if(smb_native_mirror_shield&&smb_native_effect_depth){\n"
+        "        arg0=GX_GREATER;arg1=12;arg2=GX_AOP_AND;arg3=GX_ALWAYS;arg4=0;\n"
+        "    }")
+    return 'extern int smb_native_mirror_shield;\n'+source
+
+
+def embedded_wall_jump_drift_source(source):
+    return 'extern int smb_embed_active(void);\n'+source.replace(
+        '        ftCommon_CalcSelfAccel_AccelToVelClamped(fp, 0.0F, 0.0F,',
+        '        if (smb_embed_active() && fp->motion_id == ftCo_MS_PassiveWallJump &&\n'
+        '            fp->cur_anim_frame > 4 && fabsf(fp->input.lstick[0].x) > .18f) {\n'
+        '            ftCommon_CalcSelfAccel_Drift(fp);\n'
+        '            return;\n'
+        '        }\n'
+        '        ftCommon_CalcSelfAccel_AccelToVelClamped(fp, 0.0F, 0.0F,', 1)
+
 def embedded_ganondorf_tint_source(source):
     if 'smb_full_model_light' in source:
         return source
@@ -1122,9 +1388,26 @@ def embedded_ganondorf_tint_source(source):
         '            sp_tevdesc.u.tevconf.clr_c = smb_full_model_light ? GX_CC_HALF : GX_CC_RASA;')
 
 
+def embedded_doctor_glow_source(source):
+    # Reuse the existing texture-to-tint blend without enabling the special
+    # overlay pass, which changes depth writes. The RGB blend keeps material alpha.
+    boundary = '        if (chk1 != 0) {'
+    assert source.count(boundary) == 1
+    source = source.replace('HSD_MObjInfo ftMObj',
+                            'extern GXColor smb_native_dr_mario_pill_glow;\n\nHSD_MObjInfo ftMObj', 1)
+    return source.replace(boundary, '''        if (smb_native_rendering && fp->kind == Ft_Kind_DrMario &&
+            !fp->x2226_b4 && !fp->x2223_b2 && fp->x61D == 255 &&
+            (smb_native_dr_mario_pill_glow.a || !chk1))
+        {
+            sp168 = smb_native_dr_mario_pill_glow;
+            chk1 = 1;
+        }
+''' + boundary, 1)
+
+
 def embedded_cape_solver_source(source):
     if 'smb_dynamics_swordfighter_cape' in source:
-        return embedded_ganondorf_cape_solver(source)
+        return embedded_damped_outerwear_source(embedded_ganondorf_cape_solver(source))
     boundary = '            /* Compute angular difference and rotation axis */'
     if source.count(boundary) != 1:
         raise ValueError('Swordfighter cloth solver boundary')
@@ -1152,7 +1435,8 @@ def embedded_cape_solver_source(source):
         raise ValueError('Swordfighter cloth damping boundary')
     source = source.replace(boundary, boundary + '''
                 if (smb_dynamics_swordfighter_cape() && ang_vel2 > .045f) ang_vel2 = .045f;''', 1)
-    return embedded_ganondorf_cape_solver('extern _Bool smb_dynamics_swordfighter_cape(void);\n' + source)
+    return embedded_damped_outerwear_source(
+        embedded_ganondorf_cape_solver('extern _Bool smb_dynamics_swordfighter_cape(void);\n' + source))
 
 def embedded_tails_flight_source(source):
     """Tails' authored flight loop accepts the engine's normal 3D air steering."""
@@ -1167,6 +1451,47 @@ def embedded_tails_flight_source(source):
     /* SMB_TAIL_FLIGHT_STEERING: retain an opt-in negative control in smoke tests. */
     if(fp->kind==39&&getenv("SMB_SMOKE")&&getenv("SMB_TAIL_FLIGHT_BASELINE")&&target==drift_physics[6][0])return 0;
     for(unsigned i=0;i<8;i++)if(drift_physics[index][i]==target)return 1;''')
+
+def embedded_borrowed_team(source):
+    """Diddy's Trip_Check reads the opposing fighter's one-byte team."""
+    fields='{0x5e8,4},{0x620,0x50}'
+    slot='    if(offset==12 && size==1) {'
+    if '{0x61b,1}' in source:return source
+    if source.count(fields)!=1 or source.count(slot)!=1:raise ValueError('Borrowed fighter layout changed')
+    return source.replace(fields,'{0x5e8,4},{0x61b,1},{0x620,0x50}').replace(slot,r"""    if(offset==0x61b && size==1) {
+        if(writing)m3d_vm_fail("Changed borrowed target team");
+        else m3d_vm_copy_in(address,&fp->team,1);
+        return 1;
+    }
+"""+slot)
+
+def embedded_inhale_walk_source(source):
+    if 'smb_inhale_walk' in source:return source
+    at='void m3d_akaneia_init(void)'
+    bind='        m3d_native_register(&floor_query);'
+    if source.count(at)!=1 or source.count(bind)!=1:raise ValueError('Inhale walk registration boundary')
+    return source.replace(at,r"""#include <melee/ft/ftwalkcommon.h>
+/* The module passes a guest function address, never a host function pointer.
+ * Re-enter the current eating walk at the native helper's matched frame. */
+static void smb_inhale_walk(HSD_GObj* object,float frame)
+{
+    Fighter* fp=object->user_data;
+    ftWalkCommon_800DFCA4(object,fp->mv.co.walk.msid,Ft_MF_SkipModel,frame,
+        fp->mv.co.walk.slow_anim_frame,fp->mv.co.walk.middle_anim_frame,
+        fp->mv.co.walk.fast_anim_frame,fp->mv.co.walk.slow_anim_rate,
+        fp->mv.co.walk.middle_anim_rate,fp->mv.co.walk.fast_anim_rate,
+        fp->mv.co.walk.accel_mul);
+}
+static void smb_walk_change(HSD_GObj* object,uint32_t target)
+{
+    Fighter* fp=object->user_data;
+    if(fp->kind!=38||!target){m3d_vm_fail("Unexpected walk callback");return;}
+    ftWalkCommon_800DFEC8(object,smb_inhale_walk);
+}
+"""+at).replace(bind,bind+r"""
+        const struct M3dNativeCall walk_change={0x800dfec8,(void(*)(void))smb_walk_change,M3D_VOID,2,
+            {M3D_OBJECT,M3D_U32},{-1,-1},{1,0}};
+        m3d_native_register(&walk_change);""")
 
 def embedded_sonic_roll_source(source):
     if 'SMB_SONIC_ROLL_STEERING' in source:return source
@@ -1205,8 +1530,28 @@ def embedded_sonic_turn_source(source):
         if(getenv("SMB_SMOKE")&&getenv("SMB_SONIC_TRACE"))fprintf(stderr,"SMB SONIC STEER motion=%d phase=%d lane=%.5f,%.5f speed=%.4f\n",fp->motion_id,m3d_akaneia_roll_steering(fp),m->lx*fp->facing_dir,m->lz*fp->facing_dir,fp->self_vel.x);
     } else if(spatial && (pad->trigger&(HSD_PAD_A|HSD_PAD_B)) && mag>m3d_stick_deadzone &&""",1)
 
+def embedded_super_scope_charge_source(source):
+    """Initialize the native charge state through the PC Fighter layout."""
+    import re
+    source, count = re.subn(
+        r"typedef struct \{\n    u8 pad_1A4C.*?\} ItemScopeVars;\n\n",
+        "", source, count=1, flags=re.S)
+    assert count == 1
+    source = source.replace("        ItemScopeVars* vars = (ItemScopeVars*) fp;\n\n", "")
+    source = source.replace("vars->timer", "fp->mv.co.itemscope.timer")
+    source = source.replace("vars->flag", "fp->mv.co.itemscope.flag")
+    source = source.replace("    // Define an overlay struct to force direct offset access (prevents address\n"
+                            "    // caching in r26/r27)\n"
+                            "    ItemScopeVars* fp_ovl = (ItemScopeVars*) fp;\n\n"
+                            "    // Use this specific cast to generate the correct 'lfs' instruction for the\n"
+                            "    // global int\n\n", "")
+    return source.replace("            cb_air(gobj, item_val);\n        }",
+                          "            cb_air(gobj, item_val);\n            return;\n        }", 1)
+
+
 def embedded_vanish_scope_source(source):
-    source=embedded_sonic_turn_source(embedded_ganondorf_cape_frame(embedded_cloth_frame_source(source)))
+    source=embedded_sonic_turn_source(embedded_damped_outerwear_source(
+        embedded_ganondorf_cape_frame(embedded_cloth_frame_source(source))))
     if 'smb_native_vanish_scope(owner)' in source:return source
     return 'void smb_native_vanish_scope(void*);\n'+source.replace('        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);',
         '        smb_native_vanish_scope(owner);\n        m3d_DelfinoSlice(pos,lx,lz,m3d_loc.x0);')
@@ -1275,6 +1620,12 @@ def embedded_audio_link_inputs(inputs,audio_obj):
     return result
 
 def embedded_audio_startup_gate(source):
+    if 'smb_hand_clap_mix(' not in source:
+        marker='    /* AX sums into a 16-bit accumulator'
+        if source.count(marker)!=1:raise RuntimeError('Native clap mix boundary')
+        source=source.replace(marker, """    extern void smb_hand_clap_mix(float*,unsigned,float);
+    smb_hand_clap_mix(out,AX_FRAME,s_sfx_volume);
+"""+marker)
     if 'smb_audio_menu_pause' not in source:
         marker='void pc_audio_set_volume(float volume) {'
         if source.count(marker)!=1:raise RuntimeError('Native menu audio boundary')
@@ -1307,6 +1658,36 @@ void smb_audio_discard_boot_voices(void) {
     if source.count(marker)!=1:raise RuntimeError('Unexpected embedded audio output boundary')
     return source.replace(marker,'    if(!smb_embed_audio_live())memset(out,0,sizeof(float)*AX_FRAME*2);\n'+marker)
 
+def royale_turbo_source(source):
+    """Award cancels only at accepted fighter contacts, never world damage."""
+    if 'smb_turbo_contact' in source:return source
+    source='#include <melee/ft/types.h>\nextern float smb_turbo_contact(Fighter*,Fighter*,float,int);\n'+source
+    edits=[
+        ('ftColl_80076808(fp0, hit0, 1, fp1, false);',
+         'ftColl_80076808(fp0, hit0, 1, fp1, false);\n    smb_turbo_contact(fp0,fp1,0,1);'),
+        ('if (inlineB2(fp1, dmg, dmg_count.v)) {',
+         'if (!fp1->x221C_b4 && dmg > 0) {\n'
+         '                    Fighter* owner = fp0->x1064_thrownHitbox.x134.owner ? GET_FIGHTER(fp0->x1064_thrownHitbox.x134.owner) : fp0;\n'
+         '                    dmg = smb_turbo_contact(owner,fp1,dmg,0);\n'
+         '                }\n                if (inlineB2(fp1, dmg, dmg_count.v)) {'),
+        ('fp->dmg.x1838_percentTemp += scaled_dmg;',
+         'if (scaled_dmg>0 && ftLib_IsFighter(item->owner)) scaled_dmg=smb_turbo_contact(item->owner->user_data,fp,scaled_dmg,0);\n'
+         '                    fp->dmg.x1838_percentTemp += scaled_dmg;'),
+        ('fp->x19BC_shieldDamageTaken3 = owner_fp->player_idx;',
+         'smb_turbo_contact(owner_fp,fp,0,1);\n        fp->x19BC_shieldDamageTaken3 = owner_fp->player_idx;')]
+    for a,b in edits:
+        if source.count(a)!=1:raise ValueError('Royale fighter contact boundary '+a)
+        source=source.replace(a,b)
+    return source
+
+def royale_stock_source(source):
+    # Keep the native damage panel lifecycle. The eight seat overlay draws
+    # stocks itself, so no extra palette-owning stock objects are necessary.
+    marker='        mode = rules->match_kind;'
+    if source.count(marker)!=1:
+        raise RuntimeError('Missing stock icon setup boundary')
+    return source.replace(marker,'        extern int smb_embed_royale_stocks(void);\n        if(smb_embed_royale_stocks())return;\n'+marker)
+
 def build():
     plan=json.loads((OUT/'cached-build-plan.json').read_text())
     embedded_guest_span_build(plan,OUT)
@@ -1317,6 +1698,15 @@ def build():
         obj=Path(str(path)+('.obj' if plan.get('target')=='windows' else '.o'))
         subprocess.run(plan['game_compiler']+['-I',str(OUT/'abi'/Path(relative).parent),'-I',str(HERE),*extra,'-c',str(path),'-o',str(obj)],check=True)
         subprocess.run([plan.get('archiver','ar'),'r',str(OUT/'libmelee_game.a'),str(obj)],check=True)
+    relative='src/melee/ft/kinds/ftCommon/ftCo_WarpStar.c'
+    compile_game(relative,embedded_warp_star_source((OUT/'abi'/relative).read_text()))
+    for name in ('itbox','itkusudama'):
+        relative='src/melee/it/kinds/'+name+'.c'
+        compile_game(relative,embedded_container_source((OUT/'abi'/relative).read_text(),name))
+    relative='src/sysdolphin/baselib/particle.c'
+    compile_game(relative,embedded_particle_source((OUT/'abi'/relative).read_text()))
+    relative='src/sysdolphin/baselib/axdriver.c'
+    compile_game(relative,embedded_hand_audio_source((OUT/'abi'/relative).read_text()))
     source=(OUT/'src/pc/m3d_lab.c').read_text()
     source=source.replace('enabled=getenv("MELEE3D_NATIVE_AUDIO_CHECK")!=NULL;',
         'enabled=getenv("MELEE3D_NATIVE_AUDIO_CHECK")!=NULL||getenv("SMB_SOUND_TRACE")!=NULL;')
@@ -1389,15 +1779,17 @@ def build():
         elif call=='m3d_DelfinoNavTarget(fp,target)':
             source=source.replace(call, '(smb_embed_active()?target:'+call+')')
         else:source=source.replace(call+';', 'if(!smb_embed_active())'+call+';')
-    compile_game('src/pc/world/m3d_cpu.c',source)
+    compile_game('src/pc/world/m3d_cpu.c',embedded_royale_navigation(embedded_cpu_live_fighters(source)))
     source='extern int smb_embed_active(void);\n#include <melee/ft/types.h>\nextern Fighter* smb_native_campaign_target(Fighter*);\n'+(OUT/'abi/src/pc/world/m3d_move.c').read_text()
     # Human directional attacks keep their requested heading. Native CPU
     # aiming remains enabled; it cannot steer the player's dash attack.
     source=source.replace('        if(fp->is_sleeping||fp->motion_id<14',
         '        if((smb_embed_active()&&fp->player_idx==0)||fp->is_sleeping||fp->motion_id<14')
     source=embedded_dedede_turn_source(embedded_course_air_source(embedded_charizard_air_source(embedded_peach_steering_source(embedded_vanish_scope_source(source)))))
+    source=embedded_heavy_steering_source(source)
     relative='src/pc/world/m3d_move.c'
-    compile_game(relative,embedded_recovery_source(relative,embedded_dedede_hammer_source(source)))
+    compile_game(relative,embedded_live_fighter_lane(embedded_recovery_source(
+        relative,embedded_dedede_hammer_source(source))))
     relative='src/pc/world/m3d_recovery.c'
     compile_game(relative,embedded_recovery_source(relative,(OUT/'abi'/relative).read_text()))
 
@@ -1410,7 +1802,7 @@ def build():
         # return to native four-player layout in the embedded adventure.
         for predicate in ('m3d_DelfinoActive','m3d_ReferenceOverlayActive'):
             source=source.replace(predicate+'()', '('+predicate+'()&&!smb_embed_hud_all())')
-        if filename=='ifstatus.c':source=embedded_bowser_hud_source(source)
+        if filename=='ifstatus.c':source=royale_stock_source(embedded_bowser_hud_source(source))
         if filename=='ifstatus.c':source=source.replace('(m3d_room_enabled() || (s32) ifStatus_804D6D60 > arg0)', '(smb_embed_hud_all() || m3d_room_enabled() || (s32) ifStatus_804D6D60 > arg0)')
         compile_game('src/melee/if/'+filename,source)
     source=(OUT/'abi/src/pc/paths.c').read_text()
@@ -1482,7 +1874,14 @@ def build():
         'void HSD_StateSetColorUpdate(int arg0)\n{\n    if(smb_native_effect_depth)arg0=0;')
     source=source.replace('    if(smb_native_hud_rendering){arg0=1;arg1=GX_ALWAYS;arg2=1;}',
         '    if(smb_native_effect_depth){arg0=1;arg2=1;}\n    if(smb_native_hud_rendering){arg0=1;arg1=GX_ALWAYS;arg2=1;}')
-    compile_game('src/sysdolphin/baselib/state.c',source)
+    boundary='void HSD_StateSetCullMode(int mode)\n{'
+    assert source.count(boundary)==1
+    source='extern int smb_native_mirror_rendering;\n'+source.replace(boundary,boundary+'''
+    if(smb_native_mirror_rendering) {
+        if(mode==GX_CULL_FRONT)mode=GX_CULL_BACK;
+        else if(mode==GX_CULL_BACK)mode=GX_CULL_FRONT;
+    }''',1)
+    compile_game('src/sysdolphin/baselib/state.c',embedded_mirror_shield_state(source))
     # Retail drawing resets its overlay flags before each pass. Apply the
     # zero-colour-ratio native opacity stage after metal material selection.
     source='extern int smb_native_rendering;\n'+(OUT/'abi/src/melee/ft/ftmaterial.c').read_text()
@@ -1497,13 +1896,14 @@ def build():
     boundary='\n}\n\nHSD_TExp* ftMaterial_800BF534'
     assert source.count(boundary)==1
     source=source.replace(boundary,'\n    if(smb_native_rendering && fp->x2226_b4)fp->x2223_b2=smb_cap_overlay;'+boundary)
-    compile_game('src/melee/ft/ftmaterial.c',embedded_ganondorf_tint_source(source))
+    compile_game('src/melee/ft/ftmaterial.c',
+                 embedded_doctor_glow_source(embedded_ganondorf_tint_source(source)))
     pause=(OUT/'abi/src/melee/gm/gmpause.c').read_text()
     compile_game('src/melee/gm/gmpause.c',embedded_pause_overlay_source(pause))
     source='extern int smb_native_effect_depth;\n'+(OUT/'abi/src/sysdolphin/baselib/psdisp.c').read_text()
     source=source.replace('GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);',
         'GXSetZMode(GX_TRUE, GX_LEQUAL, smb_native_effect_depth?GX_TRUE:GX_FALSE);')
-    compile_game('src/sysdolphin/baselib/psdisp.c',source)
+    compile_game('src/sysdolphin/baselib/psdisp.c',embedded_mirror_particles(source))
     # The embedded donor has no soundtrack. Keep its AX character/SFX voices;
     # mute both HPS music voices and the optional replacement stream mixer.
     source=(OUT/'abi/src/pc/audio.c').read_text()
@@ -1556,6 +1956,8 @@ def build():
     source+='\n#include "melee_walljump.inc"\n'
     compile_game('src/melee/ft/ftwalljump.c',source)
     relative='src/melee/ft/ftcliffcommon.c'
+    passive="src/melee/ft/kinds/ftCommon/ftCo_PassiveWall.c"
+    compile_game(passive,embedded_wall_jump_drift_source((OUT/"abi"/passive).read_text()))
     compile_game(relative,embedded_ledge_spark_source((OUT/'abi'/relative).read_text()))
     source=(OUT/'abi/src/melee/ft/kinds/ftCommon/ftCo_Ottotto.c').read_text()
     source=source.replace('/* 09A410 */ static void',
@@ -1563,6 +1965,8 @@ def build():
     source=source.replace('    if (fp->coll_data.env_flags & Collide_Edge && !fp->is_sandbag) {',
         '    if (fp->coll_data.env_flags & Collide_Edge && !fp->is_sandbag) {\n        if(smb_native_step_down(fp))return true;')
     compile_game('src/melee/ft/kinds/ftCommon/ftCo_Ottotto.c',source)
+    relative='src/melee/ft/kinds/ftCommon/ftCo_ItemScopeStart.c'
+    compile_game(relative,embedded_super_scope_charge_source((OUT/'abi'/relative).read_text()))
     # Motion bounds come from the actual pinned state tables, including mods.
     import re
     source=(OUT/'abi/src/melee/ef/eflib.c').read_text()
@@ -1577,8 +1981,9 @@ def build():
     source+='\nextern unsigned smb_native_added_motion_count(unsigned);\nunsigned smb_native_motion_count(unsigned kind){static const unsigned count[]={'+counts+'};return kind>=33&&kind<40?341+smb_native_added_motion_count(kind):kind<sizeof(count)/sizeof(count[0])?341+count[kind]:0;}\n'
     compile_game('src/melee/ft/ftdata.c',source)
     source=embedded_sonic_roll_source(embedded_tails_flight_source((OUT/'abi/src/pc/m3d_akaneia.c').read_text()))+'\nunsigned smb_native_added_motion_count(unsigned kind){return kind>=33&&kind<40?move_counts[kind-33]:0;}\n'
+    compile_game('src/pc/m3d_targets.c',embedded_borrowed_team((OUT/'abi/src/pc/m3d_targets.c').read_text()))
     relative='src/pc/m3d_akaneia.c'
-    compile_game(relative,embedded_recovery_source(relative,embedded_dedede_recovery_source(source)))
+    compile_game(relative,embedded_inhale_walk_source(embedded_recovery_source(relative,embedded_dedede_recovery_source(source))))
     relative='src/melee/ft/ftwaitanim.c'
     compile_game(relative,embedded_dedede_idle_source((OUT/'abi'/relative).read_text()))
     relative='src/melee/ft/kinds/ftCommon/ftCo_TurnRun.c'
@@ -1624,6 +2029,7 @@ def build():
             if needle not in source:raise RuntimeError('Missing item audio retirement boundary')
             source=source.replace(needle,'    smb_native_audio_item_retire(item_data);\n'+needle)
         compile_game(relative,source)
+    compile_game('src/melee/ft/ftcoll.c',royale_turbo_source((OUT/'abi/src/melee/ft/ftcoll.c').read_text()))
     source=(OUT/'abi/src/melee/ft/fighter.c').read_text()
     source='#include <melee/ft/types.h>\nextern void smb_native_damage_applied(Fighter*,float);\nextern void smb_native_damage_reset(Fighter*);\n'+source
     boundary='    fp->x8_spawnNum = Fighter_NewSpawn_80068E40();'
@@ -1646,7 +2052,20 @@ def build():
     boundary='void Fighter_procAnim(Fighter_GObj* gobj)\n{'
     if boundary not in source:raise RuntimeError('Missing proxy animation boundary')
     source=source.replace(boundary,boundary+'\n    if(smb_native_remote_controlled(GET_FIGHTER(gobj))){smb_native_remote_anim(gobj);return;}')
+    boundary='        fp->dmg.x18F0 += arg1;'
+    if source.count(boundary)!=1:raise RuntimeError('Missing native item healing boundary')
+    source=source.replace(boundary,"        extern void smb_royale_item_heal(Fighter*,int);\n        smb_royale_item_heal(fp,arg1);\n"+boundary)
     compile_game('src/melee/ft/fighter.c',source)
+    # Sleeping result actors may precede the live partner on rematch.
+    relative='src/melee/ft/kinds/ftCommon/ftCo_0A01.c'
+    source=(OUT/'abi'/relative).read_text()
+    compile_game(relative,source.replace('if (cur_fp->is_sleeping) {\n                        return NULL;\n                    }','if (cur_fp->is_sleeping || (fp->kind == Ft_Kind_Nana && cur_fp->kind != Ft_Kind_Popo)) continue;').replace('temp_r3_2 = ftCo_800A589C(arg0);','temp_r3_2 = ftCo_800A589C(arg0);\n        if (!temp_r3_2) temp_r3_2 = arg0;'))
+    # Keep the leading edge of native object slabs away from arena list links.
+    relative='src/sysdolphin/baselib/objalloc.c'
+    source=(OUT/'abi'/relative).read_text()
+    compile_game(relative,source.replace('pool_start = HSD_MemAlloc(pool_size);','pool_start = HSD_MemAlloc(pool_size+256); if(pool_start)pool_start+=256;'))
+    relative='src/sysdolphin/baselib/shadow.c'
+    compile_game(relative,embedded_shadow_source((OUT/'abi'/relative).read_text()))
     relative='src/melee/it/kinds/itmewtwoshadowball.c'
     compile_game(relative,embedded_shadow_ball_source((OUT/'abi'/relative).read_text()))
     relative='src/melee/it/kinds/itgamewatchchef.c'
@@ -1656,7 +2075,7 @@ def build():
     relative='src/pc/m3d_items.c'
     compile_game(relative,embedded_charizard_articles_source((OUT/'abi'/relative).read_text()))
     relative='src/melee/ef/efasync.c'
-    compile_game(relative,embedded_charizard_smoke_source((OUT/'abi'/relative).read_text()))
+    compile_game(relative,embedded_attachment_facing_source(embedded_charizard_smoke_source((OUT/'abi'/relative).read_text())))
     relative='src/melee/ef/efalt.c'
     compile_game(relative,embedded_kirby_inhale_effect_source((OUT/'abi'/relative).read_text()))
     relative='src/melee/ef/efsync.c'
@@ -1668,12 +2087,12 @@ def build():
     relative='src/sysdolphin/baselib/generator.c'
     compile_game(relative,embedded_charizard_particle_bank_source((OUT/'abi'/relative).read_text()))
     relative='src/pc/m3d_effects.c'
-    compile_game(relative,embedded_charizard_custom_smoke_source((OUT/'abi'/relative).read_text()))
+    compile_game(relative,embedded_particle_owner_source(embedded_charizard_custom_smoke_source((OUT/'abi'/relative).read_text())))
     relative='src/melee/lb/lb_00F9.c'
     compile_game(relative,embedded_cape_solver_source((OUT/'abi'/relative).read_text()))
     if not os.environ.get('SMB_SKIP_GPU_BUILD'):subprocess.run([sys.executable,str(HERE/'build_compositor.py')],check=True)
     exports=['init','step','shutdown','render','world','contact','impact','health','actor_state','actor_environment','actor_world_hit','actor_world_ko','actor_damage','ledge','wall','support','stair','camera','celebrate','hold','npc','npc_wait','encounter','npc_ko','npc_configure','npc_add','remote','remote_articles','campaign_snapshot','campaign_remote','campaign_release','net_snapshot','net_hits','net_event','sounds','remote_sounds','audio_enabled','grab_begin','grab_present','grab_snapshot','grab_mash','grab_input','grab_end','grab_cancel_all','audio_sink','switch','costumes','powerups']
-    exports+=['presentation_heading','crush','slide_profile','scenery_impact','recovery_heart','pause_audio']
+    exports+=['presentation_heading','crush','slide_profile','scenery_impact','recovery_heart','pause_audio','mirror_supported']
     (OUT/'exports.txt').write_text(''.join('_smb_embed_'+name+'\n' for name in exports))
     subprocess.run([sys.executable,str(HERE/'relink_embedded.py')],check=True)
     subprocess.run([sys.executable,str(HERE/'prepare_sm64_host.py')],check=True)
@@ -1683,7 +2102,7 @@ def build():
     pin.update(scope='Single-process native rendering, live SM64 collision and adventure bridge',protocol=14,
         host_sha256=hashlib.sha256((ROOT/('work/sm64ex-source/build/us_melee_bridge_windows/sm64.us.f3dex2e.exe' if plan.get('target')=='windows' else 'work/sm64ex-source/build/us_melee_bridge/sm64.us.f3dex2e')).read_bytes()).hexdigest(),
         adapter_sources={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in HERE.iterdir() if p.suffix in ('.c','.cpp','.h','.inc','.m')})
-    pin['gpu_patched_sources']=['window.cpp','gfx/recording.cpp','gx/shader.cpp','gx/pipeline.cpp','gx/gx.cpp']
+    pin['gpu_patched_sources']=['window.cpp','gfx/recording.cpp','gx/shader.cpp','gx/pipeline.cpp','gx/gx.cpp','gx/command_processor.cpp']
     pin['private_gpu_libraries']={name:hashlib.sha256((OUT/'pinned-link-inputs/extern/aurora'/name).read_bytes()).hexdigest()
         for name in ('libaurora_gx.a','libaurora_core.a')}
     pin['integration_build_scripts']={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest()

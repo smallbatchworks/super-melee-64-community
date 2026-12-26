@@ -240,6 +240,11 @@ static void smb_inhale_spit_object(struct Object* object,const float* mouth) {
 /* Called from the regular SM64 object update while we own its position.
  * Keep the original object, animation, behavior and quest parameters. */
 int smb_host_inhale_update_object(struct Object* object) {
+    if(r_block_star(object)||r_grip_frozen(object))return 1;
+    if(royale.state==R_FIGHT&&!royale.mode){
+        r_course_wake(object);
+        if(!(object->activeFlags&ACTIVE_FLAG_ACTIVE))return 1;
+    }
     if(smb_meal_live()&&object==smb_meal.object)return 1;
     SmbSpitFlight* flight=&smb_spit_flight[object-gObjectPool];
     if(!flight->kind||flight->generation!=world_generation)return 0;

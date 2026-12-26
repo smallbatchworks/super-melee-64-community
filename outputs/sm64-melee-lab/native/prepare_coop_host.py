@@ -21,6 +21,18 @@ def replace_last(text,before,after):
     at=text.rindex(before);return text[:at]+after+text[at+len(before):]
 
 def menu_audio_source(source):
+    if 'smb_host_mix_results' not in source:
+        source=replace(source,"SDL_QueueAudio(dev, buf, len);",r"""/* Mix into the existing device, including single-device drivers. */
+        extern int smb_host_mix_results(const void*,void*,unsigned);
+        int16_t mixed[4096];
+        while(len){
+            unsigned n=len>sizeof mixed?sizeof mixed:(unsigned)len;
+            if(smb_host_mix_results(buf,mixed,n))SDL_QueueAudio(dev,mixed,n);
+            else SDL_QueueAudio(dev,buf,n);
+            buf+=n;len-=n;
+        }""")
+    if 'smb_host_clear_stage_audio' not in source:
+        source+='\nvoid smb_host_clear_stage_audio(void){if(dev)SDL_ClearQueuedAudio(dev);}\n'
     if 'smb_host_world_audio_pause' not in source:source+=r"""
 void smb_host_world_audio_pause(int paused) {
     static int resume;
@@ -67,7 +79,7 @@ def controller_hotplug_source(source):
     """Prefer a connected mapped controller, even after device-index changes."""
     start=source.index('    SDL_GameControllerUpdate();',source.index('static void controller_sdl_read'))
     end=source.index('    int16_t leftx =',start)
-    return source[:start]+r'''
+    source=source[:start]+r'''
     smb_controller_prepare();SDL_GameControllerUpdate();
     static Uint32 scan_time;static int scanned,scan_count=-1;
     int preferred=smb_controller_choose(configGamepadNumber);
@@ -101,6 +113,10 @@ def controller_hotplug_source(source):
     if(!sdl_cntrl&&!sdl_joystick)return;
 
 '''+source[end:]
+    return source.replace(
+        'leftx = SDL_GameControllerGetAxis(sdl_cntrl, SDL_CONTROLLER_AXIS_LEFTX);\n'
+        '        lefty = SDL_GameControllerGetAxis(sdl_cntrl, SDL_CONTROLLER_AXIS_LEFTY);',
+        'smb_controller_read_left(sdl_cntrl,&leftx,&lefty);',1)
 
 def camera_feedback_source(source):
     if 'int smb_host_camera_feedback_allowed(void);' not in source:source='int smb_host_camera_feedback_allowed(void);\n'+source
@@ -113,6 +129,7 @@ def camera_feedback_source(source):
     return source
 
 def gameplay_hooks():
+    save('src/game/mario_misc.c',castle_mirror_source(original('src/game/mario_misc.c'),coop=True))
     # Each hook is restricted to the owning local fighter. Remote Mario
     # bookkeeping remains Coop Deluxe's authoritative network presentation.
     source=original('src/game/interaction.c')
@@ -187,13 +204,39 @@ def pound_compatibility_sources(read):
     result[name]='struct Object;\nint smb_host_pound_object(struct Object*);\n'+text.replace(before,'(mario_is_ground_pound_landing(marioState)||smb_host_pound_object(o))')
     return result
 
+def castle_mirror_source(source,coop):
+    if 'int smb_host_castle_mirror(void);' in source:return source
+    if coop:
+        anchor='            case GEO_CONTEXT_RENDER:\n                if (mario &&'
+        hook='''                if(i==0&&smb_host_castle_mirror()) {
+                    gMirrorMario[i].node.flags &= ~GRAPH_RENDER_ACTIVE;
+                    break;
+                }'''
+    else:
+        anchor='        case GEO_CONTEXT_RENDER:\n            if (mario->header.gfx.pos[0] > 1700.0f)'
+        hook='''            if(smb_host_castle_mirror()) {
+                gMirrorMario.node.flags &= ~GRAPH_RENDER_ACTIVE;
+                break;
+            }'''
+    context,condition=anchor.split('\n',1)
+    return 'int smb_host_castle_mirror(void);\n'+replace(source,anchor,context+'\n'+hook+'\n'+condition)
+
+
 def bowser_fire_source(source):
-    if 'smb_host_bowser_fire_contact(m, o)' in source:return source
+    # The native fighter contact pass owns the shell. Keep actual charge
+    # and landing attacks on the normal Adventure damage path.
+    if 'smb_host_passive_bowser' not in source:
+        signature='u32 take_damage_and_knock_back(struct MarioState *m, struct Object *o) {'
+        check='m && m->playerIndex == 0 && ' if 'm->playerIndex' in source else 'm && '
+        source=replace(source,signature,signature+'\n    extern int smb_host_passive_bowser(struct Object*);\n    if ('+check+'smb_host_passive_bowser(o)) return FALSE;')
+
+    source=source.replace('smb_host_bowser_fire_contact','smb_host_fire_contact')
+    if 'smb_host_fire_contact(m, o)' in source:return source
     source=replace(source,'            m->marioObj->oMarioBurnTimer = 0;',
-                   '            if (smb_host_bowser_fire_contact(m, o)) return TRUE;\n'
+                   '            if (smb_host_fire_contact(m, o)) return TRUE;\n'
                    '            m->marioObj->oMarioBurnTimer = 0;')
     return ('struct MarioState;\nstruct Object;\n'
-            'int smb_host_bowser_fire_contact(struct MarioState*, struct Object*);\n'+source)
+            'int smb_host_fire_contact(struct MarioState*, struct Object*);\n'+source)
 
 
 def cap_pickup_source(source):
@@ -266,7 +309,7 @@ endif
 '''
     save('Makefile',make)
     for path in HERE.iterdir():
-        if path.name in ('sm64_castle_menu.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','bridge_protocol.h','sm64_platform.h','sm64_gl_composite.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_options.inc','sm64_coop.inc','sm64_coop_transport.inc','sm64_coop_grabs.inc','sm64_coop_campaign.inc','sm64_launch_coop.inc','sm64_record_capture.inc','sm64_recording.m','sm64_recording_windows.cpp','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_interaction_scenarios.inc'):
+        if path.name in ('sm64_castle_menu.inc','sm64_royale.h','sm64_royale.inc','sm64_royale_ui.inc','sm64_title_call.inc','melee_bowser_emblem.inc','sm64_local_select.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','bridge_protocol.h','sm64_platform.h','sm64_gl_composite.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_options.inc','sm64_coop.inc','sm64_coop_transport.inc','sm64_coop_grabs.inc','sm64_coop_campaign.inc','sm64_launch_coop.inc','sm64_record_capture.inc','sm64_recording.m','sm64_recording_windows.cpp','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_interaction_scenarios.inc'):
             copy_build_source(path,SOURCE/'src/pc'/path.name)
     source=(HERE/'sm64_host_bridge.c').read_text()
     source='#define SMB_COOP_CAMPAIGN 1\n#include "game/object_helpers.h"\n#include "behavior_data.h"\n#include "model_ids.h"\n'+source
@@ -384,16 +427,53 @@ struct Surface* smb_coop_surface(unsigned index) {
         fprintf(stderr,"SMB PRESENT FPS fps=%u world_hz=%.2f native_hz=%.2f\\n",fps,(smb_simulation_count-previous_simulation)/elapsed,2*(smb_simulation_count-previous_simulation)/elapsed);
         previous_simulation=smb_simulation_count;
     }''')
+    source=replace(source,'void produce_interpolation_frames_and_delay(void) {','''/* Split the two native ticks across 60 Hz presentation deadlines. Only
+ * the swap can be pending. Never queue a second image or advance a timer
+ * from the render loop. A pause or mode change drains before the next draw. */
+static f64 smb_deadline;
+static int smb_pending, smb_overlap;
+extern void smb_swap_ready(void);
+extern int smb_match_pacing(void);
+void smb_finish_present(void){
+    if(!smb_pending)return;
+    smb_pending=0;
+    f64 wait=smb_deadline-clock_elapsed_f64();
+    if(wait>0&&wait<.04)precise_delay_f64(wait);
+    smb_deadline=0;
+    smb_swap_ready();
+}
+void smb_present_if_due(void){
+    if(smb_pending&&smb_deadline-clock_elapsed_f64()<.0025)smb_finish_present();
+}
+void smb_present_ready(void){
+    smb_pending=1;
+    if(smb_overlap){
+        smb_overlap=0;
+        f64 slack=smb_deadline-clock_elapsed_f64();
+        if(slack>.0028&&slack<.025){
+            /* Start the next offline simulation while the completed image
+             * waits for scanout. Check again between native ticks. */
+            if(slack>.009)precise_delay_f64(slack-.009);
+            return;
+        }
+    }
+    smb_finish_present();
+}
+void produce_interpolation_frames_and_delay(void) {
+    smb_finish_present();''')
     source=replace(source,'        gfx_display_frame();','''        if(getenv("SM64_MELEE_LIBRARY")&&shouldDelay) {
-            /* Submit GL work before the pacing wait so the GPU can render
-             * during that wait, rather than starting only at SwapWindow. */
-            smb_host_flush_present();
-            f64 deadline=sFrameTimeStart+interpFrameTime*framesDrawn;
-            f64 delay=deadline-clock_elapsed_f64();
-            if(delay>0)precise_delay_f64(delay);
+            smb_deadline=sFrameTimeStart+interpFrameTime*framesDrawn;
+            smb_overlap=refreshRate==60&&numFramesToDraw==1&&
+                smb_singleplayer_offline&&smb_match_pacing()&&!getenv("SMB_NO_OVERLAP");
         }
         gfx_display_frame();''')
     source=source.replace('        if (shouldDelay) {\n            expectedTime', '        if (shouldDelay&&!getenv("SM64_MELEE_LIBRARY")) {\n            expectedTime')
+    # A late render must not force a full second frame of drift.
+    # When only a few ms remain, render the final pose once instead of
+    # showing a midpoint pose for an entire simulation tick.
+    source=replace(source,'    const f64 interpFrameTime = sFrameTime / (f64) numFramesToDraw;',"""    if(refreshRate==60 && shouldDelay && smb_singleplayer_offline && numFramesToDraw==2 &&
+       smb_match_pacing() && targetTime-curTime<.007)numFramesToDraw=1;
+    const f64 interpFrameTime = sFrameTime / (f64) numFramesToDraw;""")
     source=source.replace('inline static void buffer_audio(void) {','inline static void buffer_audio(void) {\n    /* Fresh profiles can return from config loading before initializing the mixer. */\n    gMasterVolume=(f32)configMasterVolume/127.f*(f32)gLuaVolumeMaster/127.f;')
     source='void smb_record_sm64_audio(const short*,unsigned);\n'+source
     source=source.replace('        for (u16 i=0; i < ARRAY_COUNT(sAudioBuffer); i++) {\n            sAudioBuffer[i] *= gMasterVolume;\n        }', '')
@@ -406,10 +486,26 @@ struct Surface* smb_coop_surface(unsigned index) {
     source=replace(source,'    .h = DESIRED_SCREEN_HEIGHT,','    .h = 720,')
     source=replace(source,'    .vsync = 1,','    .vsync = 0,')
     source=replace(source,'char         configLanguage[MAX_CONFIG_STRING]    = "";', 'char         configLanguage[MAX_CONFIG_STRING]    = "English";')
+    # The upstream entry writes a four-byte integer through a bool pointer.
+    # Accept old numeric saves by reading their original low byte safely.
+    source=replace(source,'.name = "background_gamepad",             .type = CONFIG_TYPE_UINT, .boolValue = &configBackgroundGamepad',
+                   '.name = "background_gamepad",             .type = CONFIG_TYPE_BOOL, .boolValue = &configBackgroundGamepad')
+    source=replace(source,'case CONFIG_TYPE_BOOL:\n                            if (strcmp(tokens[1], "true") == 0)',
+                   '''case CONFIG_TYPE_BOOL:
+                            if (option->boolValue == &configBackgroundGamepad) {
+                                unsigned legacy;
+                                if (sscanf(tokens[1], "%u", &legacy) == 1) {
+                                    *option->boolValue = (legacy & 0xffu) != 0;
+                                    break;
+                                }
+                            }
+                            if (strcmp(tokens[1], "true") == 0)''')
     save('src/pc/configfile.c',source)
     source='#include <GL/glew.h>\n'+original('src/pc/gfx/gfx_sdl.c')
     source+='\nvoid smb_host_flush_present(void){glFlush();}\n'
-    source=replace(source,'    ctx = SDL_GL_CreateContext(wnd);','    ctx = SDL_GL_CreateContext(wnd);\n    if(getenv("SM64_MELEE_LIBRARY")){extern void smb_host_boot(void);glewInit();gfx_sdl_set_fullscreen();if(getenv("SMB_CHARACTER_SELECT"))smb_host_character_select(wnd);smb_host_boot();SDL_GL_MakeCurrent(wnd,ctx);SDL_RaiseWindow(wnd);SDL_SetWindowInputFocus(wnd);}')
+    # Resolve configured trigger keys before opening the startup selector.
+    source=replace(source,'    controller_bind_init();','')
+    source=replace(source,'    ctx = SDL_GL_CreateContext(wnd);','    controller_bind_init();\n    ctx = SDL_GL_CreateContext(wnd);\n    if(getenv("SM64_MELEE_LIBRARY")){extern void smb_host_boot(void);glewInit();gfx_sdl_set_fullscreen();if(getenv("SMB_CHARACTER_SELECT"))smb_host_character_select(wnd);smb_host_boot();SDL_GL_MakeCurrent(wnd,ctx);SDL_RaiseWindow(wnd);SDL_SetWindowInputFocus(wnd);}')
     source=source.replace('static void gfx_sdl_init(const char *window_title) {','static void smb_host_character_select(SDL_Window*);\nstatic void gfx_sdl_init(const char *window_title) {\n    if(getenv("SM64_MELEE_LIBRARY"))configWindow.msaa=0;')
     source=replace(source,'#include "pc/rom_checker.h"','#include "pc/rom_checker.h"\n#include <stdlib.h>\n#include <string.h>\n#define SMB_VIDEO_PRESENT_RATE (getenv("SMB_PRESENT_FPS")?atoi(getenv("SMB_PRESENT_FPS")):30)\n#include "../sm64_video.inc"')
     source=replace(source,'    SDL_GetWindowSize(wnd, &w, &h);','    if(getenv("SM64_MELEE_LIBRARY"))smb_video_dimensions(wnd,&w,&h);else SDL_GetWindowSize(wnd, &w, &h);')
@@ -417,7 +513,21 @@ struct Surface* smb_coop_surface(unsigned index) {
     source='void smb_host_castle_draw(void);\n'+source
     source='union SDL_Event;\nint smb_host_castle_event(const union SDL_Event*);\n'+source
     source=replace(source,'    while (SDL_PollEvent(&event)) {','    while (SDL_PollEvent(&event)) {\n        if(smb_host_castle_event(&event))continue;')
-    source=replace(source,'    SDL_GL_SwapWindow(wnd);','    if(getenv("SM64_MELEE_LIBRARY"))smb_video_present(wnd);\n    smb_host_castle_draw();\n    SDL_GL_SwapWindow(wnd);')
+    source=replace(source,'static bool gfx_sdl_start_frame(void) {','''void smb_finish_present(void);
+void smb_present_ready(void);
+void smb_swap_ready(void){
+    smb_video_sample();
+    SDL_GL_SwapWindow(wnd);
+}
+static bool gfx_sdl_start_frame(void) {
+    smb_finish_present();''')
+    source=replace(source,'static void gfx_sdl_swap_buffers_begin(void) {\n    SDL_GL_SwapWindow(wnd);','''static void gfx_sdl_swap_buffers_begin(void) {
+    if(!getenv("SM64_MELEE_LIBRARY")){SDL_GL_SwapWindow(wnd);return;}
+    smb_video_blit(wnd);
+    smb_host_castle_draw();
+    glFlush();
+    smb_render_cost=(SDL_GetPerformanceCounter()-smb_video_begin)*1000.0/SDL_GetPerformanceFrequency();
+    smb_present_ready();''')
     copy_build_source(HERE/'sm64_video.inc',SOURCE/'src/pc/sm64_video.inc')
     source=replace(source,'static void gfx_sdl_onkeydown(int scancode) {','void smb_host_key(int,int);\nstatic void gfx_sdl_onkeydown(int scancode) {\n    smb_host_key(scancode,1);')
     source=replace(source,'static void gfx_sdl_onkeyup(int scancode) {','static void gfx_sdl_onkeyup(int scancode) {\n    smb_host_key(scancode,0);')
@@ -446,7 +556,8 @@ void controller_mouse_read_window(void) {''')
     source=replace(source,'            // RSP commands:','            case 0xC1:\n                gfx_flush();smb_host_render_native(&rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size-1][0][0],&rsp.P_matrix[0][0],gfx_current_dimensions.width,gfx_current_dimensions.height,gfx_current_dimensions.x_adjust_ratio);break;\n            // RSP commands:')
     source=source.replace('void smb_host_render_native(', 'void smb_host_render_hud_at(unsigned,unsigned);\nvoid smb_host_render_native(',1)
     source=replace(source,'            case 0xC1:', '            case 0xC3:\n                gfx_flush();smb_host_render_hud_at(gfx_current_dimensions.width,gfx_current_dimensions.height);break;\n            case 0xC1:')
-    save('src/pc/gfx/gfx_pc.c',source)
+    from prepare_pause import local_views
+    save('src/pc/gfx/gfx_pc.c',local_views(source))
     source=original('src/game/rendering_graph_node.c')
     source=replace(source,'static void geo_process_object(struct Object *node) {','Gfx* smb_host_display_list(void);\nint smb_coop_hidden(struct Object*);\nstatic void geo_process_object(struct Object *node) {')
     source=replace(source,'            if (node->header.gfx.sharedChild != NULL) {','''            Gfx* meleeMesh=node==gMarioStates[0].marioObj?smb_host_display_list():NULL;
@@ -518,14 +629,18 @@ static Gfx* smb_held_transform(s32 context,struct GraphNode* node,void* matrix) 
         ('src/menu/file_select.c','s32 lvl_update_obj_and_load_file_selected(UNUSED s32 arg, UNUSED s32 unused) {','if(getenv("SMB_SMOKE"))return 1;')):
         source=original(name);source=replace(source,boundary,boundary+'\n    '+addition);save(name,source)
     source=controller_hotplug_source(original('src/pc/controller/controller_sdl.c'))
-    source='#include "../sm64_platform.h"\nvoid smb_host_controller_state(unsigned,float,float,int);\nvoid smb_host_controller_look(float,float);\nunsigned smb_host_camera_pad(unsigned);\n'+source
+    source='#include "../sm64_platform.h"\nvoid smb_host_controller_state(unsigned,float,float,int);\nvoid smb_host_controller_move(int,int);\nvoid smb_host_controller_look(float,float);\nunsigned smb_host_camera_pad(unsigned);\n'+source
     source=replace(source,'static void controller_sdl_read(OSContPad *pad) {','static void controller_sdl_read(OSContPad *pad) {\n    smb_host_controller_state(0,0,0,0);smb_host_controller_look(0,0);')
     source=replace_last(source,'    pad->button |= buttons_down;','''    if(getenv("SM64_MELEE_LIBRARY")&&sdl_cntrl) {
         unsigned physical=0;for(unsigned b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(sdl_cntrl,b))physical|=1u<<b;
         smb_host_controller_state(physical,ltrig/32767.f,rtrig/32767.f,1);
         smb_host_controller_look(rightx/32767.f,-righty/32767.f);
         pad->button|=smb_host_camera_pad(physical);
-        update_analog_stick(&pad->stick_x,&pad->stick_y,leftx,lefty);return;
+        s8 moveX=0,moveY=0;
+        update_analog_stick(&moveX,&moveY,leftx,lefty);
+        smb_host_controller_move(moveX,moveY);
+        if(moveX||moveY){pad->stick_x=moveX;pad->stick_y=moveY;}
+        return;
     }
     pad->button |= buttons_down;''')
     source=source.replace('    extern void WIN_UpdateKeymap(void);\n    WIN_UpdateKeymap();','    SDL_PumpEvents(); /* SDL owns keyboard layout refresh. */')

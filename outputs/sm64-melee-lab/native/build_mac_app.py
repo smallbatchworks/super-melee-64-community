@@ -200,9 +200,10 @@ def build(install=False,applications=None):
     shutil.copy2(RUNTIME/'libmelee_embedded.dylib',frameworks/'libmelee_embedded.dylib')
     origins={exe:host_source,frameworks/'libmelee_embedded.dylib':RUNTIME/'libmelee_embedded.dylib'}
     for source,dest in [(RUNTIME/'resources',resources/'donor'),(RUNTIME/'assets',resources/'game/files'),(disc,resources/'game/Melee.iso'),(ROOT/'work/castle-native-cache',resources/'collision'),(art,resources/'selection.bin')]:clone(source,dest)
-    shutil.copy2(art.with_name('castle-menu.bin'),resources/'castle-menu.bin')
+    for name in ('castle-menu.bin','royale-icons.bin','royale-arenas.bin','royale-previews.bin'):
+        shutil.copy2(art.with_name(name),resources/name)
     clone(ROOT/'work/sm64coopdx-melee/lang',resources/'lang')
-    for name in ('Super Melee 64.icns','Super Melee 64 Icon.png','logo.rgba'):shutil.copy2(HERE.parent/'branding'/name,resources/name)
+    for name in ('Super Melee 64.icns','Super Melee 64 Icon.png','logo.rgba','title-sonic.rgba','title-charizard.rgba'):shutil.copy2(HERE.parent/'branding'/name,resources/name)
     env=dict(SM64_MELEE_LIBRARY='${FRAMEWORKS}/libmelee_embedded.dylib',SM64_MELEE_DISC='${RESOURCES}/game/Melee.iso',
         SM64_MELEE_RESOURCES='${RESOURCES}/donor',SM64_MELEE_PROFILE='${SUPPORT}/Native',
         SMB_QUICK_START='1',SMB_CHARACTER_SELECT='1',SMB_SELECTION_ART='${RESOURCES}/selection.bin',SMB_LOGO='${RESOURCES}/logo.rgba',

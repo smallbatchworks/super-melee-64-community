@@ -52,6 +52,8 @@ static inline int smb_slide_locomotion(unsigned motion) {
 #define SMB_ENV_BOUNCE 0x20000000u
 #define SMB_ENV_RESUME_FACING 0x10000000u /* platform_yaw holds one-shot world yaw on flag-4 resume. */
 #define SMB_ENV_NO_LEDGE 0x40000000u
+#define SMB_ENV_COLD_WATER_BOUNCE 0x00100000u
+#define SMB_ACTOR_COLD_WATER_BOUNCE 16u
 #define SMB_ENV_LAVA_BOUNCE 0x80000000u /* slope_velocity holds horizontal launch heading and damage, with heading length 2 for wall or ceiling escape. */
 #define SMB_ENV_WATER 512u
 #define SMB_ENV_SHELL 1024u
@@ -72,6 +74,64 @@ typedef struct {
     float look_x,look_y;
     float water_level;
 } SmbInput;
+/* Optional local battle interface. Adventure and network packets are unchanged. */
+#define SMB_ROYALE_SEATS 8
+/* Low bits 1 and 2 already request CPU travel and a jump. */
+#define SMB_CPU_ESCAPE 4u
+#define SMB_CPU_RECOVER 8u
+#define SMB_CPU_COURSE_STRIKE 0x40000000u
+/* Keep controller/CPU numbers stable across holes in the roster. Pair
+ * adjacent enabled seats once, never re-pair survivors after a KO. */
+static inline unsigned smb_seat_count(unsigned mask){
+    unsigned count=0;
+    for(;mask;mask&=mask-1)count++;
+    return count;
+}
+static inline unsigned smb_duo_team(unsigned roster,unsigned seat){
+    return smb_seat_count(roster&((1u<<seat)-1))/2;
+}
+/* Both supplied Entry clips have 475 frames at 60 Hz. The host advances
+ * two animation frames per update. Entry counters are one-based. */
+#define SMB_HAND_ENTRY_TICKS ((475+1)/2)
+#define SMB_HAND_STAGGER 66
+#define SMB_HAND_LAUGH_TICK 13
+#define SMB_HAND_VOICE_TRACK 1000
+#define SMB_HAND_READY(i) (SMB_HAND_ENTRY_TICKS+SMB_HAND_STAGGER*(i))
+enum { SMB_BEAM=1, SMB_BULLET, SMB_BOMB, SMB_BURST };
+typedef struct { float from[3],to[3],size; unsigned kind,id; } SmbHandShot;
+typedef struct {
+    float pos[3],yaw,tilt,curl,hp;
+    float floor,plant;
+    unsigned hold,shot_count;
+    SmbHandShot shot[8];
+} SmbArenaHand;
+typedef struct {
+    unsigned active, duo_roster, human, alive, freeze, finale, cue;
+    SmbInput pad[SMB_ROYALE_SEATS];
+    unsigned attacker[SMB_ROYALE_SEATS];
+    unsigned platforms;
+    float start[SMB_ROYALE_SEATS][3];
+    unsigned tick, drop, healing[SMB_ROYALE_SEATS];
+    unsigned results;
+    unsigned long long container_mask;
+    float drop_pos[3];
+    SmbArenaHand hands[2];
+    float hand_roll[2],hand_flex[2];
+    unsigned hand_clip[2];
+    float hand_phase[2],hand_mix[2];
+    unsigned hand_death[2],hand_final,drowned,turbo,hand_entry[2];
+    unsigned metal_pickup,vanish_pickup,hand_fx[2];
+    float hand_floor;
+    unsigned arena_mode,warp;
+    /* Optional synchronous output, one 24x24 RGBA tile per fighter. */
+    unsigned char (*stock_art)[24*24*4];
+} SmbRoyaleFrame;
+/* Local Adventure companions use the first seats after P1. The remainder
+ * stay available for the current course's opponents. Never sent on the wire. */
+typedef struct {
+    unsigned count,character[3],costume[3],port[3];
+    SmbInput pad[3];
+} SmbAdventureParty;
 typedef struct {float eye[3],target[3],fov,yaw;} SmbCamera;
 typedef struct {uint32_t kind,motion,level,target,hitboxes;float position[3],percent;uint32_t suspended,grounded,damage_flight,costume;float knockback;} SmbNpc;
 typedef struct {uint32_t character[3],costume[3];} SmbEncounter;
@@ -118,9 +178,17 @@ typedef struct {
 typedef struct {
     float vertices[9],normal[3];uint32_t type,flags;
 } SmbSurface;
+/* Royale's outline samples up to five pixels beyond each tile. */
+#define SMB_RENDER_ROYALE_RIM (1u<<13)
+#define SMB_ROYALE_GUTTER 6u
+#define SMB_TILE_NO_RIM 512u
 #define SMB_RENDER_PLATFORM_ROOT (1u<<4)
 #define SMB_RENDER_BOWSER_HUD (1u<<5)
 #define SMB_RENDER_MELEE_PAUSE (1u<<6) /* position[0..1] holds the main stick for the HUD. */
+/* Nonzero selector during the private course countdown. */
+#define SMB_RENDER_INTRO_SEAT (1u<<8)
+#define SMB_RENDER_CASTLE_MIRROR (1u<<7)
+#define SMB_CASTLE_MIRROR_X 4331.53f
 typedef struct {
     uint32_t width,height;
     float view[12],projection[16],position[3],yaw;uint32_t flags;

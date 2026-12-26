@@ -73,15 +73,15 @@ def main():
         parser.error('Install the Community preview or use --app.')
     root = app.resolve() / 'Contents'
     info = plistlib.loads((root/'Info.plist').read_bytes())
-    if info.get('CFBundleIdentifier') != APP_ID or info.get('CFBundleVersion') != '0.7.0b2':
-        parser.error('This check targets the installed Community 0.7.0-beta.2 app.')
+    if info.get('CFBundleIdentifier') != APP_ID or info.get('CFBundleVersion') != '0.8.0b1':
+        parser.error('This check targets the installed Community 0.8.0-beta.1 app.')
     results = []
     for _ in range(args.runs):
         for mode in ('Classic', 'Smooth'):
             print('Checking ' + mode + '…', file=sys.stderr, flush=True)
             results.append(launch(root/'MacOS/SuperMelee64', mode))
     version = platform.mac_ver()[0]
-    print(json.dumps(dict(release='0.7.0-beta.2', macOS=version, arch='arm64',
+    print(json.dumps(dict(release='0.8.0-beta.1', macOS=version, arch='arm64',
                           checks=results), indent=2))
     return 0 if all(r['status']=='pass' for r in results) else 1
 

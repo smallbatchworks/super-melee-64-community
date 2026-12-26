@@ -78,7 +78,24 @@ static Vec3 smb_native_swim_intent(void) {
                   -host_environment.stick_x*s-host_environment.stick_y*c};
 }
 static float smb_native_water_stick(Fighter* fp,float* along,int* depth) {
+    extern SmbRoyaleFrame smb_battle;
     unsigned buttons=host_environment.buttons;
+    if(smb_battle.active&&fp->player_idx<SMB_ROYALE_SEATS&&!fp->is_sub_fighter){
+        const SmbInput* pad=&smb_battle.pad[fp->player_idx];
+        if(smb_battle.human&(1u<<fp->player_idx)){
+            *depth=!!(pad->buttons&SMB_SWIM_UP)-!!(pad->buttons&SMB_SWIM_DOWN);
+            float lx,lz;m3d_GetLane(fp,&lx,&lz);
+            float forward=(pad->stick_x*lx-pad->stick_y*lz)*fp->facing_dir;
+            *along=.8f*fmaxf(0,forward)*fp->facing_dir;
+            return fminf(1,hypotf(pad->stick_x,pad->stick_y));
+        }
+        if(pad->flags&1){
+            float dy=pad->y-fp->cur_pos.y;
+            *depth=dy>3?1:dy< -3?-1:0;
+            *along=fp->input.lstick[0].x*.8f;
+            return fabsf(fp->input.lstick[0].x);
+        }
+    }
     *depth=!fp->player_idx?(!!(buttons&SMB_SWIM_UP)-!!(buttons&SMB_SWIM_DOWN)):
         fp->input.lstick[0].y>.3f?1:fp->input.lstick[0].y<-.3f?-1:0;
     if(!fp->player_idx&&!fp->is_sub_fighter) {
@@ -123,12 +140,175 @@ static int smb_native_swim_neutral(Fighter* fp) {
         !fp->stamina_dead&&!fp->x221C_b6&&fp->dmg.x195c_hitlag_frames<=0&&
         !fp->input_disabled&&!fp->victim_gobj&&!fp->x1A5C;
 }
+#include <melee/ft/kinds/ftDonkey/forward.h>
+extern SmbRoyaleFrame smb_battle;
+int smb_royale_attack_input(Fighter* fp,int flick,int vertical,float* x,float* y){
+    if(fp->item_gobj){
+        int kind=itGetKind(fp->item_gobj);
+        if(kind==It_Kind_Kusudama||kind==It_Kind_Box){
+            *x=.56f*fp->facing_dir;*y=0;return 1;
+        }
+    }
+    if(!smb_battle.active||fp->ground_or_air!=GA_Ground||flick||
+       !vertical||fabsf(*y)<.35f)return 0;
+    *y=copysignf(.56f,*y);
+    return 1;
+}
+int smb_native_heavy_steering(Fighter* fp) {
+    if(!smb_battle.active||!fp->item_gobj||fp->ground_or_air!=GA_Ground)return 0;
+    int m=fp->motion_id;
+    if(m==ftCo_MS_LiftWait||m==ftCo_MS_LiftWalk1||m==ftCo_MS_LiftWalk2)return 1;
+    return fp->kind==Ft_Kind_Donkey&&(m==ftDk_MS_HeavyWait||m==ftDk_MS_HeavyWait2||
+        (m>=ftDk_MS_HeavyWalkSlow&&m<=ftDk_MS_HeavyWalkFast));
+}
+
 int smb_native_swim_steering(Fighter* fp) {
     float level;
     return !fp->player_idx&&!fp->is_sub_fighter&&fp->pad_port<4&&
         smb_native_swim_neutral(fp)&&smb_native_swim_prepare(fp,&level);
 }
+#include <melee/ft/kinds/ftCommon/ftCo_Wait.h>
+#include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
+/* One confirm per attacking motion, scoped to the actual fighter (Nana
+ * has her own motion). The input hook already runs after native hitlag. */
+static struct {
+    Fighter* owner;
+    unsigned spawn;
+    int motion,dir,confirmed;
+} turbo_input[SMB_ROYALE_SEATS][2];
+static int turbo_direction(Fighter* fp){
+    float x=fp->input.lstick[0].x*fp->facing_dir,y=fp->input.lstick[0].y;
+    if(fabsf(y)>.3f&&fabsf(y)>=fabsf(x))return y>0?2:-2;
+    return x>.3f?1:x<-.3f?-1:0;
+}
+static struct {
+    Fighter* owner;
+    unsigned spawn;
+    float rate,bonus;
+    int frames,held;
+} bat_charge[SMB_ROYALE_SEATS][2];
+float smb_turbo_contact(Fighter* fp,Fighter* victim,float amount,int shield){
+    if(smb_battle.active&&fp&&fp->player_idx<SMB_ROYALE_SEATS&&fp->motion_id==ftCo_MS_BatSwing4){
+        typeof(bat_charge[0][0])* c=&bat_charge[fp->player_idx][!!fp->is_sub_fighter];
+        if(c->owner==fp&&c->spawn==fp->x8_spawnNum)amount*=1.f+c->bonus;
+    }
+    if(!smb_battle.active||!smb_battle.turbo||!fp||!victim||fp->player_idx>=8||
+       victim->player_idx>=8||fp->player_idx==victim->player_idx||
+       !(smb_battle.turbo&(1u<<fp->player_idx))||!(smb_battle.alive&(1u<<victim->player_idx)))return amount;
+    typeof(turbo_input[0][0])* t=&turbo_input[fp->player_idx][!!fp->is_sub_fighter];
+    int m=fp->motion_id;
+    if((m>=ftCo_MS_Attack11&&m<=ftCo_MS_AttackAirLw)||
+       (m>=ftCo_MS_SwordSwing1&&m<=ftCo_MS_LipstickSwingDash)||m>=ftCo_MS_Count){
+        if(t->owner!=fp||t->motion!=m||t->spawn!=fp->x8_spawnNum)t->dir=turbo_direction(fp);
+        t->owner=fp;t->spawn=fp->x8_spawnNum;t->motion=m;t->confirmed=1;
+    }
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_TURBO"))
+        fprintf(stderr,"SMB TURBO contact seat=%d victim=%d shield=%d damage=%.2f boosted=%.2f motion=%d\n",
+            fp->player_idx,victim->player_idx,shield,amount,amount*1.25f,m);
+    return amount*1.25f;
+}
+static int smb_turbo_input(Fighter* fp){
+    unsigned n=fp->player_idx;
+    if(!smb_battle.active||n>=8)return 0;
+    typeof(turbo_input[0][0])* t=&turbo_input[n][!!fp->is_sub_fighter];
+    if(!(smb_battle.turbo&(1u<<n))||smb_battle.freeze||!(smb_battle.alive&(1u<<n))||
+       fp->is_sleeping||fp->stamina_dead||fp->x221C_b6||fp->victim_gobj||fp->x1A5C||fp->input_disabled){
+        t->confirmed=0;return 0;
+    }
+    int m=fp->motion_id,dir=turbo_direction(fp);
+    if(t->owner!=fp||t->spawn!=fp->x8_spawnNum)t->confirmed=0;
+    if(t->confirmed&&t->motion>=ftCo_MS_AttackAirN&&t->motion<=ftCo_MS_AttackAirLw&&
+       m==t->motion+ftCo_MS_LandingAirN-ftCo_MS_AttackAirN){
+        t->confirmed=0;ft_8008A2BC(fp->gobj);ftCo_Wait_IASA(fp->gobj);return 1;
+    }
+    if(m!=t->motion||t->owner!=fp||t->spawn!=fp->x8_spawnNum){
+        t->owner=fp;t->spawn=fp->x8_spawnNum;t->motion=m;t->dir=dir;t->confirmed=0;return 0;
+    }
+    if(!t->confirmed||fp->dmg.x195c_hitlag_frames>0)return 0;
+    unsigned buttons=fp->input.pressed_buttons;
+    int c=fabsf(fp->input.cstick[0].x)>.7f||fabsf(fp->input.cstick[0].y)>.7f;
+    if(!(buttons&(HSD_PAD_A|HSD_PAD_B|HSD_PAD_XY|HSD_PAD_LR|HSD_PAD_Z))&&!c&&dir==t->dir)return 0;
+    /* Do not reopen the same attack. Leave native jab strings intact. */
+    if(m>=ftCo_MS_Count&&(buttons&HSD_PAD_B)&&dir==t->dir)return 0;
+    if(m<ftCo_MS_Count&&((buttons&HSD_PAD_A)||c)){
+        int aim=dir;
+        if(c){
+            float x=fp->input.cstick[0].x*fp->facing_dir,y=fp->input.cstick[0].y;
+            aim=fabsf(y)>fabsf(x)?(y>0?2:-2):(x>0?1:-1);
+        }
+        if(m>=ftCo_MS_AttackAirN&&m<=ftCo_MS_AttackAirLw){
+            int attack=aim==2?ftCo_MS_AttackAirHi:aim==-2?ftCo_MS_AttackAirLw:
+                       aim==1?ftCo_MS_AttackAirF:aim==-1?ftCo_MS_AttackAirB:ftCo_MS_AttackAirN;
+            if(attack==m)return 0;
+        }else if(aim==t->dir)return 0;
+    }
+    if(fp->ground_or_air==GA_Air)ftCo_Fall_IASA(fp->gobj);
+    else ftCo_Wait_IASA(fp->gobj);
+    if(fp->motion_id==m)return 0;
+    t->confirmed=0;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_TURBO"))fprintf(stderr,"SMB TURBO cancel seat=%u from=%d to=%d\n",n,m,fp->motion_id);
+    return 1;
+}
+#include <melee/ft/ftswing.h>
+#include <melee/it/it_26B1.h>
+/* In 3D a forward smash may point anywhere in XZ. Route the unprojected
+ * attack to the held bat before the ordinary vertical attack checks. */
+static int smb_bat_input(Fighter* fp){
+    unsigned n=fp->player_idx;
+    if(!smb_battle.active||n>=SMB_ROYALE_SEATS)return 0;
+    typeof(bat_charge[0][0])* c=&bat_charge[n][!!fp->is_sub_fighter];
+    int m=fp->motion_id;
+    if(c->owner!=fp||c->spawn!=fp->x8_spawnNum||m!=ftCo_MS_BatSwing4){
+        c->owner=fp;c->spawn=fp->x8_spawnNum;c->frames=c->held=0;c->bonus=0;
+    }
+    if(!(smb_battle.human&(1u<<n))||!(smb_battle.alive&(1u<<n))||smb_battle.freeze||
+       fp->stamina_dead||fp->is_sleeping||fp->is_sub_fighter||!fp->item_gobj||
+       itGetKind(fp->item_gobj)!=It_Kind_Bat)return 0;
+    const SmbInput* pad=&smb_battle.pad[n];
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_BAT")&&smb_battle.tick%3==0)
+        fprintf(stderr,"SMB BAT t=%u seat=%u motion=%d frame=%.2f speed=%.2f btn=%x charge=%d\n",smb_battle.tick,n,m,fp->cur_anim_frame,fp->frame_speed_mul,pad->buttons,c->frames);
+    if(m==ftCo_MS_BatSwing4){
+        if(fp->cur_anim_frame>=10&&fp->cur_anim_frame<14&&c->frames>=0){
+            if((pad->buttons&HSD_PAD_A)&&c->frames<60){
+                if(!c->held){
+                    c->rate=fp->frame_speed_mul>0?fp->frame_speed_mul:1;
+                    /* Zero rate marks the animation as finished in the
+                     * native bat callback. Advance <0.1 frame over a full hold. */
+                    ftAnim_SetAnimRate(fp->gobj,.001f);c->held=1;
+                }
+                c->frames++;
+                return 1;
+            }
+            if(c->held){
+                c->bonus=.4f*c->frames/60.f;
+                ftAnim_SetAnimRate(fp->gobj,c->rate);
+            }
+            c->frames=-1;c->held=0;
+        }
+        return 0;
+    }
+    if(fp->ground_or_air!=GA_Ground||fp->input_disabled||fp->x221C_b6||fp->victim_gobj||fp->x1A5C||
+       fp->dmg.x195c_hitlag_frames>0||!((m>=ftCo_MS_Wait&&m<=ftCo_MS_RunBrake)||m==ftCo_MS_SquatWait))return 0;
+    if(fp->input.held_buttons[0]&(HSD_PAD_Z|HSD_PAD_LR))return 0;
+    int flick=hypotf(pad->look_x,pad->look_y)>.72f&&hypotf(fp->input.cstick[1].x,fp->input.cstick[1].y)<.55f;
+    if(!flick&&!(fp->input.pressed_buttons&HSD_PAD_A))return 0;
+    float x=flick?pad->look_x:pad->stick_x,z=flick?-pad->look_y:-pad->stick_y;
+    float len=hypotf(x,z);
+    if(len>.28f)m3d_SetLane(fp,fp->facing_dir*x/len,fp->facing_dir*z/len);
+    ftCo_Attack_800CCF58(fp->gobj,flick||len>.72f?2:len>.28f?1:0);
+    return 1;
+}
 int smb_native_water_before_input(Fighter* fp) {
+    /* Metal increases launch velocity as well as gravity. Limit the former
+     * against this fighter's own data, including partners and form changes.
+     * Native item expiry restores the unmodified attributes. */
+    if(fp->is_metal&&fp->ft_data&&fp->ft_data->x0){
+        const struct ftCo_DatAttrs* base=DP(struct ftCo_DatAttrs,fp->ft_data->x0);
+        fp->co_attrs.jump_v_initial_velocity=fminf(fp->co_attrs.jump_v_initial_velocity,1.08f*base->jump_v_initial_velocity);
+        fp->co_attrs.hop_v_initial_velocity=fminf(fp->co_attrs.hop_v_initial_velocity,1.08f*base->hop_v_initial_velocity);
+    }
+    if(smb_bat_input(fp))return 1;
+    if(smb_turbo_input(fp))return 1;
     float level;if(!smb_native_swim_prepare(fp,&level))return 0;
     /* Final Cutter's downward hold has no animation/IASA exit; retail waits
      * for a real floor. Water instead plays its existing aerial end after
@@ -163,6 +343,13 @@ int smb_native_water_before_input(Fighter* fp) {
          * special still in progress. Touching water restores control. */
         ftCo_Fall_Enter(fp->gobj);smb_native_swim_resources(fp);
         if(getenv("SMB_SCENARIO"))fprintf(stderr,"SMB WATER RECOVERY seat=%u sub=%u native_fall=1\n",fp->player_idx,fp->is_sub_fighter?1:0);
+    }
+    // Keep underwater attacks available without repeated paddle jumps.
+    int submerged=smb_battle.active&&fp->cur_pos.y<level-14.f;
+    if(submerged){
+        fp->input.pressed_buttons&=~HSD_PAD_XY;
+        fp->input.held_buttons[0]&=~HSD_PAD_XY;
+        state->escaping=0;
     }
     int jump=!!(fp->input.pressed_buttons&HSD_PAD_XY);
     if(smb_native_swim_multijump(fp)&&fp->ground_or_air==GA_Air&&!state->escaping) {
@@ -208,7 +395,7 @@ static void smb_native_actor_environments(void) {
              * rather than an old local swim impulse cached before the lease. */
             memset(&swim_state[seat][sub],0,sizeof swim_state[seat][sub]);continue;
         }
-        if(actor_environment[seat][sub].object==object&&(actor_environment[seat][sub].flags&SMB_ENV_CAP_MANAGED)) {
+        if(!smb_battle.active&&actor_environment[seat][sub].object==object&&(actor_environment[seat][sub].flags&SMB_ENV_CAP_MANAGED)) {
             int metal=(actor_environment[seat][sub].flags&SMB_ENV_METAL)!=0;
             if(metal)ftCo_800C8348(object,4,1000000);
             else if(fp->is_metal)ftCo_800C8540(object);
@@ -306,7 +493,7 @@ void smb_native_water_physics(Fighter* fp) {
         /* Horizontal travel sinks at half the idle rate. Depth controls and
          * actual native jump impulses remain separate. */
         int depth_held=depth||(!seat&&(host_environment.buttons&(SMB_SWIM_UP|SMB_SWIM_DOWN)));
-        float target=depth?depth*.8f:depth_held?0:mag>.05f?-.25f:-.5f;
+        float target=depth?depth*.8f:depth_held||smb_battle.active?0:mag>.05f?-.25f:-.5f;
         fp->self_vel.y+=fp->co_attrs.gravity; /* Cancel native gravity before buoyancy. */
         fp->self_vel.y+=(target-fp->self_vel.y)*.12f;
         fp->self_vel.y=fmaxf(-.9f,fminf(.9f,fp->self_vel.y));
@@ -321,6 +508,13 @@ void smb_native_water_physics(Fighter* fp) {
         if(fp->cur_pos.y>=level-4&&fp->self_vel.y>0)fp->self_vel.y=0;
     } else if(fp->ground_or_air==GA_Air&&!rising_jump&&!swim_state[seat][sub].escaping) {
         swim_state[seat][sub].driving=0;
+        if(smb_battle.active&&fp->motion_id>=ftCo_MS_AttackAirN&&fp->motion_id<=ftCo_MS_AttackAirLw&&
+           fabsf(fp->self_vel.y)<1.5f){
+            // Stay level through ordinary aerial strikes. Preserve spikes and scripted dives.
+            fp->self_vel.y+=(depth*.55f-fp->self_vel.y)*.35f+fp->co_attrs.gravity*.65f;
+            if(fp->cur_pos.y>=level-4&&fp->self_vel.y>0)fp->self_vel.y=0;
+            fp->fall_fast=false;
+        }
         /* Specials own their vertical physics. Some hold a constant dive
          * rather than applying gravity, so generic gravity compensation
          * would turn that dive into an unbounded upward acceleration. */

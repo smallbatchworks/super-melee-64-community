@@ -15,5 +15,13 @@ def build():
     icon.save(OUT/'Super Melee 64.icns')
     icon.save(OUT/'Super Melee 64.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
     with (OUT/'logo.rgba').open('wb') as f:f.write(struct.pack('<II',1024,1024));f.write(icon.tobytes())
+    # Title-only art, kept separate from the character select atlas.
+    for name in ('title-sonic','title-charizard'):
+        portrait=OUT/(name+'.png')
+        with Image.open(portrait) as art:
+            assert art.size==(1254,1254)
+            with portrait.with_suffix('.rgba').open('wb') as f:
+                f.write(struct.pack('<II',*art.size))
+                f.write(art.convert('RGBA').tobytes())
     print(OUT)
 if __name__=='__main__':build()

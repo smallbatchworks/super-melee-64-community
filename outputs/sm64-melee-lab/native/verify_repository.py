@@ -23,6 +23,9 @@ ROOT = HERE.parents[2]
 MANIFEST = 'PUBLIC-SOURCE-MANIFEST.json'
 BOOTSTRAP = 'outputs/sm64-melee-lab/release/SmashRoyale-bootstrap.zip'
 PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
+# Project-created title illustrations and in-game screenshots, by exact path.
+MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
+            ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
 MAX_BYTES = 16 * 1024 * 1024
 TEXT_SUFFIXES = {'.md', '.txt', '.py', '.c', '.cpp', '.h', '.inc', '.m', '.patch',
                  '.json', '.lua', '.html', '.svg', '.swift', '.ps1', '.cmd',
@@ -151,7 +154,7 @@ def file_findings(data, path, terms):
         return [finding('asset', path, 'oversized_source_file')], {}
     if path == BOOTSTRAP:
         return bootstrap_findings(data, path, terms)
-    if path == PNG:
+    if path == PNG or path in MENU_ART:
         try:
             chunks = list(png_chunks(data))
         except ValueError:
@@ -203,7 +206,7 @@ def audit(root, terms=(), history=True):
             target = root / path
             if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts or target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
                 raise ValueError('Export file differs from its source manifest')
-        actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}
+        actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
         if actual != set(paths):
             raise ValueError('Unexpected files in the source export')
     else:

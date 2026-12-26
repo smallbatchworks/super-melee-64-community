@@ -59,7 +59,8 @@ def windows_resource():
     cache=ROOT/'work/release-deps';cache.mkdir(parents=True,exist_ok=True)
     manifest=ROOT/'outputs/sm64-melee-lab/release/WindowsRuntime.txt'
     recipe=cache/'runtime.rc';resource=cache/'runtime.res.o'
-    recipe.write_text('1 24 "'+manifest.as_posix()+'"\n',encoding='utf-8',newline='\n')
+    icon=ROOT/'outputs/sm64-melee-lab/branding/Super Melee 64.ico'
+    recipe.write_text('1 ICON "'+icon.as_posix()+'"\n1 24 "'+manifest.as_posix()+'"\n',encoding='utf-8',newline='\n')
     compiler=os.environ.get('SMB_WINDOWS_CC','x86_64-w64-mingw32-gcc').replace('gcc','windres')
     subprocess.run([compiler,str(recipe),'-o',str(resource)],check=True)
     return resource

@@ -12,7 +12,10 @@ int smb_embed_cloak_active(void) {
 int smb_embed_powerups(unsigned flags) {
     smb_cap_flags=flags;return 0;
 }
+/* Each Royale item uses its owner's Melee timer. Adventure's Mario
+ * proxy is never authoritative for the fighter in seat zero here. */
 void smb_native_powerups(void) {
+    if(smb_battle.active)return;
     for(unsigned sub=0;sub<2;sub++) {
         HSD_GObj* object=Player_GetEntityAtIndex(0,sub);if(!object)continue;
         Fighter* fp=object->user_data;

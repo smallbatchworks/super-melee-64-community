@@ -44,6 +44,16 @@ def build(root,cache,characters):
             # Linear filtering must never pick up the neighboring glyph cell.
             d.rectangle((0,0,63,63),outline=(0,0,0,0),width=1)
             atlas.alpha_composite(tile,((code%16)*64,bank*512+(code//16)*64))
+    # About uses mixed case. Keep the original 64px font and advances,
+    # with room below the baseline and on the left for overhangs.
+    body=menu_face(64,body=True,scale=1)
+    top=body.getbbox('H')[1]
+    for index in range(95):
+        tile=Image.new('RGBA',(80,80))
+        draw=ImageDraw.Draw(tile)
+        draw.text((11,8-top),chr(index+32),font=body,fill=(0,0,0,180))
+        draw.text((9,6-top),chr(index+32),font=body,fill=(226,234,243,255))
+        atlas.alpha_composite(tile,(1024+(index%12)*80,320+(index//12)*80))
     atlas.paste(portal_star(star),(1664,16))
     a=Archive(hud);joint=a.public['Eblm_matanim_joint'];mat=a.u32(joint+8);tex=a.u32(mat+8);table=a.u32(tex+12)
     count=struct.unpack_from('>H',a.data,tex+20)[0]
@@ -60,7 +70,7 @@ def build(root,cache,characters):
                             if bx+x+dx<ww and by+y<hh:p[bx+x+dx,by+y]=(255,255,255,v*17)
         atlas.alpha_composite(pixels,(1024+(frame%6)*96+(96-ww)//2,(frame//6)*80+(80-hh)//2))
     emblems=[6,2,0,1,5,6,13,13,8,6,4,4,9,10,12,9,9,6,7,13,13,6,2,9,3,13,7,0,0,0,0,0,0,2,1,9,8,17,5,17]
-    names={'drmario':'DR. MARIO','gamewatch':'MR. GAME AND WATCH','iceclimbers':'ICE CLIMBERS','younglink':'YOUNG LINK','falcon':'CAPTAIN FALCON','jigglypuff':'JIGGLYPUFF','dk':'DONKEY KONG'}
+    names={'drmario':'DR. MARIO','gamewatch':'MR. GAME AND WATCH','iceclimbers':'ICE CLIMBERS','younglink':'YOUNG LINK','falcon':'CAPTAIN FALCON','jigglypuff':'JIGGLYPUFF','dk':'DONKEY KONG','diddy':'DIDDY KONG'}
     rows=characters+[['sheik',19,7]]
     temporary=output.with_suffix('.tmp')
     with temporary.open('wb') as f:

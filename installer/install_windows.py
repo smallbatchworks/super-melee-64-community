@@ -13,7 +13,7 @@ from urllib.request import urlopen
 import zipfile
 
 
-VERSION = '0.7.0-beta.2'
+VERSION = '0.8.0-beta.1'
 ROOT = Path(__file__).resolve().parent
 LAB = Path('outputs/sm64-melee-lab')
 MANIFEST = 'PUBLIC-SOURCE-MANIFEST.json'
@@ -51,6 +51,18 @@ def prepare_package(package, scratch):
     patch = ROOT / 'community.patch'
     subprocess.run([git, '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '--check', patch], cwd=kit, check=True)
     subprocess.run([git, '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', patch], cwd=kit, check=True)
+    # Keep artwork out of the text patch. Both desktop kits use these inputs.
+    art_folder = ROOT / 'branding' if (ROOT / 'branding').is_dir() else ROOT.parent / LAB / 'branding'
+    artwork = json.loads((ROOT / 'branding.json').read_text(encoding='utf-8'))
+    required = {'Super Melee 64 Rendered.png', 'title-sonic.png', 'title-charizard.png',
+                'royale-arenas.png', 'royale-previews.png'}
+    if set(artwork) != required:
+        raise ValueError('The branding package is incomplete.')
+    for name in sorted(required):
+        image = (art_folder / name).read_bytes()
+        if hashlib.sha256(image).hexdigest() != artwork[name]:
+            raise ValueError('Damaged menu artwork: ' + name)
+        (kit / LAB / 'branding' / name).write_bytes(image)
     if f"VERSION='{VERSION}'" not in (kit / LAB / 'native/package_release.py').read_text(encoding='utf-8'):
         raise ValueError('The patch does not match this installer version.')
     manifest = json.loads((kit / MANIFEST).read_text(encoding='utf-8'))
@@ -65,13 +77,14 @@ def prepare_package(package, scratch):
 
 
 def make_shortcut(launcher):
-    script = '''
+    script = r'''
 $shell = New-Object -ComObject WScript.Shell
 $path = Join-Path ([Environment]::GetFolderPath('Programs')) 'Super Melee 64 Community.lnk'
 $shortcut = $shell.CreateShortcut($path)
 $shortcut.TargetPath = $env:SMB_COMMUNITY_LAUNCHER
 $shortcut.WorkingDirectory = Split-Path -LiteralPath $env:SMB_COMMUNITY_LAUNCHER
-$shortcut.Description = 'Super Melee 64 Community Patch'
+$shortcut.Description = 'Super Melee 64 Community'
+$shortcut.IconLocation = (Join-Path $shortcut.WorkingDirectory 'outputs\sm64-melee-lab\branding\Super Melee 64.ico') + ',0'
 $shortcut.Save()
 '''
     env = dict(os.environ, SMB_COMMUNITY_LAUNCHER=str(launcher))

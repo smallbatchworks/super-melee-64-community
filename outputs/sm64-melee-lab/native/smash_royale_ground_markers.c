@@ -279,13 +279,14 @@ static void render_shadows(void)
 }
 
 /* Circular SM64-style CPU/remote-player shadows, fitted to live floors. */
-static void ground_markers(void)
+static void ground_markers(HSD_GObj* reflected_fighter,HSD_GObj* reflected_partner)
 {
     HSD_GObj* gobj;
     int i;
     static unsigned frames;
     int trace=getenv("SMB_GPU_TIMING")&&++frames%120==0;
-    for (i=0;i < GM_MAX_PLAYERS;i++) marker_alpha[i]=0;
+    if (!reflected_fighter)
+        for (i=0;i < GM_MAX_PLAYERS;i++) marker_alpha[i]=0;
     GXSetNumTexGens(0);
     GXSetNumTevStages(1);
     GXSetTevOrder(GX_TEVSTAGE0,GX_TEXCOORD_NULL,GX_TEXMAP_NULL,GX_COLOR0A0);
@@ -301,6 +302,7 @@ static void ground_markers(void)
         int alpha;
         Vec3 rim[24];
         bool supported[24];
+        if (reflected_fighter && gobj!=reflected_fighter && gobj!=reflected_partner) continue;
         if (fp->is_sleeping || fp->invisible || !m3d_FighterIs3D(fp)) continue;
         query.y+=1;
         if (!m3d_GroundBelow(&query,&center)) continue;
@@ -313,7 +315,7 @@ static void ground_markers(void)
         if (height>60) height=60;
         radius=5.0f*(1.0f-0.5f*height/60.0f);
         alpha=(int)(180.0f-height);
-        marker_alpha[fp->player_idx]=alpha;
+        if (!reflected_fighter) marker_alpha[fp->player_idx]=alpha;
         if(trace&&fp->player_idx)fprintf(stderr,"SMB OPPONENT SHADOW slot=%u kind=%u height=%.3f radius=%.3f alpha=%d\n",fp->player_idx,fp->kind,height,radius,alpha);
         for (i=0;i<24;i++) {
             float a=i*6.2831853f/24;
@@ -322,7 +324,7 @@ static void ground_markers(void)
             supported[i]=m3d_GroundBelow(&p,&rim[i]) && fabsf(rim[i].y-center.y)<=radius;
         }
         for (i=0;i<24;i++) {
-            if(!fp->player_idx)continue;
+            if(!reflected_fighter&&!fp->player_idx)continue;
             Vec3 u,v;
             if(!supported[i] || !supported[(i+1)%24])continue;
             u=rim[i];v=rim[(i+1)%24];
@@ -342,10 +344,9 @@ static void ground_markers(void)
     }
 }
 
-static void marker_render(HSD_GObj* gobj, intptr_t pass)
+static void draw_ground_markers(HSD_GObj* reflected_fighter,HSD_GObj* reflected_partner)
 {
     GXColor clear={0,0,0,255};
-    if (pass || !m3d_StageIs3D() || Camera_8003108C()!=0) return;
     HSD_StateInvalidate(-1); HSD_StateInitTev();
     GXSetFog(GX_FOG_NONE,0,0,0,0,clear);
     GXSetColorUpdate(GX_ENABLE); GXSetAlphaUpdate(GX_DISABLE);
@@ -358,9 +359,20 @@ static void marker_render(HSD_GObj* gobj, intptr_t pass)
     GXSetVtxDesc(GX_VA_POS,GX_DIRECT); GXSetVtxDesc(GX_VA_CLR0,GX_DIRECT);
     GXLoadPosMtxImm(HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent()),0);
     GXSetCurrentMtx(0);
-    ground_markers();
+    ground_markers(reflected_fighter,reflected_partner);
     HSD_StateInvalidate(-1); HSD_StateInitTev();
 }
+static void marker_render(HSD_GObj* gobj, intptr_t pass)
+{
+    if (!pass && m3d_StageIs3D() && Camera_8003108C()==0)
+        draw_ground_markers(NULL,NULL);
+}
+
+void smb_native_reflected_shadows(HSD_GObj* fighter,HSD_GObj* partner)
+{
+    if (fighter && m3d_StageIs3D()) draw_ground_markers(fighter,partner);
+}
+
 void m3d_GroundMarkersInit(void)
 {
     HSD_GObj* gobj=GObj_Create(3,5,0);

@@ -12,7 +12,8 @@ typedef struct {
 } SmbPoseHistory;
 static SmbPoseHistory smb_pose_history[GM_MAX_PLAYERS*2];
 typedef struct {HSD_JObj* node;unsigned flags;Mtx matrix;} SmbPoseRestore;
-static SmbPoseRestore smb_pose_restore[GM_MAX_PLAYERS*2*SMB_BONES];
+enum { SMB_POSE_RESTORE_MAX = GM_MAX_PLAYERS * 4 * SMB_BONES };
+static SmbPoseRestore smb_pose_restore[SMB_POSE_RESTORE_MAX];
 static unsigned smb_pose_restore_count;
 static int smb_pose_enabled(void) {
     const char* fps=getenv("SMB_PRESENT_FPS");
@@ -60,7 +61,7 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,int host_controls_root) 
         SmbPoseFrame live={0};
         if(!smb_pose_collect(object->hsd_obj,&live)||live.count!=current->count)return;
         for(unsigned i=0;i<live.count;i++)if(live.nodes[i]!=current->nodes[i])return;
-        if(smb_pose_restore_count+live.count>GM_MAX_PLAYERS*2*SMB_BONES)return;
+        if(smb_pose_restore_count+live.count>SMB_POSE_RESTORE_MAX)return;
         /* Respawn/warp/character rebuilds must snap rather than leave a trail. */
         float distance=0;for(unsigned k=0;k<3;k++){float d=current->matrices[0][k][3]-p->matrices[0][k][3];distance+=d*d;}
         if(distance>10000.f)return;
@@ -74,6 +75,21 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,int host_controls_root) 
             position_correction[0]=current->position.x-(p->position.x+t*(q->position.x-p->position.x));
             position_correction[1]=current->position.y-(p->position.y+t*(q->position.y-p->position.y));
             position_correction[2]=current->position.z-(p->position.z+t*(q->position.z-p->position.z));
+        }
+        Fighter* fighter=object->user_data;
+        SmbPoseFrame held_pose={0};
+        HSD_JObj* grip=NULL;
+        unsigned grip_index=live.count;
+        HSD_GObj* held=fighter->item_gobj;
+        if(held&&held->hsd_obj&&held->obj_kind==HSD_GObj_JObjKind) {
+            Item* item=held->user_data;
+            if(item&&item->xDC8_word.flags.x13&&item->owner==object) {
+                grip=ftLib_GetPartJObj(object,item->xDC4);
+                for(unsigned i=0;grip&&i<live.count;i++)
+                    if(live.nodes[i]==grip){grip_index=i;break;}
+                if(grip_index<live.count&&!smb_pose_collect(held->hsd_obj,&held_pose))
+                    held_pose.count=0;
+            }
         }
         for(unsigned i=0;i<current->count;i++) {
             HSD_JObj* node=live.nodes[i];
@@ -90,6 +106,24 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,int host_controls_root) 
             for(unsigned r=0;r<3;r++)node->mtx[r][3]+=position_correction[r];
             node->flags=(node->flags|JOBJ_USER_DEF_MTX)&~JOBJ_MTX_DIRTY;
         }
+        /* The item has its own joint tree. Move its live pose rigidly by
+         * the same world-space change as the fighter's attachment joint. */
+        Mtx inverse_grip,delta;
+        if(held_pose.count&&smb_pose_restore_count+held_pose.count<=SMB_POSE_RESTORE_MAX&&
+           PSMTXInverse(live.matrices[grip_index],inverse_grip)) {
+            PSMTXConcat(grip->mtx,inverse_grip,delta);
+            if(getenv("SMB_SMOKE")&&getenv("SMB_R_HELD_TEST")&&fighter->player_idx==0)
+                fprintf(stderr,"SMB HELD DRAW tick=%u fighter=%d motion=%d item=%d alpha=%.3f\n",
+                        ticks,fighter->kind,fighter->motion_id,((Item*)held->user_data)->kind,alpha);
+            for(unsigned i=0;i<held_pose.count;i++) {
+                HSD_JObj* node=held_pose.nodes[i];
+                SmbPoseRestore* saved=&smb_pose_restore[smb_pose_restore_count++];
+                saved->node=node;saved->flags=node->flags;
+                memcpy(saved->matrix,held_pose.matrices[i],sizeof(Mtx));
+                PSMTXConcat(delta,held_pose.matrices[i],node->mtx);
+                node->flags=(node->flags|JOBJ_USER_DEF_MTX)&~JOBJ_MTX_DIRTY;
+            }
+        }
         if(flat&&getenv("SMB_SMOKE")&&getenv("SMB_FLAT_MOTION_TRACE"))
             fprintf(stderr,"SMB FLAT MOTION tick=%u motion=%d alpha=%.4f delta=%.5f,%.5f,%.5f\n",ticks,
                     ((Fighter*)object->user_data)->motion_id,alpha,
@@ -102,12 +136,11 @@ static void smb_pose_apply(HSD_GObj* object,float alpha,int host_controls_root) 
                     position_correction[0],position_correction[1],position_correction[2]);
         /* The platform is a separate joint tree. Its root must receive the
          * same render-time translation as the rider during descent. */
-        Fighter* fighter=object->user_data;
         HSD_JObj* platform=h->rebirth?fighter->x20A0_accessory:NULL;
         if(platform) {
             SmbPoseFrame platform_pose={0};
             if(smb_pose_collect(platform,&platform_pose)&&
-               smb_pose_restore_count+platform_pose.count<=GM_MAX_PLAYERS*2*SMB_BONES) {
+               smb_pose_restore_count+platform_pose.count<=SMB_POSE_RESTORE_MAX) {
                 for(unsigned j=0;j<platform_pose.count;j++) {
                     HSD_JObj* node=platform_pose.nodes[j];
                     SmbPoseRestore* saved=&smb_pose_restore[smb_pose_restore_count++];

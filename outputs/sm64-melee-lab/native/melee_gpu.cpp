@@ -102,7 +102,7 @@ extern "C" int smb_gpu_end(float* rgba,float* depths,unsigned char* transmission
  gfx::end_color_pass();gfx::finish();
  const auto timing_submit=std::chrono::steady_clock::now();
  {std::lock_guard lock(mutex);mapped=false;failed=false;}
- const bool region=half_output==3;
+ const bool region=half_output==3||half_output==4;
  if(region)region_initialize();
  else if(!readback) {
   wgpu::BufferDescriptor buffer{};

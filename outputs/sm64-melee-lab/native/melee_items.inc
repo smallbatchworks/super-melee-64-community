@@ -8,7 +8,7 @@
 #include <melee/ft/kinds/ftKirby/forward.h>
 #include <melee/ft/kinds/ftKoopa/forward.h>
 #include <melee/ft/kinds/ftYoshi/forward.h>
-static struct {Item* item;HSD_GObj* object;unsigned id,terrain;} smb_items[128];
+static struct {Item* item;HSD_GObj* object;unsigned id,terrain,striking,attack_id,last_owner;} smb_items[128];
 static struct {float position[3];unsigned kind;} smb_scenery_impacts[16];
 static unsigned smb_scenery_impact_count;
 
@@ -33,10 +33,24 @@ int smb_embed_scenery_impact(float* point) {
     memcpy(point,smb_scenery_impacts[i].position,12);
     return smb_scenery_impacts[i].kind;
 }
-static unsigned smb_next_item=1,smb_attack[2]={1,1},smb_previous_hits[2],smb_previous_motion[2];
+static unsigned smb_next_item=1,smb_attack[16]={1,1},smb_previous_hits[16],smb_previous_motion[16];
 extern void m3d_ItemInit_original(Item*,HSD_GObj*);
 extern void m3d_ItemForget_original(Item*);
 void m3d_ItemInit(Item* item,HSD_GObj* parent) {
+    /* Landing articles are authored on a 2D axis. Place each star on
+     * the actual fighter lane before the item engine records its origin. */
+    if(parent&&parent->classifier==HSD_GOBJ_CLASS_FIGHTER&&parent->user_data){
+        Fighter* owner=parent->user_data;
+        float lx,lz;
+        if(owner->kind==38&&(smb_dedede_feedback_flags(owner,0)&SMB_DEDEDE_JUMP_LAND)&&
+           m3d_GetLane(owner,&lx,&lz)){
+            float side=item->facing_dir<0?-1.f:1.f;
+            float reach=fminf(16.f,fmaxf(9.f,hypotf(item->pos.x-owner->cur_pos.x,item->pos.z-owner->cur_pos.z)));
+            item->pos.x=owner->cur_pos.x+side*lx*reach;
+            item->pos.z=owner->cur_pos.z+side*lz*reach;
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SLAM article=%d side=%g reach=%g\n",item->kind,side,reach);
+        }
+    }
     m3d_ItemInit_original(item,parent);
     for(unsigned i=0;i<128;i++)if(!smb_items[i].item){smb_items[i].item=item;smb_items[i].object=item->entity;smb_items[i].id=smb_next_item++;return;}
     /* A crowded fight can exhaust the export registry. Native items still
@@ -79,6 +93,8 @@ static unsigned smb_item_flags(Item* item) {
         case It_Kind_CLink_Boomerang:
         case It_Kind_Link_Arrow:
         case It_Kind_CLink_Arrow:
+        case It_Kind_L_Gun_Beam:
+        case It_Kind_StarRod_Star:
         case It_Kind_Fox_Laser:
         case It_Kind_Falco_Laser:
         case It_Kind_Seak_NeedleThrow:
@@ -115,8 +131,13 @@ static void smb_hit(SmbOutput* out,HitCapsule* hit,unsigned source,unsigned kind
 }
 static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
     HSD_GObj* partner=smb_partner();
-    Fighter* fighters[]={fighter,partner?partner->user_data:NULL};
-    for(unsigned n=0;n<2;n++)if(fighters[n]) {
+    Fighter* fighters[16]={fighter,partner?partner->user_data:NULL};
+    unsigned actors=smb_battle.active?16:2*(1+smb_guests.count);
+    if(actors>2)for(unsigned n=0;n<actors;n++) {
+        HSD_GObj* obj=Player_GetEntityAtIndex(n/2,n%2);
+        fighters[n]=obj&&(!smb_battle.active||(smb_battle.alive&(1u<<(n/2))))?obj->user_data:NULL;
+    }
+    for(unsigned n=0;n<actors;n++)if(fighters[n]&&!fighters[n]->is_sleeping) {
         Fighter* fp=fighters[n];unsigned hits=0;
         for(unsigned i=0;i<4;i++)if(fp->x914[i].state)hits|=1u<<i;
         if(hits&&(hits!=smb_previous_hits[n]||fp->motion_id!=smb_previous_motion[n]))smb_attack[n]++;
@@ -131,8 +152,8 @@ static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
         smb_previous_hits[n]=hits;smb_previous_motion[n]=fp->motion_id;
         for(unsigned i=0;i<4;i++) {
             HitCapsule* hit=&fp->x914[i];unsigned flags=(hit->element==HitElement_Catch?16:0)|(down?32:0);
-            if((flags&16)&&hit->state)out->grab_active=1;
-            smb_hit(out,hit,0x80000000u|(n<<30)|smb_attack[n],fp->kind,flags,fp->x34_scale.y,i,fp->player_idx,fp->is_sub_fighter?1:0);
+            if(n<2&&(flags&16)&&hit->state)out->grab_active=1;
+            smb_hit(out,hit,0x80000000u|(n<<(actors>2?26:30))|smb_attack[n],fp->kind,flags,fp->x34_scale.y,i,fp->player_idx,fp->is_sub_fighter?1:0);
         }
     }
     for(unsigned i=0;i<128;i++)if(smb_items[i].item) {
@@ -150,7 +171,19 @@ static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
             memcpy(dest->rotation,&root->rotate,sizeof dest->rotation);memcpy(dest->scale,&root->scale,sizeof dest->scale);
             dest->model_flags|=((root->flags&JOBJ_HIDDEN)?1:0)|((root->flags&JOBJ_USE_QUATERNION)?2:0);
         }
-        for(unsigned h=0;h<4;h++)smb_hit(out,&item->x5D4_hitboxes[h].hit,dest->id,item->kind,flags|(item->x5D4_hitboxes[h].hit.element==HitElement_Catch?16:0),item->scl,h,dest->owner,dest->owner_sub);
+        /* Keep the render identity stable. A new swing can strike the same
+         * world target again, but its four capsules share one contact. */
+        unsigned source=dest->id,owner=dest->owner;
+        if(owner<SMB_ROYALE_SEATS)smb_items[i].last_owner=owner+1;
+        else if(smb_battle.active&&smb_items[i].last_owner)owner=smb_items[i].last_owner-1;
+        if(item->kind<35){
+            unsigned active=0;
+            for(unsigned h=0;h<4;h++)active|=!!item->x5D4_hitboxes[h].hit.state;
+            if(active&&!smb_items[i].striking)smb_items[i].attack_id=smb_next_item++;
+            smb_items[i].striking=active;
+            if(active)source=smb_items[i].attack_id;
+        }
+        for(unsigned h=0;h<4;h++)smb_hit(out,&item->x5D4_hitboxes[h].hit,source,item->kind,flags|(item->x5D4_hitboxes[h].hit.element==HitElement_Catch?16:0),item->scl,h,owner,dest->owner_sub);
     }
     if(getenv("SMB_SCENARIO")&&out->hit_count) {
         static unsigned traces;
@@ -162,7 +195,7 @@ static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
     }
 }
 int smb_embed_contact(unsigned id) {
-    for(unsigned i=0;i<128;i++)if(smb_items[i].item&&smb_items[i].id==id) {
+    for(unsigned i=0;i<128;i++)if(smb_items[i].item&&(smb_items[i].id==id||(id&&smb_items[i].attack_id==id))) {
         Item* item=smb_items[i].item;HSD_GObj* object=smb_items[i].object;
         unsigned flags=smb_item_flags(item);
         if(flags&4){itLinkArrow_Logic98_DmgDealt(object);Item_8026A8EC(object);}
@@ -206,7 +239,7 @@ int smb_embed_impact(unsigned source,unsigned index,const float* position) {
     if(source&0x80000000u) {
         owner=Player_GetEntityAtIndex(0,(source>>30)&1);
         if(owner&&!((Fighter*)owner->user_data)->is_sleeping)hit=&((Fighter*)owner->user_data)->x914[index];
-    } else for(unsigned i=0;i<128;i++)if(smb_items[i].item&&smb_items[i].id==source) {
+    } else for(unsigned i=0;i<128;i++)if(smb_items[i].item&&(smb_items[i].id==source||(source&&smb_items[i].attack_id==source))) {
         hit=&smb_items[i].item->x5D4_hitboxes[index].hit;break;
     }
     if(!hit||!owner)return -1;

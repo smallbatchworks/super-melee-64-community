@@ -23,7 +23,7 @@ static int smb_actor_cylinder_touches(Fighter* fp,const SmbHit* hit) {
     return 0;
 }
 int smb_embed_actor_world_hit(unsigned seat,unsigned sub,const SmbHit* hit,unsigned flags) {
-    if(!ready||seat>3||sub>1||!hit||flags>15||!smb_net_hit_valid(hit))return -1;
+    if(!ready||seat>=(smb_battle.active?SMB_ROYALE_SEATS:4)||sub>1||!hit||(flags&~(15u|SMB_ACTOR_COLD_WATER_BOUNCE))||!smb_net_hit_valid(hit))return -1;
     HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(!object)return 0;
     Fighter* fp=object->user_data;
     if(fp->is_sleeping||smb_native_remote_controlled(fp)||fp->stamina_dead||fp->x1988||fp->x198C||fp->x221A_b5||fp->x2226_b4||(fp->is_metal&&!(flags&8)))return 0;
@@ -31,7 +31,7 @@ int smb_embed_actor_world_hit(unsigned seat,unsigned sub,const SmbHit* hit,unsig
     if(flags&8)return 3; /* Contact query for fatal interactions, no hit state. */
     if(flags&2) {
         const float push[3]={0,hit->damage,0};
-        smb_native_lava_bounce(fp,push);
+        smb_native_lava_bounce(fp,push,(flags&SMB_ACTOR_COLD_WATER_BOUNCE)!=0);
         return 1;
     }
     int shield=ftLib_IsShielding(object);

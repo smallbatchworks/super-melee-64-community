@@ -58,10 +58,12 @@ static float smb_native_lava_steer(Fighter* fp,const SmbInput* command)
     return blend*(1.f - .73f*severity);
 }
 
-static void smb_native_lava_bounce(Fighter* fp,const float* push)
+static void smb_native_lava_bounce(Fighter* fp,const float* push,int cold_water)
 {
     HSD_GObj* object = fp->gobj;
-    float damage = push[1];
+    float damage = push[1]*(cold_water?.5f:1.f);
+    // Bounce height scales with launch speed squared at a fixed gravity.
+    float ascent = cold_water?.70710678f:1.f;
     smb_native_grab_interrupt(fp);
     fp->x8c_kb_vel = fp->xD4_unk_vel = fp->x98_atk_shield_kb = (Vec3){0};
     fp->xF0_ground_kb_vel = fp->xF4_ground_attacker_shield_kb_vel = fp->gr_vel = 0.f;
@@ -73,7 +75,7 @@ static void smb_native_lava_bounce(Fighter* fp,const float* push)
             m3d_SetLane(fp,push[0],push[2]);
             fp->facing_dir = 1;
         }
-        fp->self_vel = (Vec3){escape?3.2f:0.f,4.2f,0};
+        fp->self_vel = (Vec3){escape?3.2f:0.f,4.2f*ascent,0};
         return;
     }
 
@@ -99,7 +101,7 @@ static void smb_native_lava_bounce(Fighter* fp,const float* push)
     ftCo_8008DCE0(object,ftCo_MS_DamageFlyHi,0);
     /* Keep the arc mostly vertical at low damage. At high damage, the
      * sideways launch outruns the reduced steering for the early bounce. */
-    fp->x8c_kb_vel = (Vec3){escape?3.2f:1.12f + 2.08f*severity,3.65f + 1.15f*severity,0};
+    fp->x8c_kb_vel = (Vec3){escape?3.2f:1.12f + 2.08f*severity,(3.65f + 1.15f*severity)*ascent,0};
     fp->mv.co.damage.x0 = (int)(9.f + 20.f*severity);
     fp->input_cb = smb_native_lava_input;
     fp->anim_cb = smb_native_lava_anim;

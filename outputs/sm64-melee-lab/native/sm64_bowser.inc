@@ -138,14 +138,14 @@ static int smb_bowser_hit_region(const SmbHit* hit,const struct Object* boss) {
      * the hit point along Bowser's facing, including a projectile's sweep. */
     volume.oPosX=boss->oPosX+95.f*x*scale;volume.oPosZ=boss->oPosZ+95.f*z*scale;
     volume.oPosY=boss->oPosY+64.f*scale;
-    volume.hitboxRadius=197.f*scale;volume.hitboxHeight=280.f*scale;
+    volume.hitboxRadius=212.f*scale;volume.hitboxHeight=294.f*scale;
     if(smb_touch(hit,&volume)) {
         float front=(hit->end[0]*10.f-boss->oPosX)*x+(hit->end[2]*10.f-boss->oPosZ)*z;
         if(front>=-32.f*scale)return 1;
     }
     volume.oPosX=boss->oPosX-93.f*x*scale;volume.oPosZ=boss->oPosZ-93.f*z*scale;
     volume.oPosY=boss->oPosY+82.f*scale;
-    volume.hitboxRadius=206.f*scale;volume.hitboxHeight=238.f*scale;
+    volume.hitboxRadius=219.f*scale;volume.hitboxHeight=248.f*scale;
     if(smb_touch(hit,&volume))return 2;
     volume.oPosX=boss->oPosX-249.f*x*scale;volume.oPosZ=boss->oPosZ-249.f*z*scale;
     volume.oPosY=boss->oPosY+10.f*scale;
@@ -166,12 +166,14 @@ static int smb_bowser_apply_hit(struct Object* boss,const SmbHit* hit,unsigned p
     int projectile=(hit->flags&1)!=0;
     int light_projectile=projectile&&((hit->flags&SMB_HIT_LIGHT_PROJECTILE)||
         (!(hit->flags&2)&&hit->damage<11.f&&hit->base<30));
+    if(region==2&&!projectile&&peer<SMB_ROYALE_SEATS&&
+       (royale.state==R_BOSS||peer<=adventure_party.count))smb_shell_hit(peer,hit->owner_sub,boss,1);
     int guarded=region==2&&light_projectile;
     float resistance=region==2?(guarded?.20f:projectile?.62f:.76f):1.f;
     unsigned health=smb_bowser_remaining(boss);
     unsigned damage=(unsigned)ceilf(4.f*hit->damage*resistance);
     unsigned remaining=damage<health?health-damage:0;
-    if(!peer) {
+    if(!peer||royale.state==R_BOSS) {
         if(embedded_impact){float point[3]={hit->end[0],hit->end[1],hit->end[2]};embedded_impact(hit->source,hit->index,point);}
         if(projectile&&embedded_contact)embedded_contact(hit->source);
     }
@@ -189,6 +191,7 @@ static int smb_bowser_apply_hit(struct Object* boss,const SmbHit* hit,unsigned p
         }
     }
     damage=health-remaining;
+    if(royale.state==R_BOSS&&(unsigned)peer<8)royale.p[peer].boss_damage+=damage*.25f;
     smb_bowser_set_remaining(boss,remaining);
     if(!remaining) {
         boss->oHealth=0;boss->oAction=SMB_BOSS_DEAD;
@@ -221,7 +224,7 @@ static void smb_bowser_combat(struct Object* boss) {
     if(!smb_bowser_authority(boss)||!smb_bowser_vulnerable(boss)||
        !(boss->oSmbBowserStamina&SMB_BOSS_READY)||!smb_bowser_remaining(boss)||
        smb_attack_clock<smb_bowser.next_hit)return;
-    for(unsigned i=0;i<snapshot.hit_count;i++)if(!snapshot.hit[i].owner&&smb_bowser_apply_hit(boss,&snapshot.hit[i],0))return;
+    for(unsigned i=0;i<snapshot.hit_count;i++)if((snapshot.hit[i].owner<=adventure_party.count||(royale.state==R_BOSS&&snapshot.hit[i].owner<8))&&smb_bowser_apply_hit(boss,&snapshot.hit[i],snapshot.hit[i].owner))return;
 #ifdef SMB_COOP_CAMPAIGN
     for(unsigned peer=1;peer<16;peer++) {
         if(!smb_coop_scene_peer(peer)||frames-coop_native_frames[peer].hit_at>5)continue;
@@ -245,7 +248,7 @@ static int smb_bowser_mine_contact(struct Object* mine,const SmbHit* hit,unsigne
         /* Leave the mine armed for Bowser's native overlap check. */
         smb_bowser.mine=1;
     } else mine->oInteractStatus|=INT_STATUS_HIT_MINE;
-    if(!peer&&(hit->flags&1)&&embedded_contact)embedded_contact(hit->source);
+    if((!peer||royale.state==R_BOSS)&&(hit->flags&1)&&embedded_contact)embedded_contact(hit->source);
     return 1;
 }
 static void smb_bowser_attack_mine(struct Object* mine) {
@@ -254,7 +257,7 @@ static void smb_bowser_attack_mine(struct Object* mine) {
     if(!boss||smb_bowser.generation!=world_generation||!(boss->activeFlags&ACTIVE_FLAG_ACTIVE)||
        !smb_bowser_authority(boss)||boss->oAction==SMB_BOSS_DEAD)return;
     for(unsigned i=0;i<snapshot.hit_count;i++)
-        if(!snapshot.hit[i].owner&&smb_bowser_mine_contact(mine,&snapshot.hit[i],0))return;
+        if((snapshot.hit[i].owner<=adventure_party.count||(royale.state==R_BOSS&&snapshot.hit[i].owner<8))&&smb_bowser_mine_contact(mine,&snapshot.hit[i],snapshot.hit[i].owner))return;
 #ifdef SMB_COOP_CAMPAIGN
     for(unsigned peer=1;peer<16;peer++) {
         if(!smb_coop_scene_peer(peer)||frames-coop_native_frames[peer].hit_at>5)continue;

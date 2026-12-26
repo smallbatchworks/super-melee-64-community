@@ -135,12 +135,86 @@ def stamina_bowser_hud_source(text):
     return 'int smb_host_bowser_health(void);\nint smb_host_bowser_hud_row(void);\n'+before+camera+after
 
 
+def restore_snowman_pond_collision(source):
+    # Previously prepared Classic worktrees may still have the swim override.
+    import re
+    return re.sub(r"\n            /\* SMB_SNOWMAN_POND:.*?\n            \}\n",
+                  "\n", source, count=1, flags=re.S)
+
+
+def royale_world_sources(read):
+    """Keep story interactions, boss AI and the adventure HUD out of local fights."""
+    terrain="src/engine/surface_load.c"
+    result={terrain: restore_snowman_pond_collision(read(terrain))}
+    # Skip the entire act selector script, including its transition and input
+    # loop. Keep course bookkeeping and the normal Adventure path intact.
+    level='src/game/level_update.c'
+    s=read(level)
+    if 'SMB ROYALE direct' not in s:
+        anchor='        disable_warp_checkpoint();\n    }'
+        at=s.index(anchor,s.index('s32 lvl_set_current_level('))+len(anchor)
+        s=s[:at]+r'''
+    extern int smb_royale_live(void);
+    if (smb_royale_live()) {
+        gCurrActNum = 1;
+        fprintf(stderr, "SMB ROYALE direct level=%d act=1\n", gCurrLevelNum);
+        return 0;
+    }'''+s[at:]
+        s='#include <stdio.h>\n'+s
+    # Hidden Mario can cross a death plane while spectating a launched
+    # fighter. Only the battle director may spend a stock or change maps.
+    if 'SMB_ROYALE_NO_DEATH_WARP' not in s:
+        anchor='s16 level_trigger_warp(struct MarioState *m, s32 warpOp) {'
+        assert anchor in s
+        s=s.replace(anchor,anchor+"""
+    /* SMB_ROYALE_NO_DEATH_WARP */
+    extern int smb_royale_live(void);
+    if ((warpOp == WARP_OP_DEATH || warpOp == WARP_OP_WARP_FLOOR) && smb_royale_live()) return 0;""",1)
+    result[level]=s
+    for name in ('src/game/mario.c','src/game/hud.c','src/game/behaviors/bowser.inc.c'):
+        s=read(name)
+        if name.endswith('bowser.inc.c'):
+            if 'smb_royale_hold_boss' not in s:
+                anchor='void bhv_bowser_loop(void) {'
+                assert anchor in s
+                s=s.replace(anchor,anchor+"""
+    extern int smb_royale_hold_boss(void);
+    if(smb_royale_hold_boss()){
+        o->header.gfx.node.flags |= GRAPH_RENDER_INVISIBLE;
+        o->oIntangibleTimer=-1;
+        o->oTimer=0;
+        return;
+    }
+    extern int smb_royale_live(void);
+    if(smb_royale_live() && (o->header.gfx.node.flags & GRAPH_RENDER_INVISIBLE)){
+        o->header.gfx.node.flags &= ~GRAPH_RENDER_INVISIBLE;
+        o->oIntangibleTimer=0;
+    }""",1)
+        elif 'smb_royale_live' not in s:
+            if name.endswith('mario.c'):
+                for call in ('mario_handle_special_floors(gMarioState);','mario_process_interactions(gMarioState);'):
+                    s=s.replace(call,'if(!smb_royale_live()) '+call)
+            else:
+                s=s.replace('void render_hud(void) {','void render_hud(void) {\n    if(smb_royale_live())return;',1)
+            s='int smb_royale_live(void);\n'+s
+        if name.endswith('mario.c') and 'SMB_ROYALE_VOID_FRAME' not in s:
+            # Coop checks for a null floor before dispatching the host, unlike Classic.
+            anchor='if (gMarioState->floor == NULL && gMarioState->action != ACT_DEBUG_FREE_MOVE) {'
+            if anchor in s:
+                s=s.replace(anchor,anchor+"""
+            /* SMB_ROYALE_VOID_FRAME: let the match keep ticking over the void. */
+            if (!gMarioState->playerIndex && smb_royale_live()) smb_host_frame(gMarioState);""",1)
+        result[name]=s
+    return result
+
+
 def world_repair_sources(read):
     result=fighter_shadow_sources(read)
     bowser='src/game/behaviors/bowser.inc.c'
     result[bowser]=stamina_bowser_source(read(bowser))
     hud='src/game/hud.c'
     result[hud]=stamina_bowser_hud_source(read(hud))
+    result.update(royale_world_sources(lambda name: result[name] if name in result else read(name)))
     name='src/engine/behavior_script.c';s=read(name)
     declaration='struct Object;\nint smb_host_inhale_update_object(struct Object*);\n'
     if declaration not in s:

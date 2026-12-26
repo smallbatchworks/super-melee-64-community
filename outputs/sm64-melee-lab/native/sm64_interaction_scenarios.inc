@@ -146,7 +146,13 @@ static int smb_repair4_test(struct MarioState* m,const char* test) {
             for(unsigned k=0;k<3;k++)hit.start[k]=hit.end[k]=(lo[k]+hi[k])*.05f;
             hit.start[1]=hit.end[1]=(hi[1]+30)*.1f;
             if(!smb_whomp_touch(&hit,o)){fprintf(stderr,"SMB HOST FAIL Whomp exposed slab not reachable\n");exit(2);}
-            int action=o->oAction;o->oAction=2;if(smb_whomp_touch(&hit,o)){fprintf(stderr,"SMB HOST FAIL Whomp guarded vulnerability\n");exit(2);}o->oAction=action;
+            if(cycle!=1){
+                o->oAction=o->oBehParams2ndByte?2:1;o->oFaceAnglePitch=0;
+                hit.start[0]=hit.end[0]=o->oPosX*.1f;
+                hit.start[1]=hit.end[1]=(o->oPosY+95)*.1f;
+                hit.start[2]=hit.end[2]=o->oPosZ*.1f;
+                if(!smb_whomp_touch(&hit,o)){fprintf(stderr,"SMB HOST FAIL upright Whomp unreachable\n");exit(2);}
+            }
             snapshot.hit_count=1;snapshot.hit[0]=hit;smb_host_apply_hits();snapshot=saved;
             fprintf(stderr,"SMB WHOMP STRIKE cycle=%u projectile=%d health=%d\n",cycle,!!(hit.flags&1),o->oHealth);
         }
@@ -288,6 +294,17 @@ static int smb_followup_test(struct MarioState* m,const char* test) {
         static unsigned t;if(frames<30)return 1;t++;
         if(t==1){m->pos[0]=-1328;m->pos[2]=4664;m->pos[1]=find_floor(m->pos[0],1000,m->pos[2],&m->floor)+3;m->floorHeight=m->pos[1]-3;memset(m->vel,0,sizeof m->vel);set_mario_action(m,ACT_IDLE,0);active=0;}
         if(t==8){struct Object* star=spawn_object_abs_with_rot(gMarioObject,0,MODEL_STAR,bhvStar,m->pos[0],m->pos[1]+180,m->pos[2],0,0,0);star->parentObj=star;star->oInteractionSubtype|=INT_SUBTYPE_NO_EXIT;}
+        if(getenv("SMB_STAR_MOVE_TEST")) {
+            static int danced;
+            if(m->action==ACT_STAR_DANCE_NO_EXIT)danced=1;
+            if(danced&&!interaction_placed&&m->action==ACT_IDLE) {
+                float cpu[3]={m->pos[0]*.1f-100,m->pos[1]*.1f+2,m->pos[2]*.1f};
+                if(!embedded_npc_add||embedded_npc_add(1,2,0,1,cpu)) {
+                    fprintf(stderr,"SMB HOST FAIL post-star CPU fixture\n");exit(2);
+                }
+                interaction_placed=frames;
+            }
+        }
         if(t%4==0)fprintf(stderr,"SMB ENTRY STAR tick=%u action=%08x y=%.3f vy=%.3f\n",t,m->action,m->pos[1],m->vel[1]);
         return 1;
     }
@@ -393,6 +410,8 @@ static int smb_followup_test(struct MarioState* m,const char* test) {
 }
 static int smb_interaction_test(void) {
     const char* s=getenv("SMB_SCENARIO");
+    if(s&&getenv("SMB_SMOKE")&&(!strcmp(s,"mirror-room-stairs")||!strcmp(s,"castle-reflection")||!strcmp(s,"snowman-gust")||!strcmp(s,"snowman-pond")))return 1;
+    if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"snowman-movement"))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"pichu-audio"))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"haunt-elevator"))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"world-inhale"))return 1;
@@ -418,10 +437,92 @@ static int smb_interaction_test(void) {
 static void smb_world_interaction_test(struct MarioState* m) {
     if(!smb_interaction_test())return;
     const char* test=getenv("SMB_SCENARIO");int bowser=!strcmp(test,"bowser");
+    if(!strcmp(test,"snowman-pond")){
+        if(gCurrLevelNum!=LEVEL_SL||frames<25)return;
+        if(!interaction_placed){
+            struct Surface* floor=NULL;
+            float water=find_water_level(0,-4900);
+            float bed=find_floor(0,water,-4900,&floor);
+            if(!smb_snowman_burning_water(floor)||water<=bed){
+                fprintf(stderr,"SMB HOST FAIL snowman pond water=%.1f floor=%.1f type=%d\n",
+                        water,bed,floor?floor->type:-1);
+                exit(2);
+            }
+            vec3f_set(m->pos,0,bed+24,-4900);
+            memset(m->vel,0,sizeof m->vel);
+            m->waterLevel=water;
+            set_mario_action(m,ACT_FREEFALL,0);
+            active=0;interaction_placed=frames;
+        }else if(frames==interaction_placed+14){
+            if(snapshot.percent<12||snapshot.percent>18.1f){
+                fprintf(stderr,"SMB HOST FAIL snowman pond damage=%.2f\n",snapshot.percent);
+                exit(2);
+            }
+            fprintf(stderr,"SMB SNOWMAN POND moderated damage=%.2f\n",snapshot.percent);
+        }
+        return;
+    }
+    if(!strcmp(test,"snowman-movement")) {
+        if(gCurrLevelNum!=LEVEL_SL||frames<25)return;
+        if((frames-25)%60==0) {
+            vec3f_set(m->pos,5422.09f,1024.f,-64.34f);
+            memset(m->vel,0,sizeof m->vel);
+            m->faceAngle[1]=0;
+            set_mario_action(m,ACT_IDLE,0);
+            active=0;interaction_placed=frames;
+        }
+        return;
+    }
+    if(!strcmp(test,"snowman-gust")) {
+        static unsigned placed,fired;
+        static float start_x;
+        if(gCurrLevelNum!=LEVEL_SL||frames<25)return;
+        if(!placed) {
+            struct Surface* floor=NULL;
+            float y=find_floor(1100.f,3500.f,1164.f,&floor);
+            if(!floor){fprintf(stderr,"SMB HOST FAIL snowman bridge fixture\n");exit(2);}
+            vec3f_set(m->pos,1100.f,y,1164.f);m->floor=floor;m->floorHeight=y;
+            set_mario_action(m,ACT_IDLE,0);active=0;placed=frames;
+            return;
+        }
+        if(!fired&&frames>=placed+12&&active) {
+            struct Object* gust=spawn_object_with_scale(m->marioObj,MODEL_MIST,bhvStrongWindParticle,1.f);
+            if(!gust){fprintf(stderr,"SMB HOST FAIL snowman gust allocation\n");exit(2);}
+            gust->oPosX=m->pos[0]-80.f;gust->oPosY=m->pos[1]+24.f;gust->oPosZ=m->pos[2];
+            gust->oMoveAngleYaw=0x4000;gust->oForwardVel=160.f;
+            gust->oTimer=1;gust->oOpacity=100;
+            start_x=m->pos[0];fired=1;
+        }
+        if(fired==1&&m->action==ACT_GETTING_BLOWN&&m->pos[0]>start_x+90.f) {
+            fprintf(stderr,"SMB SNOWMAN GUST TEST launch=1 displacement=%.1f\n",m->pos[0]-start_x);
+            fired=2;
+        }
+        return;
+    }
     if(!strcmp(test,"basement-stairs")){
         if(!interaction_placed&&frames>=25&&gCurrLevelNum==LEVEL_CASTLE&&m->area->index==1){
             vec3f_set(m->pos,-1072.f,-844.f,43.f);
             set_mario_action(m,ACT_IDLE,0);active=0;interaction_placed=1;
+        }
+        return;
+    }
+    if(!strcmp(test,"mirror-room-stairs")||!strcmp(test,"castle-reflection")) {
+        static int warped;
+        if(gCurrLevelNum!=LEVEL_CASTLE)return;
+        if(m->area->index!=2) {
+            if(!warped) {
+                extern void initiate_warp(s16,s16,s16,s32);
+                initiate_warp(LEVEL_CASTLE,2,0,0);active=0;warped=1;
+            }
+            return;
+        }
+        if(!interaction_placed&&frames>=25) {
+            int reflection=!strcmp(test,"castle-reflection");
+            float x=reflection?3560.f:2150.f,y=reflection?1408.f:1203.f;
+            vec3f_set(m->pos,x,y,1826.f);
+            m->faceAngle[1]=0x4000;
+            memset(m->vel,0,sizeof m->vel);
+            set_mario_action(m,ACT_IDLE,0);active=0;interaction_placed=frames;
         }
         return;
     }
@@ -1340,6 +1441,10 @@ static int smb_interaction_input(struct MarioState* m,SmbInput* cmd) {
         cmd->stick_x=frames>=30?-.8914f*speed:0;cmd->stick_y=frames>=30?.4533f*speed:0;
         if(getenv("SMB_WALL_REBIRTH")){cmd->stick_x=cmd->stick_y=0;if(frames>=150&&frames<152)cmd->buttons=0x400;}
         if(getenv("SMB_WALL_STOP")&&frames>=100)cmd->stick_x=cmd->stick_y=0;
+        if(getenv("SMB_WALL_AIR_TEST")){
+            if(frames>=65&&frames<69)cmd->buttons=0x400;
+            if(frames>=74){cmd->stick_x=.4533f;cmd->stick_y=.8914f;}
+        }
         return 1;
     }
     if(!strcmp(test,"carry-hard-landing")){cmd->buttons=smb_hard_land_test_tick>=90&&smb_hard_land_test_tick<93?0x100:0;cmd->stick_x=cmd->stick_y=cmd->look_x=cmd->look_y=0;return 1;}
@@ -1372,7 +1477,19 @@ static int smb_interaction_input(struct MarioState* m,SmbInput* cmd) {
         if(frames>=50&&frames<125){float angle=(frames-50)*6.28318530718f/45.f;cmd->stick_x=.85f*sinf(angle);cmd->stick_y=.85f*cosf(angle);}return 1;
     }
     if(!strcmp(test,"tails-speed")){cmd->buttons=0;cmd->camera_yaw=0;cmd->stick_x=frames>=30&&frames<55?.6f:0;cmd->stick_y=0;return 1;}
-    if(!strcmp(test,"entry-star")){cmd->buttons=(frames==40||frames==41)?0x400:0;cmd->stick_x=cmd->stick_y=0;return 1;}
+    if(!strcmp(test,"entry-star")){
+        cmd->buttons=(frames==40||frames==41)?0x400:0;cmd->stick_x=cmd->stick_y=0;
+        if(getenv("SMB_STAR_MOVE_TEST")&&interaction_placed) {
+            unsigned elapsed=frames-interaction_placed;
+            cmd->camera_yaw=0;
+            if(elapsed>=6&&elapsed<24)cmd->stick_x=1;
+            if(elapsed>=35&&elapsed<53)cmd->stick_x=-1;
+            if(elapsed==6||elapsed==24||elapsed==35||elapsed==53)
+                fprintf(stderr,"SMB POST STAR MOVE kind=%u tick=%u x=%.2f z=%.2f grounded=%u\n",
+                    snapshot.kind,elapsed,m->pos[0],m->pos[2],snapshot.grounded);
+        }
+        return 1;
+    }
     if(!strcmp(test,"entry-roster")){cmd->buttons=0;cmd->stick_x=cmd->stick_y=0;return 1;}
     if(!strncmp(test,"repair3-",8)){
         cmd->buttons=0;cmd->stick_x=cmd->stick_y=0;
@@ -1438,6 +1555,54 @@ static int smb_interaction_input(struct MarioState* m,SmbInput* cmd) {
     if(!strcmp(test,"bobomb-floor"))return 1;
     if(!strcmp(test,"carry-walk")&&getenv("SMB_CARRY_ROSTER"))return 1;
     if(!strcmp(test,"king-carry")||!strcmp(test,"door-pose")||!strcmp(test,"tree-pose")||!strcmp(test,"enemy-damage"))return 1;
+    if(!strcmp(test,"mirror-room-stairs")||!strcmp(test,"castle-reflection")) {
+        static unsigned top;
+        cmd->stick_x=cmd->stick_y=0;cmd->buttons=0;
+        if(!interaction_placed)return 1;
+        unsigned elapsed=frames-interaction_placed;
+        if(!strcmp(test,"castle-reflection")) {
+            if(!elapsed) {
+                cmd->flags|=SMB_ENV_RESUME_FACING;
+                cmd->platform_yaw=1.5707963268f;
+            }
+            if(getenv("SMB_MIRROR_SHIELD_TEST")){
+                if(elapsed>=32&&elapsed<120)cmd->buttons=0x20;
+            }else if(getenv("SMB_MIRROR_DK_TEST")){
+                if(elapsed==28)cmd->buttons=0x200;
+            }else if(getenv("SMB_MIRROR_ATTACK_TEST")) {
+                if(elapsed==27||elapsed==75)cmd->buttons=0x200;
+                if(elapsed>=55&&elapsed<61)cmd->stick_x=-.7f;
+                if(elapsed>=99&&elapsed<106)cmd->stick_x=.7f;
+            } else if(elapsed>=28&&elapsed<32)cmd->buttons=0x400;
+            return 1;
+        }
+        cmd->camera_yaw=-1.5707963268f;
+        if(!top&&m->pos[0]>2490.f&&m->pos[1]>=1407.f){top=frames;fprintf(stderr,"SMB MIRROR STAIRS UP frame=%u grounded=%u\n",frames,snapshot.grounded);}
+        if(!top)cmd->stick_y=.75f;
+        else if(m->pos[0]>2140.f)cmd->stick_y=-.75f;
+        if(top&&m->pos[0]<=2140.f&&m->pos[1]<=1204.f&&snapshot.grounded&&elapsed%8==0)
+            fprintf(stderr,"SMB MIRROR STAIRS DOWN frame=%u grounded=1\n",frames);
+        if(elapsed==125&&(!top||m->pos[0]>2140.f||m->pos[1]>1204.f)) {
+            fprintf(stderr,"SMB HOST FAIL mirror stairs x=%.1f y=%.1f z=%.1f top=%u\n",m->pos[0],m->pos[1],m->pos[2],top);
+            exit(2);
+        }
+        return 1;
+    }
+    if(!strcmp(test,"snowman-gust")){
+        cmd->stick_x=cmd->stick_y=0;cmd->buttons=0;
+        return 1;
+    }
+    if(!strcmp(test,"snowman-movement")){
+        cmd->stick_x=cmd->stick_y=0;cmd->buttons=0;cmd->camera_yaw=0;
+        if(!interaction_placed)return 1;
+        unsigned elapsed=frames-interaction_placed,phase=(interaction_placed-25)/60;
+        if(elapsed<42&&elapsed>=10)cmd->stick_x=phase%2?-1.f:1.f;
+        if(phase>=2&&elapsed>=10&&elapsed<13)cmd->buttons=0x400;
+        if(elapsed>=9&&elapsed<=42)
+            fprintf(stderr,"SMB SNOWMAN MOVE phase=%u tick=%u x=%.2f y=%.2f z=%.2f grounded=%u\n",
+                phase,elapsed,m->pos[0],m->pos[1],m->pos[2],snapshot.grounded);
+        return 1;
+    }
     if(!strcmp(test,"castle-stairs")) {
         static unsigned began,state,last_phase=~0u;float nx=1,nz=0,px=-4069,pz=-459.5f;
         static const unsigned roster[]={8,2,0,1,4,5,6,19,11,12,14,13,16,17,15,10,7,9,18,21,22,20,24,3,25,23,34,35,36,37,38,39,40};

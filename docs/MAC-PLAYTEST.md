@@ -1,15 +1,16 @@
-# Apple Silicon playtest · Community Beta 2
+# Apple Silicon playtest · Community 0.8.0 beta 1
 
-**[Get the Mac preview](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.7.0-beta.2)** · [Install guide](https://github.com/smallbatchworks/super-melee-64-community#install-the-macos-preview) · [Share results](https://github.com/smallbatchworks/super-melee-64-community/discussions/1)
+**[Get the Mac preview](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.8.0-beta.1)** · [Install guide](https://github.com/smallbatchworks/super-melee-64-community#install-the-macos-preview) · [Share results](https://github.com/smallbatchworks/super-melee-64-community/discussions/1)
 
 Use macOS 15 or later on an Apple Silicon Mac. Start with the installed **Super Melee 64 Community** app. Use your own US SM64 ROM and USA Rev 2 Melee disc image during setup. Back up saves before updating. No developer access is needed to play.
 
 ## Five-minute check
 
-1. Launch the game. Check that the roster, fighter portraits, music and controls load. Try a slow trigger squeeze, then hold it. Expect one mode change.
-2. Start an adventure. On the sun tile inside Peach’s Castle, open the Fighter Room. Change fighter and costume, confirm, then walk and jump.
-3. Enter Bob-omb Battlefield. Pause, rotate the camera, use Z to toggle menus and resume. Note any freezes or visual glitches.
-4. Quit normally. Hold Option while reopening the app, switch between Classic and Smooth and repeat. Each mode keeps its own saves.
+1. Launch the game. Check that the roster, fighter portraits, music and controls load. Open Royale. Check the title artwork, open Match Setup with RB and set a three-minute match.
+2. Start Arena Smash on Fire Sea. Check the radar, controls and audio after Go. Pause, switch focus and open Fighter Stats.
+3. Start an adventure. On the sun tile inside Peach’s Castle, open the Fighter Room. Change fighter and costume, confirm, then walk and jump.
+4. Enter Bob-omb Battlefield. Pause, rotate the camera, use Z to toggle menus and resume. Note any freezes or visual glitches.
+5. Quit normally. Hold Option while reopening the app, switch between Classic and Smooth and repeat. Each mode keeps its own saves.
 
 If setup fails before the game opens, report the stage and the error in your own words. The optional check below requires an installed app.
 

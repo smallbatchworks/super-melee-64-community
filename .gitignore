@@ -29,6 +29,8 @@
 !/media/
 /media/*
 !/media/*.svg
+!/media/royale-080/
+!/media/royale-080/*.png
 !/installer/
 /installer/*
 !/installer/Install Community Patch.cmd

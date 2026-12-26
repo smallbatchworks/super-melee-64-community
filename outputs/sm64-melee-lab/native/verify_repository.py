@@ -26,6 +26,9 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
 # Project-created title illustrations and in-game screenshots, by exact path.
 MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
             ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
+MENU_ART.update('media/royale-080/' + name + '.png' for name in
+                ('title', 'roster', 'arena-select', 'item-switch', 'course', 'hands',
+                 'bowser', 'shared-win', 'fighter-stats', 'local-play', 'arena'))
 MAX_BYTES = 16 * 1024 * 1024
 TEXT_SUFFIXES = {'.md', '.txt', '.py', '.c', '.cpp', '.h', '.inc', '.m', '.patch',
                  '.json', '.lua', '.html', '.svg', '.swift', '.ps1', '.cmd',

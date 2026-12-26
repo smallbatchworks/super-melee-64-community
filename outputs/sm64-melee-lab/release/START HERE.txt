@@ -93,8 +93,14 @@ it, and run Install Community Patch.cmd. Select the two original game files
 when prompted. Open Super Melee 64 Community from the Start menu after setup.
 Back up your saves before installing an update.
 
-CHARACTER SELECT
-Each launch starts with a random fighter. Squeeze LT or RT to cycle modes.
+TITLE AND ROYALE
+Choose Adventure or Royale on the title screen. View / F1 opens About.
+On the Royale roster, use LB / M for the mode and RB / F3 for Match Setup.
+RT / Right Shift shuffles CPUs. Press Start / Enter to select a stage.
+See docs/MELEE-ROYALE.md for all three modes, shortcuts and win conditions.
+
+ADVENTURE CHARACTER SELECT
+A random fighter greets you. Squeeze LT or RT to cycle Adventure settings.
 Hold D-pad left or right to scroll through starting locations. The mouse
 wheel cycles the setting under the glove.
 

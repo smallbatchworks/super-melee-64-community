@@ -34958,17 +34958,20 @@ index 2603a1b48eddf8661b91dd19624509dff0e8162b..a01c6088f6ef0f2f0c70f93414ba4239
 +    assert(!smb_coop_campaign_request_cpu(2,7)&&smb_coop_campaign_take_spawn(outgoing));
 +    assert(outgoing[0]==UINT32_MAX-1&&outgoing[1]==2&&outgoing[2]==7);
 diff --git a/outputs/sm64-melee-lab/native/verify_repository.py b/outputs/sm64-melee-lab/native/verify_repository.py
-index 9f6445b3517063435a8e60c04663a812f05803b4..30532e7559b4d6a1b2cad230e73cb202f8343353 100644
+index 9f6445b3517063435a8e60c04663a812f05803b4..1277fe4893ffab1630a10a10046831f5245a2cbe 100644
 --- a/outputs/sm64-melee-lab/native/verify_repository.py
 +++ b/outputs/sm64-melee-lab/native/verify_repository.py
-@@ -25,0 +26,3 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
+@@ -25,0 +26,6 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
 +# Project-created title illustrations and in-game screenshots, by exact path.
 +MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
 +            ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
-@@ -154 +157 @@ def file_findings(data, path, terms):
++MENU_ART.update('media/royale-080/' + name + '.png' for name in
++                ('title', 'roster', 'arena-select', 'item-switch', 'course', 'hands',
++                 'bowser', 'shared-win', 'fighter-stats', 'local-play', 'arena'))
+@@ -154 +160 @@ def file_findings(data, path, terms):
 -    if path == PNG:
 +    if path == PNG or path in MENU_ART:
-@@ -206 +209 @@ def audit(root, terms=(), history=True):
+@@ -206 +212 @@ def audit(root, terms=(), history=True):
 -        actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}
 +        actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
 diff --git a/outputs/sm64-melee-lab/native/verify_roster_edges.py b/outputs/sm64-melee-lab/native/verify_roster_edges.py
@@ -35078,7 +35081,7 @@ index 45ea063d7d37440e6e695fb26230bedcb78cdf4b..7f7de1fd0ca836f86a6f8936b7b3c23f
 -exec /usr/bin/open "Super Melee 64.app"
 +exec /usr/bin/open "Super Melee 64 Community.app"
 diff --git a/outputs/sm64-melee-lab/release/START HERE.txt b/outputs/sm64-melee-lab/release/START HERE.txt
-index 888d629b6d1932cad2d78dbaec4081d3fd90d4b2..be96d3b105b003598239f4b0dea8dee6d092a587 100644
+index 888d629b6d1932cad2d78dbaec4081d3fd90d4b2..46860a4847855167409ffa69abca6d6272f2ba7b 100644
 --- a/outputs/sm64-melee-lab/release/START HERE.txt	
 +++ b/outputs/sm64-melee-lab/release/START HERE.txt	
 @@ -1 +1 @@
@@ -35102,7 +35105,7 @@ index 888d629b6d1932cad2d78dbaec4081d3fd90d4b2..be96d3b105b003598239f4b0dea8dee6
 +Hold Option while opening the game to change Classic or Smooth mode, resolution,
 +fullscreen and menu quit settings. Classic and Smooth have separate saves.
 +
-@@ -90,20 +91,9 @@ WINDOWS — NATIVE x64 WINDOWS 10/11 BETA
+@@ -90,20 +91,15 @@ WINDOWS — NATIVE x64 WINDOWS 10/11 BETA
 -1. Download the Windows Setup.exe from the release page and run it.
 -2. Install for your account. Open Super Melee 64 from the Start menu.
 -3. Drag in your original game files, or choose them, then Install / Resume.
@@ -35128,11 +35131,17 @@ index 888d629b6d1932cad2d78dbaec4081d3fd90d4b2..be96d3b105b003598239f4b0dea8dee6
 +when prompted. Open Super Melee 64 Community from the Start menu after setup.
 +Back up your saves before installing an update.
 +
-+CHARACTER SELECT
-+Each launch starts with a random fighter. Squeeze LT or RT to cycle modes.
++TITLE AND ROYALE
++Choose Adventure or Royale on the title screen. View / F1 opens About.
++On the Royale roster, use LB / M for the mode and RB / F3 for Match Setup.
++RT / Right Shift shuffles CPUs. Press Start / Enter to select a stage.
++See docs/MELEE-ROYALE.md for all three modes, shortcuts and win conditions.
++
++ADVENTURE CHARACTER SELECT
++A random fighter greets you. Squeeze LT or RT to cycle Adventure settings.
 +Hold D-pad left or right to scroll through starting locations. The mouse
 +wheel cycles the setting under the glove.
-@@ -178,2 +168,2 @@ No complete 120-star, sixteen-person or real Windows playthrough is claimed.
+@@ -178,2 +174,2 @@ No complete 120-star, sixteen-person or real Windows playthrough is claimed.
 -Mac app saves: ~/Library/Application Support/Super Melee 64
 -Mac startup log: ~/Library/Logs/Super Melee 64/latest.log
 +Mac app saves: ~/Library/Application Support/Super Melee 64 Community

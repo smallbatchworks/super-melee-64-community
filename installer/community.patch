@@ -34958,20 +34958,21 @@ index 2603a1b48eddf8661b91dd19624509dff0e8162b..a01c6088f6ef0f2f0c70f93414ba4239
 +    assert(!smb_coop_campaign_request_cpu(2,7)&&smb_coop_campaign_take_spawn(outgoing));
 +    assert(outgoing[0]==UINT32_MAX-1&&outgoing[1]==2&&outgoing[2]==7);
 diff --git a/outputs/sm64-melee-lab/native/verify_repository.py b/outputs/sm64-melee-lab/native/verify_repository.py
-index 9f6445b3517063435a8e60c04663a812f05803b4..1277fe4893ffab1630a10a10046831f5245a2cbe 100644
+index 9f6445b3517063435a8e60c04663a812f05803b4..fbc38482ac8de1f86aa0446b5a39ef3fef23f399 100644
 --- a/outputs/sm64-melee-lab/native/verify_repository.py
 +++ b/outputs/sm64-melee-lab/native/verify_repository.py
-@@ -25,0 +26,6 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
+@@ -25,0 +26,7 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
 +# Project-created title illustrations and in-game screenshots, by exact path.
 +MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
 +            ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
 +MENU_ART.update('media/royale-080/' + name + '.png' for name in
-+                ('title', 'roster', 'arena-select', 'item-switch', 'course', 'hands',
-+                 'bowser', 'shared-win', 'fighter-stats', 'local-play', 'arena'))
-@@ -154 +160 @@ def file_findings(data, path, terms):
++                ('title', 'roster', 'arena-grid', 'item-switch', 'course-grid', 'hands',
++                 'fire-sea', 'duos-grid', 'fighter-stats', 'local-play', 'arena',
++                 'lava', 'desert', 'fortress', 'arena-select', 'course', 'bowser', 'shared-win'))
+@@ -154 +161 @@ def file_findings(data, path, terms):
 -    if path == PNG:
 +    if path == PNG or path in MENU_ART:
-@@ -206 +212 @@ def audit(root, terms=(), history=True):
+@@ -206 +213 @@ def audit(root, terms=(), history=True):
 -        actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}
 +        actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
 diff --git a/outputs/sm64-melee-lab/native/verify_roster_edges.py b/outputs/sm64-melee-lab/native/verify_roster_edges.py

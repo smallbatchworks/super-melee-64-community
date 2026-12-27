@@ -16,41 +16,82 @@ Both installers build locally from your own **US Super Mario 64** ROM (big-endia
 
 ## Three ways to play Melee Royale
 
-Choose **Royale** on the title screen. Bring one to four local players, then fill out a field of four to eight fighters with CPUs. Set your own rules or jump straight into the default match.
+Choose **Royale** on the title screen. Bring one to four local players, then fill out a field of four to eight fighters with CPUs. Set the CPU level from 1 to 9, choose 1–5 stocks at 150 HP each, then pick 3–10 minutes or Unlimited.
 
 ### Course Royale
 
-Fight across the **15 main courses and Castle Grounds**. Use the radar to track the moving ring, make a detour for a Turbo Boost, or challenge a course boss for a chance to recover 100 HP. The ring tightens with the clock and keeps a small playable center through the final countdown.
+**15 main courses plus Castle Grounds.** The purple ring moves as it closes, so the quickest way to safety might be across a bridge, through water or past a course boss. Beat a supported boss to earn three minutes of Turbo and recover up to 100 HP.
 
-![Course Royale selection with 16 stages and match settings](media/royale-080/course.png)
+![Course Royale stage grid with all 16 maps and the match settings](media/royale-080/course-grid.png)
+
+**Lethal Lava Land** · The bridge tips under the fighters. A well-timed hit can send a rival straight into the lava.
+
+![A fight at the tipping metal bridge above the lava](media/royale-080/lava.png)
+
+**Shifting Sand Land** · Keep an eye on Pokey while the fight spills into the oasis.
+
+![A group of fighters battling beside Pokey and the oasis](media/royale-080/desert.png)
+
+**Whomp’s Fortress** · The pool beside the coin path brings the fight into the water.
+
+![Pichu in a skirmish in the shallow pool at Whomp’s Fortress](media/royale-080/fortress.png)
 
 ### Arena Smash
 
-Play a free-for-all in Dark World. On Fire Sea, Master Hand joins the finalists. In the Sky brings in Crazy Hand too. Survive their combined attacks and the remaining fighters can share first place.
+Dark World is a free-for-all from start to finish. In Fire Sea, Master Hand joins the finalists. Pick In the Sky to face Master Hand and Crazy Hand together. Watch for the two Hands winding up across the platform for a synchronized attack.
 
-| Choose your arena | Survive both Hands |
-| --- | --- |
-| ![Arena Smash stage previews and boss rules](media/royale-080/arena-select.png) | ![Master Hand and Crazy Hand strike above a group of fighters](media/royale-080/hands.png) |
+![Master Hand and Crazy Hand bring their palms together over the fighters In the Sky](media/royale-080/hands.png)
+
+<details>
+<summary>See the three arenas and the two-boss battle HUD</summary>
+
+![Arena Smash stage select with the boss lineup for each arena](media/royale-080/arena-grid.png)
+
+![Both boss health bars, the purple boundary and live fighter readouts](media/royale-080/arena.png)
+
+</details>
 
 ### Bowser Duos
 
-Pick a partner and watch your team colors. In a full eight-fighter match, the last two teams face **Super Mario 64’s Bowser**. Throw him into a mine or wear down his health, then grab the Power Star before the other team does.
+**Defeat Bowser. Then take the Power Star.** Partners share a team color. In an eight-fighter match, four pairs start the battle and Bowser enters when two teams remain. The opposing team can still steal the win.
 
-| Bowser Duos on Fire Sea | Four local views in Dark World |
-| --- | --- |
-| ![Two teams facing Bowser over the lava in Fire Sea](media/royale-080/bowser.png) | ![Four local players in a split-screen Arena Smash match](media/royale-080/local-play.png) |
+![Link, Lucas, Sheik and Wolf face Super Mario 64’s Bowser on Fire Sea](media/royale-080/fire-sea.png)
 
-## Set the rules and see the results
+On **Fire Sea**, the platform tilts as Bowser lands. One partner can grab his tail and spin him into a mine while the other holds off the rival pair. You can also take his HP down with direct attacks. Whichever teammate collects the star wins for both of you.
 
-- **Match Setup** puts CPU level, stocks, time, items and randomization together. Pick 1–5 stocks and 3–10 minutes or Unlimited. Each stock starts at 150 HP.
-- **Item Switch** offers 38 individual choices, presets and six drop rates. Try Healing for a longer match or switch everything off.
-- **Fighter Stats** shows live standings, damage, KOs and bonuses. Pause to inspect a fighter or boss, then check the final scorecards and fighter records after the match.
+<details>
+<summary>Compare Dark World, Fire Sea and In the Sky in Bowser Duos</summary>
 
-| Local players and CPUs | Item Switch |
-| --- | --- |
-| ![Four controllers and four CPU fighters on the Royale roster](media/royale-080/roster.png) | ![Item Switch with individual item cards and drop frequency](media/royale-080/item-switch.png) |
-| **Fighter Stats** | **Shared victory in Arena Smash** |
-| ![Ice Climbers match stats and costume portrait](media/royale-080/fighter-stats.png) | ![Four surviving fighters share first place after beating the Hands](media/royale-080/shared-win.png) |
+![The three Bowser Duos stages with the final two teams rule](media/royale-080/duos-grid.png)
+
+</details>
+
+## Local play and match settings
+
+Up to four players can follow their own view of the same match. CPUs fill the remaining seats. Use **RB / F3** on the roster for Match Setup or **RT / Right Shift** to shuffle CPUs.
+
+![Four local views of one Arena Smash match in Dark World](media/royale-080/local-play.png)
+
+<details>
+<summary><strong>Fighter selection</strong> · Pick characters and colors for four to eight fighters</summary>
+
+![Four local players and four CPUs on the Royale roster](media/royale-080/roster.png)
+
+</details>
+
+<details>
+<summary><strong>Item Switch</strong> · Choose from 38 entries and six drop rates</summary>
+
+![Individual item switches, recovery drops, presets and frequency controls](media/royale-080/item-switch.png)
+
+</details>
+
+<details>
+<summary><strong>Fighter Stats</strong> · Check live standings, damage, KOs and bonuses</summary>
+
+![Ice Climbers with costume portrait and live match statistics](media/royale-080/fighter-stats.png)
+
+</details>
 
 ## Adventure
 

@@ -5,8 +5,10 @@ The biggest change since **0.7.0 beta 2** is **Melee Royale**. It brings the Mel
 ## Three new ways to compete
 
 - **Course Royale** opens Castle Grounds and all 15 main courses. A moving ring keeps the fight together. The radar marks nearby activity and the safe area. Fight course bosses for three minutes of Turbo and up to 100 HP.
-- **Arena Smash** starts with a free-for-all. Dark World stays a fighter battle, Fire Sea brings in Master Hand and In the Sky brings in both Hands. The bosses use CPU difficulty, coordinated attacks and individual health bars. Surviving fighters can share the victory.
+- **Arena Smash** starts with a free-for-all. Dark World stays a fighter battle, Fire Sea brings in Master Hand and In the Sky brings in both Hands. The bosses use CPU difficulty, coordinated attacks and individual health bars. On In the Sky, watch both health bars and dodge coordinated attacks.
 - **Bowser Duos** adds team colors, two-player victory poses and a race for Bowser’s Power Star. Competing teams can still be in play when he appears. Look for his tail, the mines and the tilting floor on Fire Sea.
+
+The refreshed beta 1 installers include a new Fire Sea preview with four fighters surrounding Bowser. The match rules are unchanged.
 
 ## From the roster to the podium
 

@@ -97,7 +97,7 @@ for name in ('sm64_castle_menu.inc','sm64_royale.h','sm64_royale.inc','sm64_roya
 
 def edit(path,before,after):
     p=SOURCE/path;s=p.read_text()
-    if after in s:return
+    if after in s and not (after in before and before in s):return
     # The optional hidden smoke window rewrites this flag inside the same line.
     if 'SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE' in before and 'SDL_WINDOW_ALLOW_HIGHDPI' in s:return
     if s.count(before)!=1:raise ValueError('Unexpected source boundary: '+str(path))

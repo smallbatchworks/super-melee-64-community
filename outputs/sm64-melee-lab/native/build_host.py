@@ -105,7 +105,6 @@ def windows_asset_decoder(source):
 
 def build():
     windows=os.environ.get('SMB_BUILD_TARGET')=='windows';source=ROOT/'work/sm64ex-source'
-    if windows:windows_asset_decoder(source)
     make=make_program()
     build_dir='build/us_melee_bridge_windows' if windows else 'build/us_melee_bridge'
     environment=mac_build_environment(source/build_dir) if not windows and sys.platform=='darwin' else None
@@ -116,6 +115,7 @@ def build():
     if not windows:command+=mac_sound_tools()
     if windows:
         sdl,glew=prepare_windows();cc=os.environ.get('SMB_WINDOWS_CC','x86_64-w64-mingw32-gcc')
+        windows_asset_decoder(source)
         # Quoted flags are evaluated by make's shell; installation paths cannot contain spaces.
         wrapper=ROOT/'work/release-deps/sdl2-config'
         wrapper.write_text('#!/bin/sh\ncase "$1" in\n--prefix) echo "'+(sdl).as_posix()+'";;\n--cflags) echo "-I'+(sdl/'include').as_posix()+' -I'+(sdl/'include/SDL2').as_posix()+' -Dmain=SDL_main";;\n*) echo "-L'+(sdl/'lib').as_posix()+' -lmingw32 -lSDL2main -lSDL2 -lm -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lshell32 -lversion -luuid -lsetupapi";;\nesac\n',encoding='utf-8',newline='\n');wrapper.chmod(0o755)

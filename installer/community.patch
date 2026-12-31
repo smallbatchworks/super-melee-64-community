@@ -2257,7 +2257,7 @@ index b5d35dda3257664c03bae17a8e1f2c3170a75113..d725cc9917fb09128e69e2f869c7e45e
 @@ -49,0 +51 @@ def build():
 +        shutil.copytree(ROOT/'work/sm64coopdx-melee/lang',destination/'lang',dirs_exist_ok=True)
 diff --git a/outputs/sm64-melee-lab/native/build_host.py b/outputs/sm64-melee-lab/native/build_host.py
-index 18deae04abb9896202063399c5fa02621c1fa288..5664a2a0c678b1469652c59ada05cc6089e7a196 100644
+index 18deae04abb9896202063399c5fa02621c1fa288..eded1c9fda357796b16e065d70cf993e09cb1537 100644
 --- a/outputs/sm64-melee-lab/native/build_host.py
 +++ b/outputs/sm64-melee-lab/native/build_host.py
 @@ -62 +62,2 @@ def windows_resource():
@@ -2294,8 +2294,8 @@ index 18deae04abb9896202063399c5fa02621c1fa288..5664a2a0c678b1469652c59ada05cc60
 +    makefile=source/'Makefile'
 +    makefile.write_text(makefile.read_text().replace('$(TOOLS_DIR)/textconv','python3 tools/menu_text.py'))
 +
-@@ -77,0 +108 @@ def build():
-+    if windows:windows_asset_decoder(source)
+@@ -87,0 +118 @@ def build():
++        windows_asset_decoder(source)
 @@ -96 +127 @@ def build():
 -    if os.name=='nt':command+=['SHELL='+os.environ['SHELL']]
 +    if os.name=='nt':command+=['MAKEOVERRIDES=', 'SHELL='+os.environ['SHELL']]
@@ -11562,7 +11562,7 @@ index 0000000000000000000000000000000000000000..cfe3fad47778475287b0f2fa04ae5846
 +        rdp.viewport_or_scissor_changed=true;
 +    }""")
 diff --git a/outputs/sm64-melee-lab/native/prepare_sm64_host.py b/outputs/sm64-melee-lab/native/prepare_sm64_host.py
-index 31e3e0f6547ab865eda4c8106f0b37fd8a8d8c8f..dd6d150b2126f519801904175495d34949c48fff 100644
+index 31e3e0f6547ab865eda4c8106f0b37fd8a8d8c8f..5433ad3946b7203f7f77f865833375f3781475a1 100644
 --- a/outputs/sm64-melee-lab/native/prepare_sm64_host.py
 +++ b/outputs/sm64-melee-lab/native/prepare_sm64_host.py
 @@ -6,0 +7 @@ from build_host import copy_build_source
@@ -11654,7 +11654,9 @@ index 31e3e0f6547ab865eda4c8106f0b37fd8a8d8c8f..dd6d150b2126f519801904175495d349
 +    return source
 +
 +for name in ('sm64_castle_menu.inc','sm64_royale.h','sm64_royale.inc','sm64_royale_ui.inc','sm64_title_call.inc','melee_bowser_emblem.inc','sm64_local_select.inc','sm64_camera_safe.inc','sm64_cpu_settings.inc','sm64_air.inc','sm64_air_scenarios.inc','sm64_round_scenarios.inc','sm64_launch_coop.inc','sm64_finish_scenarios.inc','sm64_swim_control_scenarios.inc','sm64_options.inc','bridge_protocol.h','sm64_platform.h','sm64_host_bridge.c','sm64_gl_composite.inc','sm64_combat.inc','sm64_bowser.inc','sm64_pause.inc','sm64_pause.h','sm64_inhale.inc','sm64_scenarios.inc','sm64_platform_fixture.inc','sm64_interaction_scenarios.inc','sm64_character_select.inc','sm64_npcs.inc','sm64_npc_environment.inc','sm64_npc_water.inc','sm64_campaign.inc','sm64_stage_starts.inc','sm64_video.inc','sm64_record_capture.inc','sm64_recording.m','sm64_app_bootstrap.m','sm64_recording_windows.cpp'):
-@@ -15,0 +101,2 @@ def edit(path,before,after):
+@@ -15 +100,3 @@ def edit(path,before,after):
+-    if after in s:return
++    if after in s and not (after in before and before in s):return
 +    # The optional hidden smoke window rewrites this flag inside the same line.
 +    if 'SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE' in before and 'SDL_WINDOW_ALLOW_HIGHDPI' in s:return
 @@ -23,2 +110,13 @@ edit(Path('src/game/mario.c'),'        mario_process_interactions(gMarioState);'

@@ -544,14 +544,20 @@ class MacHelperTests(unittest.TestCase):
         cls.helper=Path(cls.build.name)/'InstallSuperMelee64'
         with mock.patch.dict(os.environ,{'MACOSX_DEPLOYMENT_TARGET':'27.0'}):
             mac_helper.compile_helper(Path(__file__).with_name('InstallHelper.swift'),cls.helper)
+        # Intel CI can validate the shipped arm64 binary but must execute a
+        # separate native build of the same Swift source for behavioural tests.
+        cls.shipping_helper=cls.helper
+        if os.uname().machine=='x86_64':
+            cls.helper=Path(cls.build.name)/'TestIntelHelper'
+            subprocess.run(['xcrun','swiftc',str(Path(__file__).with_name('InstallHelper.swift')),'-o',str(cls.helper)],check=True)
     @classmethod
     def tearDownClass(cls):cls.build.cleanup()
     def test_compiled_helper_targets_macos_15_despite_newer_builder_environment(self):
-        self.assertEqual(mac_helper.verify_binary(self.helper),dict(architecture='arm64',minimum_macos='15.0'))
+        self.assertEqual(mac_helper.verify_binary(self.shipping_helper),dict(architecture='arm64',minimum_macos='15.0'))
     def test_newer_binary_minimum_is_rejected(self):
         # Change only the real compiled load-command minimum, without executing
         # the fixture. This models the accidentally published beta.7 binary.
-        data=bytearray(self.helper.read_bytes());offset=32
+        data=bytearray(self.shipping_helper.read_bytes());offset=32
         import struct
         for _ in range(struct.unpack_from('<I',data,16)[0]):
             command,length=struct.unpack_from('<2I',data,offset)

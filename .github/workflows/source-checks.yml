@@ -184,6 +184,11 @@ jobs:
             outputs/sm64-melee-lab/release/dist/SHA256SUMS.txt
           if-no-files-found: error
 
+      - name: Run installer and launch fixtures on Intel macOS
+        run: |
+          command -v gmake || brew install make
+          SMB_DISABLE_UPDATE_CHECK=1 python outputs/sm64-melee-lab/release/installer_tests.py
+
   windows-installer-source:
     runs-on: windows-latest
     timeout-minutes: 15

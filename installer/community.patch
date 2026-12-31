@@ -40390,7 +40390,7 @@ index 0000000000000000000000000000000000000000..9e9ab003371a4aaad48677e728b78319
 +    try:main(int(sys.argv[1]))
 +    except Exception as error:print('Update check unavailable:',type(error).__name__)
 diff --git a/outputs/sm64-melee-lab/release/installer_tests.py b/outputs/sm64-melee-lab/release/installer_tests.py
-index 05467eac543a3ba56e6cf2742e38231658214cab..5549f97f385f515b0602ec879b74157f913a4932 100644
+index 05467eac543a3ba56e6cf2742e38231658214cab..27afd2c1b6ddaf6d9d829af0b0e6993906ea3217 100644
 --- a/outputs/sm64-melee-lab/release/installer_tests.py
 +++ b/outputs/sm64-melee-lab/release/installer_tests.py
 @@ -43,2 +43,2 @@ class InstallerTests(unittest.TestCase):
@@ -40449,10 +40449,23 @@ index 05467eac543a3ba56e6cf2742e38231658214cab..5549f97f385f515b0602ec879b74157f
 +            for marker in ('SMB HOST NATIVE RENDER frame=120 pixels=0', 'SMB NATIVE RENDER frame=91 draws=67 status=1 items=0'):
 +                with self.assertRaises(mac_app.MacAppStartupError):
 +                    mac_app.verify_app_startup(self.root/'game.app')
-@@ -561 +599 @@ class MacHelperTests(unittest.TestCase):
+@@ -508,0 +547,6 @@ class MacHelperTests(unittest.TestCase):
++        # Intel CI can validate the shipped arm64 binary but must execute a
++        # separate native build of the same Swift source for behavioural tests.
++        cls.shipping_helper=cls.helper
++        if os.uname().machine=='x86_64':
++            cls.helper=Path(cls.build.name)/'TestIntelHelper'
++            subprocess.run(['xcrun','swiftc',str(Path(__file__).with_name('InstallHelper.swift')),'-o',str(cls.helper)],check=True)
+@@ -512 +556 @@ class MacHelperTests(unittest.TestCase):
+-        self.assertEqual(mac_helper.verify_binary(self.helper),dict(architecture='arm64',minimum_macos='15.0'))
++        self.assertEqual(mac_helper.verify_binary(self.shipping_helper),dict(architecture='arm64',minimum_macos='15.0'))
+@@ -516 +560 @@ class MacHelperTests(unittest.TestCase):
+-        data=bytearray(self.helper.read_bytes());offset=32
++        data=bytearray(self.shipping_helper.read_bytes());offset=32
+@@ -561 +605 @@ class MacHelperTests(unittest.TestCase):
 -            root=Path(folder);app=root/'Applications/Super Melee 64.app';contents=app/'Contents'
 +            root=Path(folder);app=root/'Applications'/mac_app.APP_BUNDLE;contents=app/'Contents'
-@@ -563 +601 @@ class MacHelperTests(unittest.TestCase):
+@@ -563 +607 @@ class MacHelperTests(unittest.TestCase):
 -            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 +            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=mac_app.APP_ID,CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 diff --git a/outputs/sm64-melee-lab/release/windows_dependencies.py b/outputs/sm64-melee-lab/release/windows_dependencies.py

@@ -16,9 +16,17 @@ In **Melee Royale**, race the closing ring across Bob-omb Battlefield, face both
 
 Both installers build locally from your own **US Super Mario 64** ROM (big-endian `.z64`) and **USA Rev 2 Melee** disc image (`.iso` or `.gcm`). You’ll need an internet connection and about 20 GiB of free space. Back up existing saves before updating.
 
+## Sound Test
+
+Press **RB** on Xbox or **Z** on the keyboard at the title screen. Browse music, voices and item sounds in **Library**. Use **Royale Mix** or **Adventure Mix** to choose a stage, add tracks and set how often they play.
+
+![Sound Test library and stage preview](media/royale-080/sound-test.png)
+
 ## Three ways to play Melee Royale
 
-Choose **Royale** on the title screen. Bring one to four local players, then fill out a field of four to eight fighters with CPUs. Set the CPU level from 1 to 9, choose 1–5 stocks at 150 HP each, then pick 3–10 minutes or Unlimited.
+![Course Royale, Arena Smash and Bowser Duos on the Royale menu](media/royale-080/royale-modes.png)
+
+Choose **Royale** on the title screen, then use the D-pad, left stick or arrow keys to select a mode. Press **A** or **Enter** to confirm. Bring one to four local players, then fill out a field of four to eight fighters with CPUs. Set the CPU level from 1 to 9, choose 1–5 stocks, starting HP and a healing limit, then pick 3–10 minutes or Unlimited.
 
 ### Course Royale
 
@@ -104,7 +112,7 @@ Classic targets 30 FPS. Smooth offers 30, 60 and 120 FPS with interpolation. Dis
 ## Install on Windows
 
 1. Download and extract the [Standalone Windows Setup ZIP](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.2/SuperMelee64-0.8.0-beta.2-Windows-Standalone-Setup.zip).
-2. Open **Install Community Patch.cmd**. Choose your own US Super Mario 64 `.z64` ROM and USA Rev 2 Melee `.iso` or `.gcm` disc image when prompted. Keep the window open while setup builds the game. An internet connection is required, and 20 GiB of free space is recommended.
+2. Open **Install Community Patch.cmd**. Setup checks standard installation folders for existing inputs. If prompted, choose your own US Super Mario 64 `.z64` ROM and USA Rev 2 Melee `.iso` or `.gcm` disc image when prompted. Keep the window open while setup builds the game. An internet connection is required, and 20 GiB of free space is recommended.
 3. Open **Super Melee 64 Community** from the Windows Start menu. The Community Edition stores saves, settings and recordings separately from the original project.
 
 Use the standalone setup for a first install. It downloads and verifies the pinned Beta 9 source and setup tools, applies the community patch, and builds the game on your PC from the files you choose. It reads the upstream installer package as an archive to obtain its Python and build helpers. Your game files stay on your PC.

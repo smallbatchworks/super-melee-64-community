@@ -28478,10 +28478,10 @@ index 0000000000000000000000000000000000000000..130caab7e0ad8bf8a357e7d3cc0623f7
 +#undef RT_N
 diff --git a/outputs/sm64-melee-lab/native/sm64_royale_ui.inc b/outputs/sm64-melee-lab/native/sm64_royale_ui.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0a58a4a6e
+index 0000000000000000000000000000000000000000..23681dd1f947bebd4f4dc36ca1f2bf8ea12872cf
 --- /dev/null
 +++ b/outputs/sm64-melee-lab/native/sm64_royale_ui.inc
-@@ -0,0 +1,6160 @@
+@@ -0,0 +1,6243 @@
 +/* The local battle room reuses the installed fighter, outfit and title atlases. */
 +extern int royale_port(SDL_JoystickID,int);
 +extern int royale_local_available(void);
@@ -29763,7 +29763,7 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 + * hex coordinate pairs, with h=3.5 and i=6.5 for centered stems.
 + * A space separates the counter from the face. */
 +static GLuint smb_title_type;
-+static const char smb_title_letters[]="ADELNOPRSTUVY";
++static const char smb_title_letters[]="ADELNOPRSTUVYBCHMW";
 +static GLuint smb_title_typeface(void){
 +    static const char *outlines[]={
 +        "0e032080a3ae7e7a3a3e 433437777463", // A
@@ -29778,9 +29778,14 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +        "00a0a3i3ieheh303", // T
 +        "00303a4b6b7a70a0ac8e2e0c", // U
 +        "00305a70a07e3e", // V
-+        "00305570a0i8ieheh8" // Y
++        "00305570a0i8ieheh8", // Y
++        "0080a2a587a9ac8e0e 33737535 38787b3b", // B
++        "2080a2a57473333b7b79a9ac8e2e0c02", // C
++        "0030357570a0ae7e78383e0e", // H
++        "00305470a0ae7e7659363e0e", // M
++        "002039557980a08e6e594e2e" // W
 +    };
-+    enum { W=512,H=640 };
++    enum { W=512,H=800 };
 +    unsigned char* a=calloc(W*H,1);if(!a)return 0;
 +    for(int glyph=0;smb_title_letters[glyph];glyph++){
 +        for(int y=0;y<140;y++){
@@ -29842,7 +29847,7 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +            float v=pass==5?stops[stop]:(float)(k>=2);
 +            if(pass==5)glColor3fv(gold?amber[stop]:silver[stop]);
 +            else glColor4f(.012f,.014f,.052f,.95f);
-+            glTexCoord2f((128*(id%4)+2+124*right)/512.f,(160*(id/4)+160*v)/640.f);
++            glTexCoord2f((128*(id%4)+2+124*right)/512.f,(160*(id/4)+160*v)/800.f);
 +            glVertex2f(x+dx[pass]+unit*(12.4f*right-1.2f)+(.5f-v)*height*.21f,cy+dy[pass]+unit*(16*v-8));
 +        }
 +        x+=12.5f*unit;
@@ -29850,7 +29855,27 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +    }
 +    glEnd();
 +}
++// Keep submenu focus separate from the committed match settings.
++static int title_modes, title_mode;
++static float title_mode_light[3];
++static float title_card_x(int i){return (i-1)*298.f;}
++static float title_card_zoom(int i){return .95f+.09f*title_mode_light[i];}
 +static void smb_title_credits(float focus){
++    if(title_modes){
++        static const float tint[][3]={{.98f,.13f,.34f},{.08f,.67f,.84f},{1,.42f,.09f}};
++        static const char *detail[]={"16 COURSES   /   SURVIVAL","3 ARENAS   /   FREE FOR ALL","TEAM UP   /   FIGHT BOWSER"};
++        for(int i=0;i<3;i++){
++            float hot=title_mode_light[i],s=title_card_zoom(i),l=.61f+.39f*hot;
++            glPushMatrix();glTranslatef(title_card_x(i),240-6*hot,0);glScalef(s,s,1);
++            glTranslatef(0,5,0);smb_title_plate(143,36,.015f,.012f,.04f,.4f,0);glTranslatef(0,-5,0);
++            smb_title_plate(142,35,.44f+.56f*hot,.51f+.36f*hot,.74f-.46f*hot,.66f,0);
++            smb_title_plate(139,32,l*tint[i][0],l*tint[i][1],l*tint[i][2],.18f,1);
++            smb_title_word(r_style[i],0,-12,22,0);
++            smb_castle_text_face(rfont,detail[i],0,7,15,1,1);
++            glPopMatrix();
++        }
++        smb_castle_text_face(rfont,"CHOOSE A ROYALE MODE",0,283,18,1,1);
++    }else
 +    for(int side=0;side<2;side++){
 +        float hot=side?focus:1-focus,s=smb_title_mode_scale(hot);
 +        glPushMatrix();glTranslatef(smb_title_mode_x(side,hot),240-6*hot,0);glScalef(s,s,1);
@@ -29862,7 +29887,7 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +        smb_castle_text_face(rfont,side?"3 MODES   /   UP TO 8 FIGHTERS":"1-4 PLAYERS   /   120 POWER STARS",0,7,16,1,1);
 +        glPopMatrix();
 +    }
-+    smb_castle_text_face(rfont,"SUPER MARIO 64     /     SUPER SMASH BROS. MELEE",0,283,17,1,1);
++    if(!title_modes)smb_castle_text_face(rfont,"SUPER MARIO 64     /     SUPER SMASH BROS. MELEE",0,283,17,1,1);
 +    smb_castle_text_face(rfont,"ORIGINAL GAMES BY NINTENDO AND HAL LABORATORY, INC.",0,305,14,1,1);
 +    smb_castle_text_face(rfont,"0.8.0 beta2    /    GitHub    /    memelees    +    smallbatchworks",0,326,16,1,1);
 +}
@@ -30032,6 +30057,13 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +    int w,h;SDL_GetWindowSize(window,&w,&h);
 +    if(w<=0||h<=0)return -1;
 +    float scale=fminf(w/960.f,h/720.f),mx=(x-.5f*w)/scale,my=(y-.5f*h)/scale;
++    if(title_modes){
++        for(int i=0;i<3;i++){
++            float s=title_card_zoom(i),dy=(my-240+6*title_mode_light[i])/s;
++            if(fabsf(dy)<=35&&fabsf((mx-title_card_x(i))/s+dy*10/35)<=142)return i;
++        }
++        return -1;
++    }
 +    for(int side=0;side<2;side++){
 +        float hot=side?focus:1-focus,s=smb_title_mode_scale(hot);
 +        float dy=(my-240+6*hot)/s,dx=(mx-smb_title_mode_x(side,hot))/s+dy*10/35;
@@ -32060,6 +32092,7 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +    static int played;
 +    int intro=!played,choice=!!initial,quit=0,about=0;
 +    float focus=choice;
++    title_modes=0;int mode_latch=0;
 +    sound_config(0);
 +    if(getenv("SMB_SMOKE")&&getenv("SMB_R_AUDIO_CHECK")){
 +        int ok=0,total=0,intros=0,full=0,once=0;
@@ -32154,6 +32187,32 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +                sound_click=sw-e.button.x>=13*unit&&sw-e.button.x<=199*unit&&sh-e.button.y>=11*unit&&sh-e.button.y<=41*unit;
 +                if(sound_click)keydown=SDL_SCANCODE_Z;
 +            }
++            if(title_modes){
++                int before=title_mode,step=0;
++                if(keydown||btn>=0)keyboard=!!keydown;
++                if(keydown==SDL_SCANCODE_ESCAPE||keydown==SDL_SCANCODE_BACKSPACE||keydown==SDL_SCANCODE_B||
++                   btn==SDL_CONTROLLER_BUTTON_B||(e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_RIGHT)){
++                    title_modes=0;stick_blocked=1;hold.since=0;smb_select_audio_play(audio,4);break;
++                }
++                if(keydown==SDL_SCANCODE_LEFT||keydown==SDL_SCANCODE_UP||btn==SDL_CONTROLLER_BUTTON_DPAD_LEFT||btn==SDL_CONTROLLER_BUTTON_DPAD_UP)step=-1;
++                if(keydown==SDL_SCANCODE_RIGHT||keydown==SDL_SCANCODE_DOWN||btn==SDL_CONTROLLER_BUTTON_DPAD_RIGHT||btn==SDL_CONTROLLER_BUTTON_DPAD_DOWN)step=1;
++                if(e.type==SDL_CONTROLLERAXISMOTION&&e.caxis.axis==SDL_CONTROLLER_AXIS_LEFTX){
++                    int x=e.caxis.value;
++                    if(abs(x)<9000)mode_latch=0;
++                    if(abs(x)>16500&&mode_latch!=(x>0?1:-1)){keyboard=0;step=mode_latch=x>0?1:-1;}
++                }
++                if(e.type==SDL_MOUSEWHEEL&&e.wheel.y)step=e.wheel.y>0?-1:1;
++                title_mode=(title_mode+step+3)%3;
++                int clicked=e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT;
++                if(clicked||e.type==SDL_MOUSEMOTION){
++                    int hit=smb_title_hit(window,clicked?e.button.x:e.motion.x,clicked?e.button.y:e.motion.y,focus);
++                    if(hit>=0){title_mode=hit;if(clicked)enter=1;}
++                }
++                if(before!=title_mode)smb_select_audio_play(audio,1);
++                if(keydown==SDL_SCANCODE_RETURN||keydown==SDL_SCANCODE_KP_ENTER||keydown==SDL_SCANCODE_SPACE||
++                   btn==SDL_CONTROLLER_BUTTON_START||btn==SDL_CONTROLLER_BUTTON_A)enter=1;
++                continue;
++            }
 +            if(!about&&(keydown==SDL_SCANCODE_Z||btn==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)){
 +                keyboard=!!keydown;sound_config(0);sound_hide_pointer();sound_pointer.blocked=0;sound_room=1;hold.since=0;SDL_ShowCursor(SDL_DISABLE);smb_select_audio_play(audio,3);continue;
 +            }
@@ -32215,12 +32274,34 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +            if(scroll){keyboard=0;sound_hold.due=0;}
 +            sound_scroll_axis(audio,scroll,dt,&scroll_phase);
 +        }else scroll_phase=0;
++        if(enter&&choice&&!title_modes&&!test){
++            title_modes=1;title_mode=royale.mode<3?royale.mode:0;enter=0;
++            int axis=device?SDL_GameControllerGetAxis(device,SDL_CONTROLLER_AXIS_LEFTX):0;
++            mode_latch=axis>9000?1:axis< -9000?-1:0;
++            for(int i=0;i<3;i++)title_mode_light[i]=i==title_mode;
++            smb_select_audio_play(audio,3);
++        }
++        if(title_modes){
++            for(int i=0;i<3;i++)title_mode_light[i]+=((i==title_mode)-title_mode_light[i])*(1-expf(-.016f*(now-last)));
++            if(enter&&royale.mode!=title_mode){royale.mode=title_mode;royale.map=0;}
++        }
 +        focus+=(choice-focus)*(1-expf(-.016f*(now-last)));last=now;
 +        float elapsed=(now-start)*.001f,t=elapsed+(intro?0:SMB_TITLE_SETTLED);
 +        int keys=prompt_device(device,keyboard);
 +        if(ready&&!out&&!sound_room&&(enter||(test&&elapsed>=(intro?3.4f:.65f)))){
 +            if(test){
 +                smb_title_draw(bg,portraits,t,0,w,h,keys,focus,0,0);r_snapshot("title",w,h);
++                if(getenv("SMB_TITLE_GALLERY")){
++                    float scale=fminf(w/960.f,h/720.f);
++                    smb_title_draw(bg,portraits,7.5f,0,w,h,0,0,0,0);
++                    smb_about(w/(2*scale),h/(2*scale),0,0);r_snapshot("home",w,h);
++                    title_modes=1;title_mode_light[0]=1;
++                    smb_title_draw(bg,portraits,7.5f,0,w,h,0,1,0,0);
++                    smb_castle_text_face(rfont,"B    BACK",-w/(2*scale)+75,h/(2*scale)-36,18,1,1);
++                    r_snapshot("modes",w,h);title_modes=0;
++                    sound_draw(w/(2*scale),h/(2*scale),0);r_snapshot("sounds",w,h);
++                    exit(0);
++                }
 +                if(getenv("SMB_TITLE_TEST")){
 +                    smb_title_draw(bg,portraits,7.5f,0,w,h,keys,focus,.48f,0);r_snapshot("exitHold",w,h);
 +                    smb_title_draw(bg,portraits,7.5f,0,w,h,keys,1-focus,0,0);r_snapshot("titleNext",w,h);
@@ -32441,7 +32522,8 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +        }else smb_title_draw(bg,portraits,t,leave,w,h,keys,focus,progress,shutdown);
 +        if(!draw_sound&&!out&&(about||(t>=SMB_TITLE_SETTLED&&!hold.since))){
 +            float scale=fminf(w/960.f,h/720.f);
-+            smb_about(w/(2*scale),h/(2*scale),keys,about);
++            if(!title_modes)smb_about(w/(2*scale),h/(2*scale),keys,about);
++            else smb_castle_text_face(rfont,keys?"ESC    BACK":"B    BACK",-w/(2*scale)+75,h/(2*scale)-36,18,1,1);
 +        }
 +        if(wiping){
 +            float scale=fminf(w/960.f,h/720.f);
@@ -32475,6 +32557,7 @@ index 0000000000000000000000000000000000000000..3f7f788b75ba8f6cc6d3a680bb4d8de0
 +    setenv("SMB_TITLE_STARTED","1",1);
 +    smb_css_fade_in=1;
 +    fprintf(stderr,"SMB TITLE start gl_error=%u route=%d\n",(unsigned)glGetError(),choice);
++    title_modes=0;
 +    return choice+1;
 +}
 +
@@ -39966,7 +40049,7 @@ index 2603a1b48eddf8661b91dd19624509dff0e8162b..a01c6088f6ef0f2f0c70f93414ba4239
 +    assert(!smb_coop_campaign_request_cpu(2,7)&&smb_coop_campaign_take_spawn(outgoing));
 +    assert(outgoing[0]==UINT32_MAX-1&&outgoing[1]==2&&outgoing[2]==7);
 diff --git a/outputs/sm64-melee-lab/native/verify_repository.py b/outputs/sm64-melee-lab/native/verify_repository.py
-index 9f6445b3517063435a8e60c04663a812f05803b4..fbc38482ac8de1f86aa0446b5a39ef3fef23f399 100644
+index 9f6445b3517063435a8e60c04663a812f05803b4..f4b435155bba1c9df8643822b08dcd8aaa1477cd 100644
 --- a/outputs/sm64-melee-lab/native/verify_repository.py
 +++ b/outputs/sm64-melee-lab/native/verify_repository.py
 @@ -25,0 +26,7 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
@@ -39974,7 +40057,7 @@ index 9f6445b3517063435a8e60c04663a812f05803b4..fbc38482ac8de1f86aa0446b5a39ef3f
 +MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
 +            ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
 +MENU_ART.update('media/royale-080/' + name + '.png' for name in
-+                ('title', 'roster', 'arena-grid', 'item-switch', 'course-grid', 'hands',
++                ('title', 'sound-test', 'royale-modes', 'roster', 'arena-grid', 'item-switch', 'course-grid', 'hands',
 +                 'fire-sea', 'duos-grid', 'fighter-stats', 'local-play', 'arena',
 +                 'lava', 'desert', 'fortress', 'arena-select', 'course', 'bowser', 'shared-win'))
 @@ -154 +161 @@ def file_findings(data, path, terms):
@@ -40174,7 +40257,7 @@ index 0879c0bbfff5bba93f188a7aaa5d11d6f01e3bdd..4224e406974d039d698c064e1a45446f
 -for python in .venv/bin/python "$HOME/.super-melee64/.venv/bin/python" python3 python3.14 python3.13 python3.12; do
 +for python in .venv/bin/python "$HOME/.super-melee64-community/.venv/bin/python" python3 python3.14 python3.13 python3.12; do
 diff --git a/outputs/sm64-melee-lab/release/Setup.py b/outputs/sm64-melee-lab/release/Setup.py
-index a4b215721da527cb68fe3c99957e9275ea000ecb..53c7c65c675e389d1fccd2b48cbbe8be978c5751 100644
+index a4b215721da527cb68fe3c99957e9275ea000ecb..2b065e7ad1e7152006ecb7583c1d8e71299afe94 100644
 --- a/outputs/sm64-melee-lab/release/Setup.py
 +++ b/outputs/sm64-melee-lab/release/Setup.py
 @@ -76 +76,2 @@ def windows_environment():
@@ -40190,13 +40273,15 @@ index a4b215721da527cb68fe3c99957e9275ea000ecb..53c7c65c675e389d1fccd2b48cbbe8be
 @@ -104 +105 @@ def create_windows_launcher():
 -         Path(__file__).parent/'WindowsLauncher.cpp',windows_resource(),'-o',target,'-lshell32','-lole32','-luuid'])
 +         Path(__file__).parent/'WindowsLauncher.cpp',windows_resource(),'-o',target,'-lshell32','-lole32','-luuid','-lgdi32'])
-@@ -105,0 +107,13 @@ def create_windows_launcher():
+@@ -105,0 +107,15 @@ def create_windows_launcher():
 +    settings=ROOT/'SuperMelee64.ini'
++    if not settings.exists() and os.environ.get('LOCALAPPDATA'):
++        settings=Path(os.environ['LOCALAPPDATA'])/'Memelees/SuperMelee64/Workspace/SuperMelee64.ini'
 +    if settings.is_file():
 +        import configparser
 +        previous=configparser.ConfigParser(interpolation=None);previous.optionxform=str
 +        previous.read(settings,encoding='utf-16')
-+        allowed={'SMB_RENDER_ENGINE':{'smooth','classic'},'SMB_PRESENT_FPS':{'30','60','120'},
++        allowed={'SMB_MENU_QUIT':{'0','1'},'SMB_RENDER_ENGINE':{'smooth','classic'},'SMB_PRESENT_FPS':{'30','60','120'},
 +                 'SMB_RENDER_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},
 +                 'SMB_RENDER_MAX_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},'SMB_FULLSCREEN':{'0','1'}}
 +        for name,values in allowed.items():
@@ -40469,7 +40554,7 @@ index 05467eac543a3ba56e6cf2742e38231658214cab..27afd2c1b6ddaf6d9d829af0b0e69939
 -            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.supermelee64.launcher',CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 +            (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=mac_app.APP_ID,CFBundleExecutable='Game',CFBundlePackageType='APPL')))
 diff --git a/outputs/sm64-melee-lab/release/windows_dependencies.py b/outputs/sm64-melee-lab/release/windows_dependencies.py
-index fce0d64cb5696eea4d67a25560829398f4dfa0e6..4ff159502255a94ed75bc277808717de6d83003c 100644
+index fce0d64cb5696eea4d67a25560829398f4dfa0e6..6da285217241c87afaabb381ac8b454b33bebfe7 100644
 --- a/outputs/sm64-melee-lab/release/windows_dependencies.py
 +++ b/outputs/sm64-melee-lab/release/windows_dependencies.py
 @@ -77,0 +78,6 @@ def safe_member(name):
@@ -40482,23 +40567,87 @@ index fce0d64cb5696eea4d67a25560829398f4dfa0e6..4ff159502255a94ed75bc277808717de
 @@ -115 +121 @@ def unpack(name, archive, tools, sevenzip, run=subprocess.run):
 -                    safe_member(fields['Path'])
 +                    safe_7z_member(fields['Path'])
+@@ -166 +172 @@ def environment(tools, bundled_bin, python):
+-        GIT_CONFIG_COUNT='3', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='false',
++        GIT_CONFIG_COUNT='4', GIT_CONFIG_KEY_3='core.longpaths', GIT_CONFIG_VALUE_3='true', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='false',
 diff --git a/outputs/sm64-melee-lab/release/windows_setup.py b/outputs/sm64-melee-lab/release/windows_setup.py
-index bf54cdab5f21509db8933244d6e1129bd701f473..afa86d804ff40318b46f323a44af87defc4dded8 100644
+index bf54cdab5f21509db8933244d6e1129bd701f473..039d2603368af45e88a7f07244a73204d80b2f10 100644
 --- a/outputs/sm64-melee-lab/release/windows_setup.py
 +++ b/outputs/sm64-melee-lab/release/windows_setup.py
-@@ -212,0 +213 @@ def install(args):
+@@ -44,0 +45,33 @@ def source_files(source):
++def import_legacy_profiles(roaming):
++    """Only fill missing data. Never write back to a previous installation."""
++    legacy = roaming / 'Super Melee 64'
++    community = roaming / 'Super Melee 64 Community'
++    for engine in ('', 'Smooth'):
++        src, dst = legacy / engine, community / engine
++        if not src.is_dir():
++            continue
++        for path in src.rglob('*'):
++            relative = path.relative_to(src)
++            if relative.parts[0] not in ('Playthroughs','Continue','Unlocked','Coop','Native','Recommended') and not relative.name.startswith('Gameplay.options'):
++                continue
++            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(legacy.resolve()):
++                continue
++            if not (path.name.startswith('Gameplay.options') or path.suffix.lower() in ('.bin','.sav','.eep','.cfg','.ini','.txt','.json','.dat')):
++                continue
++            target = dst / relative
++            if target.exists() or not target.resolve().is_relative_to(community.resolve()):
++                continue
++            target.parent.mkdir(parents=True, exist_ok=True)
++            if relative.as_posix() == 'Playthroughs/latest.txt':
++                folder = Path(path.read_text(encoding='utf-8',errors='replace').strip()).name
++                if folder in ('','.','..') or not (src/'Playthroughs'/folder).is_dir():
++                    continue
++                # Match the launcher's Windows known-folder prefix and slash convention.
++                payload = str(roaming) + "/Super Melee 64 Community" + ('/Smooth' if engine else '') + '/Playthroughs/' + folder
++                with target.open('x',encoding='utf-8') as stream:
++                    stream.write(payload)
++            else:
++                with path.open('rb') as incoming, target.open('xb') as outgoing:
++                    shutil.copyfileobj(incoming, outgoing)
++
++
+@@ -212,0 +246 @@ def install(args):
 +            shutil.copytree(package/'Python',workspace/'work/update-runtime',dirs_exist_ok=True)
+@@ -218,0 +253,2 @@ def install(args):
++            if os.environ.get('APPDATA'):
++                import_legacy_profiles(Path(os.environ['APPDATA']))
 diff --git a/outputs/sm64-melee-lab/release/windows_setup_tests.py b/outputs/sm64-melee-lab/release/windows_setup_tests.py
-index 16002f775162a4ac711a6bd47b854471e3e710a3..59fd343836d9679416578a283dfede0ae3f83b95 100644
+index 16002f775162a4ac711a6bd47b854471e3e710a3..a1ddbb1e2fd926980d8e203f5cd696300b41222f 100644
 --- a/outputs/sm64-melee-lab/release/windows_setup_tests.py
 +++ b/outputs/sm64-melee-lab/release/windows_setup_tests.py
 @@ -15 +15 @@ import windows_curl
 -from windows_dependencies import safe_member,unzip
 +from windows_dependencies import safe_member,safe_7z_member,unzip
-@@ -108 +108 @@ class WindowsSetupTests(unittest.TestCase):
+@@ -52,0 +53,23 @@ class WindowsSetupTests(unittest.TestCase):
++    def test_legacy_save_import_is_non_destructive(self):
++        from windows_setup import import_legacy_profiles
++        with tempfile.TemporaryDirectory() as temp:
++            root=Path(temp)
++            for engine in ('','Smooth'):
++                src=root/'Super Melee 64'/engine/'Playthroughs'
++                (src/'run').mkdir(parents=True)
++                (src/'latest.txt').write_text(str(src/'run'))
++                (src/'run/sm64_save_file.bin').write_bytes(b'save')
++                (src/'run/baserom.us.z64').write_bytes(b'ignore')
++                (src.parent/'Gameplay.options.cpu').write_bytes(b'cfg')
++            import_legacy_profiles(root)
++            for engine in ('','Smooth'):
++                dst=root/'Super Melee 64 Community'/engine/'Playthroughs'
++                self.assertEqual((dst/'run/sm64_save_file.bin').read_bytes(),b'save')
++                self.assertEqual(Path((dst/'latest.txt').read_text()),dst/'run')
++                self.assertFalse((dst/'run/baserom.us.z64').exists())
++                self.assertEqual((dst.parent/'Gameplay.options.cpu').read_bytes(),b'cfg')
++                (dst/'run/sm64_save_file.bin').write_bytes(b'new')
++                import_legacy_profiles(root)
++                self.assertEqual((dst/'run/sm64_save_file.bin').read_bytes(),b'new')
++                self.assertEqual((root/'Super Melee 64'/engine/'Playthroughs/run/sm64_save_file.bin').read_bytes(),b'save')
++
+@@ -108 +131 @@ class WindowsSetupTests(unittest.TestCase):
 -                'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(legacy)+'" /Fe:"'+str(root/'legacy.exe')+'" shell32.lib ole32.lib uuid.lib user32.lib /link /SUBSYSTEM:WINDOWS\nif errorlevel 1 exit /b 1\n'+
 +                'cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE "'+str(legacy)+'" /Fe:"'+str(root/'legacy.exe')+'" shell32.lib ole32.lib uuid.lib user32.lib gdi32.lib /link /SUBSYSTEM:WINDOWS\nif errorlevel 1 exit /b 1\n'+
-@@ -152,0 +153,6 @@ class WindowsSetupTests(unittest.TestCase):
+@@ -152,0 +176,6 @@ class WindowsSetupTests(unittest.TestCase):
 +    def test_7z_windows_separators_still_enforce_archive_boundaries(self):
 +        self.assertEqual(safe_7z_member(r'mingw64\bin\gcc.exe').as_posix(),'mingw64/bin/gcc.exe')
 +        for name in (r'..\escape',r'mingw64\..\escape',r'mingw64\sub/..\escape',

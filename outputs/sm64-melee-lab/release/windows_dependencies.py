@@ -169,7 +169,7 @@ def environment(tools, bundled_bin, python):
     result.update(PATH=os.pathsep.join(map(str, paths)) + os.pathsep + result.get('PATH', ''),
         SMB_BUILD_TARGET='windows', SMB_WINDOWS_NATIVE='1',
         SMB_WINDOWS_CC='x86_64-w64-mingw32-gcc', SHELL=(shell_bin / 'sh.exe').as_posix(),
-        GIT_CONFIG_COUNT='3', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='false',
+        GIT_CONFIG_COUNT='4', GIT_CONFIG_KEY_3='core.longpaths', GIT_CONFIG_VALUE_3='true', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='false',
         GIT_CONFIG_KEY_1='core.eol', GIT_CONFIG_VALUE_1='lf',
         GIT_CONFIG_KEY_2='http.sslBackend',GIT_CONFIG_VALUE_2='openssl')
     certificate = python.parent / 'Lib/site-packages/certifi/cacert.pem'

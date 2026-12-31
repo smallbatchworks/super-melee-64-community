@@ -42,6 +42,39 @@ def source_files(source):
     return result
 
 
+def import_legacy_profiles(roaming):
+    """Only fill missing data. Never write back to a previous installation."""
+    legacy = roaming / 'Super Melee 64'
+    community = roaming / 'Super Melee 64 Community'
+    for engine in ('', 'Smooth'):
+        src, dst = legacy / engine, community / engine
+        if not src.is_dir():
+            continue
+        for path in src.rglob('*'):
+            relative = path.relative_to(src)
+            if relative.parts[0] not in ('Playthroughs','Continue','Unlocked','Coop','Native','Recommended') and not relative.name.startswith('Gameplay.options'):
+                continue
+            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(legacy.resolve()):
+                continue
+            if not (path.name.startswith('Gameplay.options') or path.suffix.lower() in ('.bin','.sav','.eep','.cfg','.ini','.txt','.json','.dat')):
+                continue
+            target = dst / relative
+            if target.exists() or not target.resolve().is_relative_to(community.resolve()):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if relative.as_posix() == 'Playthroughs/latest.txt':
+                folder = Path(path.read_text(encoding='utf-8',errors='replace').strip()).name
+                if folder in ('','.','..') or not (src/'Playthroughs'/folder).is_dir():
+                    continue
+                # Match the launcher's Windows known-folder prefix and slash convention.
+                payload = str(roaming) + "/Super Melee 64 Community" + ('/Smooth' if engine else '') + '/Playthroughs/' + folder
+                with target.open('x',encoding='utf-8') as stream:
+                    stream.write(payload)
+            else:
+                with path.open('rb') as incoming, target.open('xb') as outgoing:
+                    shutil.copyfileobj(incoming, outgoing)
+
+
 def copy_sources(source, workspace):
     source, workspace = Path(source), Path(workspace)
     files = source_files(source)
@@ -217,6 +250,8 @@ def install(args):
             # Record known installer-generated changes as managed, not user edits.
             atomic_json(workspace / '.supermelee-source-files.json',
                         {name: sha(workspace / name) for name in files})
+            if os.environ.get('APPDATA'):
+                import_legacy_profiles(Path(os.environ['APPDATA']))
             atomic_json(data / 'ready.json', dict(version=setup.VERSION, launcher=str(launcher), inputs=identities))
             (data / 'installed-version.txt').write_text(setup.VERSION,encoding='utf-8')
             publish_ui(data, 'Super Melee 64 is ready to play.', 100)

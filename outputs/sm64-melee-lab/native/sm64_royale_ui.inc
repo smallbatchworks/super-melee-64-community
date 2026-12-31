@@ -1279,7 +1279,7 @@ static float smb_title_mode_scale(float hot){return .92f+hot*.15f;}
  * hex coordinate pairs, with h=3.5 and i=6.5 for centered stems.
  * A space separates the counter from the face. */
 static GLuint smb_title_type;
-static const char smb_title_letters[]="ADELNOPRSTUVY";
+static const char smb_title_letters[]="ADELNOPRSTUVYBCHMW";
 static GLuint smb_title_typeface(void){
     static const char *outlines[]={
         "0e032080a3ae7e7a3a3e 433437777463", // A
@@ -1294,9 +1294,14 @@ static GLuint smb_title_typeface(void){
         "00a0a3i3ieheh303", // T
         "00303a4b6b7a70a0ac8e2e0c", // U
         "00305a70a07e3e", // V
-        "00305570a0i8ieheh8" // Y
+        "00305570a0i8ieheh8", // Y
+        "0080a2a587a9ac8e0e 33737535 38787b3b", // B
+        "2080a2a57473333b7b79a9ac8e2e0c02", // C
+        "0030357570a0ae7e78383e0e", // H
+        "00305470a0ae7e7659363e0e", // M
+        "002039557980a08e6e594e2e" // W
     };
-    enum { W=512,H=640 };
+    enum { W=512,H=800 };
     unsigned char* a=calloc(W*H,1);if(!a)return 0;
     for(int glyph=0;smb_title_letters[glyph];glyph++){
         for(int y=0;y<140;y++){
@@ -1358,7 +1363,7 @@ static void smb_title_word(const char* text,float cx,float cy,float height,int g
             float v=pass==5?stops[stop]:(float)(k>=2);
             if(pass==5)glColor3fv(gold?amber[stop]:silver[stop]);
             else glColor4f(.012f,.014f,.052f,.95f);
-            glTexCoord2f((128*(id%4)+2+124*right)/512.f,(160*(id/4)+160*v)/640.f);
+            glTexCoord2f((128*(id%4)+2+124*right)/512.f,(160*(id/4)+160*v)/800.f);
             glVertex2f(x+dx[pass]+unit*(12.4f*right-1.2f)+(.5f-v)*height*.21f,cy+dy[pass]+unit*(16*v-8));
         }
         x+=12.5f*unit;
@@ -1366,7 +1371,27 @@ static void smb_title_word(const char* text,float cx,float cy,float height,int g
     }
     glEnd();
 }
+// Keep submenu focus separate from the committed match settings.
+static int title_modes, title_mode;
+static float title_mode_light[3];
+static float title_card_x(int i){return (i-1)*298.f;}
+static float title_card_zoom(int i){return .95f+.09f*title_mode_light[i];}
 static void smb_title_credits(float focus){
+    if(title_modes){
+        static const float tint[][3]={{.98f,.13f,.34f},{.08f,.67f,.84f},{1,.42f,.09f}};
+        static const char *detail[]={"16 COURSES   /   SURVIVAL","3 ARENAS   /   FREE FOR ALL","TEAM UP   /   FIGHT BOWSER"};
+        for(int i=0;i<3;i++){
+            float hot=title_mode_light[i],s=title_card_zoom(i),l=.61f+.39f*hot;
+            glPushMatrix();glTranslatef(title_card_x(i),240-6*hot,0);glScalef(s,s,1);
+            glTranslatef(0,5,0);smb_title_plate(143,36,.015f,.012f,.04f,.4f,0);glTranslatef(0,-5,0);
+            smb_title_plate(142,35,.44f+.56f*hot,.51f+.36f*hot,.74f-.46f*hot,.66f,0);
+            smb_title_plate(139,32,l*tint[i][0],l*tint[i][1],l*tint[i][2],.18f,1);
+            smb_title_word(r_style[i],0,-12,22,0);
+            smb_castle_text_face(rfont,detail[i],0,7,15,1,1);
+            glPopMatrix();
+        }
+        smb_castle_text_face(rfont,"CHOOSE A ROYALE MODE",0,283,18,1,1);
+    }else
     for(int side=0;side<2;side++){
         float hot=side?focus:1-focus,s=smb_title_mode_scale(hot);
         glPushMatrix();glTranslatef(smb_title_mode_x(side,hot),240-6*hot,0);glScalef(s,s,1);
@@ -1378,7 +1403,7 @@ static void smb_title_credits(float focus){
         smb_castle_text_face(rfont,side?"3 MODES   /   UP TO 8 FIGHTERS":"1-4 PLAYERS   /   120 POWER STARS",0,7,16,1,1);
         glPopMatrix();
     }
-    smb_castle_text_face(rfont,"SUPER MARIO 64     /     SUPER SMASH BROS. MELEE",0,283,17,1,1);
+    if(!title_modes)smb_castle_text_face(rfont,"SUPER MARIO 64     /     SUPER SMASH BROS. MELEE",0,283,17,1,1);
     smb_castle_text_face(rfont,"ORIGINAL GAMES BY NINTENDO AND HAL LABORATORY, INC.",0,305,14,1,1);
     smb_castle_text_face(rfont,"0.8.0 beta2    /    GitHub    /    memelees    +    smallbatchworks",0,326,16,1,1);
 }
@@ -1548,6 +1573,13 @@ static int smb_title_hit(SDL_Window* window,int x,int y,float focus){
     int w,h;SDL_GetWindowSize(window,&w,&h);
     if(w<=0||h<=0)return -1;
     float scale=fminf(w/960.f,h/720.f),mx=(x-.5f*w)/scale,my=(y-.5f*h)/scale;
+    if(title_modes){
+        for(int i=0;i<3;i++){
+            float s=title_card_zoom(i),dy=(my-240+6*title_mode_light[i])/s;
+            if(fabsf(dy)<=35&&fabsf((mx-title_card_x(i))/s+dy*10/35)<=142)return i;
+        }
+        return -1;
+    }
     for(int side=0;side<2;side++){
         float hot=side?focus:1-focus,s=smb_title_mode_scale(hot);
         float dy=(my-240+6*hot)/s,dx=(mx-smb_title_mode_x(side,hot))/s+dy*10/35;
@@ -3576,6 +3608,7 @@ static int smb_title(SDL_Window* window,GLuint bg,GLuint atlas,SmbSelectAudio* a
     static int played;
     int intro=!played,choice=!!initial,quit=0,about=0;
     float focus=choice;
+    title_modes=0;int mode_latch=0;
     sound_config(0);
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_AUDIO_CHECK")){
         int ok=0,total=0,intros=0,full=0,once=0;
@@ -3670,6 +3703,32 @@ static int smb_title(SDL_Window* window,GLuint bg,GLuint atlas,SmbSelectAudio* a
                 sound_click=sw-e.button.x>=13*unit&&sw-e.button.x<=199*unit&&sh-e.button.y>=11*unit&&sh-e.button.y<=41*unit;
                 if(sound_click)keydown=SDL_SCANCODE_Z;
             }
+            if(title_modes){
+                int before=title_mode,step=0;
+                if(keydown||btn>=0)keyboard=!!keydown;
+                if(keydown==SDL_SCANCODE_ESCAPE||keydown==SDL_SCANCODE_BACKSPACE||keydown==SDL_SCANCODE_B||
+                   btn==SDL_CONTROLLER_BUTTON_B||(e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_RIGHT)){
+                    title_modes=0;stick_blocked=1;hold.since=0;smb_select_audio_play(audio,4);break;
+                }
+                if(keydown==SDL_SCANCODE_LEFT||keydown==SDL_SCANCODE_UP||btn==SDL_CONTROLLER_BUTTON_DPAD_LEFT||btn==SDL_CONTROLLER_BUTTON_DPAD_UP)step=-1;
+                if(keydown==SDL_SCANCODE_RIGHT||keydown==SDL_SCANCODE_DOWN||btn==SDL_CONTROLLER_BUTTON_DPAD_RIGHT||btn==SDL_CONTROLLER_BUTTON_DPAD_DOWN)step=1;
+                if(e.type==SDL_CONTROLLERAXISMOTION&&e.caxis.axis==SDL_CONTROLLER_AXIS_LEFTX){
+                    int x=e.caxis.value;
+                    if(abs(x)<9000)mode_latch=0;
+                    if(abs(x)>16500&&mode_latch!=(x>0?1:-1)){keyboard=0;step=mode_latch=x>0?1:-1;}
+                }
+                if(e.type==SDL_MOUSEWHEEL&&e.wheel.y)step=e.wheel.y>0?-1:1;
+                title_mode=(title_mode+step+3)%3;
+                int clicked=e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT;
+                if(clicked||e.type==SDL_MOUSEMOTION){
+                    int hit=smb_title_hit(window,clicked?e.button.x:e.motion.x,clicked?e.button.y:e.motion.y,focus);
+                    if(hit>=0){title_mode=hit;if(clicked)enter=1;}
+                }
+                if(before!=title_mode)smb_select_audio_play(audio,1);
+                if(keydown==SDL_SCANCODE_RETURN||keydown==SDL_SCANCODE_KP_ENTER||keydown==SDL_SCANCODE_SPACE||
+                   btn==SDL_CONTROLLER_BUTTON_START||btn==SDL_CONTROLLER_BUTTON_A)enter=1;
+                continue;
+            }
             if(!about&&(keydown==SDL_SCANCODE_Z||btn==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)){
                 keyboard=!!keydown;sound_config(0);sound_hide_pointer();sound_pointer.blocked=0;sound_room=1;hold.since=0;SDL_ShowCursor(SDL_DISABLE);smb_select_audio_play(audio,3);continue;
             }
@@ -3731,12 +3790,34 @@ static int smb_title(SDL_Window* window,GLuint bg,GLuint atlas,SmbSelectAudio* a
             if(scroll){keyboard=0;sound_hold.due=0;}
             sound_scroll_axis(audio,scroll,dt,&scroll_phase);
         }else scroll_phase=0;
+        if(enter&&choice&&!title_modes&&!test){
+            title_modes=1;title_mode=royale.mode<3?royale.mode:0;enter=0;
+            int axis=device?SDL_GameControllerGetAxis(device,SDL_CONTROLLER_AXIS_LEFTX):0;
+            mode_latch=axis>9000?1:axis< -9000?-1:0;
+            for(int i=0;i<3;i++)title_mode_light[i]=i==title_mode;
+            smb_select_audio_play(audio,3);
+        }
+        if(title_modes){
+            for(int i=0;i<3;i++)title_mode_light[i]+=((i==title_mode)-title_mode_light[i])*(1-expf(-.016f*(now-last)));
+            if(enter&&royale.mode!=title_mode){royale.mode=title_mode;royale.map=0;}
+        }
         focus+=(choice-focus)*(1-expf(-.016f*(now-last)));last=now;
         float elapsed=(now-start)*.001f,t=elapsed+(intro?0:SMB_TITLE_SETTLED);
         int keys=prompt_device(device,keyboard);
         if(ready&&!out&&!sound_room&&(enter||(test&&elapsed>=(intro?3.4f:.65f)))){
             if(test){
                 smb_title_draw(bg,portraits,t,0,w,h,keys,focus,0,0);r_snapshot("title",w,h);
+                if(getenv("SMB_TITLE_GALLERY")){
+                    float scale=fminf(w/960.f,h/720.f);
+                    smb_title_draw(bg,portraits,7.5f,0,w,h,0,0,0,0);
+                    smb_about(w/(2*scale),h/(2*scale),0,0);r_snapshot("home",w,h);
+                    title_modes=1;title_mode_light[0]=1;
+                    smb_title_draw(bg,portraits,7.5f,0,w,h,0,1,0,0);
+                    smb_castle_text_face(rfont,"B    BACK",-w/(2*scale)+75,h/(2*scale)-36,18,1,1);
+                    r_snapshot("modes",w,h);title_modes=0;
+                    sound_draw(w/(2*scale),h/(2*scale),0);r_snapshot("sounds",w,h);
+                    exit(0);
+                }
                 if(getenv("SMB_TITLE_TEST")){
                     smb_title_draw(bg,portraits,7.5f,0,w,h,keys,focus,.48f,0);r_snapshot("exitHold",w,h);
                     smb_title_draw(bg,portraits,7.5f,0,w,h,keys,1-focus,0,0);r_snapshot("titleNext",w,h);
@@ -3957,7 +4038,8 @@ static int smb_title(SDL_Window* window,GLuint bg,GLuint atlas,SmbSelectAudio* a
         }else smb_title_draw(bg,portraits,t,leave,w,h,keys,focus,progress,shutdown);
         if(!draw_sound&&!out&&(about||(t>=SMB_TITLE_SETTLED&&!hold.since))){
             float scale=fminf(w/960.f,h/720.f);
-            smb_about(w/(2*scale),h/(2*scale),keys,about);
+            if(!title_modes)smb_about(w/(2*scale),h/(2*scale),keys,about);
+            else smb_castle_text_face(rfont,keys?"ESC    BACK":"B    BACK",-w/(2*scale)+75,h/(2*scale)-36,18,1,1);
         }
         if(wiping){
             float scale=fminf(w/960.f,h/720.f);
@@ -3991,6 +4073,7 @@ static int smb_title(SDL_Window* window,GLuint bg,GLuint atlas,SmbSelectAudio* a
     setenv("SMB_TITLE_STARTED","1",1);
     smb_css_fade_in=1;
     fprintf(stderr,"SMB TITLE start gl_error=%u route=%d\n",(unsigned)glGetError(),choice);
+    title_modes=0;
     return choice+1;
 }
 

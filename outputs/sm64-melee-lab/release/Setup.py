@@ -105,11 +105,13 @@ def create_windows_launcher():
          Path(__file__).parent/'WindowsLauncher.cpp',windows_resource(),'-o',target,'-lshell32','-lole32','-luuid','-lgdi32'])
     env=windows_environment()
     settings=ROOT/'SuperMelee64.ini'
+    if not settings.exists() and os.environ.get('LOCALAPPDATA'):
+        settings=Path(os.environ['LOCALAPPDATA'])/'Memelees/SuperMelee64/Workspace/SuperMelee64.ini'
     if settings.is_file():
         import configparser
         previous=configparser.ConfigParser(interpolation=None);previous.optionxform=str
         previous.read(settings,encoding='utf-16')
-        allowed={'SMB_RENDER_ENGINE':{'smooth','classic'},'SMB_PRESENT_FPS':{'30','60','120'},
+        allowed={'SMB_MENU_QUIT':{'0','1'},'SMB_RENDER_ENGINE':{'smooth','classic'},'SMB_PRESENT_FPS':{'30','60','120'},
                  'SMB_RENDER_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},
                  'SMB_RENDER_MAX_HEIGHT':{'0','360','480','720','900','1080','1440','2160'},'SMB_FULLSCREEN':{'0','1'}}
         for name,values in allowed.items():

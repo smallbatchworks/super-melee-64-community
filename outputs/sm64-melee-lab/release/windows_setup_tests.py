@@ -50,6 +50,29 @@ def check_handoff(frontend,launcher,fixture,root):
         raise AssertionError('The native launcher killed or failed to wait for its replacement game process')
 
 class WindowsSetupTests(unittest.TestCase):
+    def test_legacy_save_import_is_non_destructive(self):
+        from windows_setup import import_legacy_profiles
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            for engine in ('','Smooth'):
+                src=root/'Super Melee 64'/engine/'Playthroughs'
+                (src/'run').mkdir(parents=True)
+                (src/'latest.txt').write_text(str(src/'run'))
+                (src/'run/sm64_save_file.bin').write_bytes(b'save')
+                (src/'run/baserom.us.z64').write_bytes(b'ignore')
+                (src.parent/'Gameplay.options.cpu').write_bytes(b'cfg')
+            import_legacy_profiles(root)
+            for engine in ('','Smooth'):
+                dst=root/'Super Melee 64 Community'/engine/'Playthroughs'
+                self.assertEqual((dst/'run/sm64_save_file.bin').read_bytes(),b'save')
+                self.assertEqual(Path((dst/'latest.txt').read_text()),dst/'run')
+                self.assertFalse((dst/'run/baserom.us.z64').exists())
+                self.assertEqual((dst.parent/'Gameplay.options.cpu').read_bytes(),b'cfg')
+                (dst/'run/sm64_save_file.bin').write_bytes(b'new')
+                import_legacy_profiles(root)
+                self.assertEqual((dst/'run/sm64_save_file.bin').read_bytes(),b'new')
+                self.assertEqual((root/'Super Melee 64'/engine/'Playthroughs/run/sm64_save_file.bin').read_bytes(),b'save')
+
     def test_cancelled_sound_pair_can_resume_without_touching_complete_pairs(self):
         import sys
         sys.path.insert(0,str(Path(__file__).parent.parent/'native'))

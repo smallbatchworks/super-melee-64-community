@@ -27,7 +27,7 @@ PNG = 'outputs/sm64-melee-lab/branding/Super Melee 64 Rendered.png'
 MENU_ART = {PNG.rsplit('/', 1)[0] + '/' + filename for filename in
             ('title-sonic.png', 'title-charizard.png', 'royale-arenas.png', 'royale-previews.png')}
 MENU_ART.update('media/royale-080/' + name + '.png' for name in
-                ('title', 'roster', 'arena-grid', 'item-switch', 'course-grid', 'hands',
+                ('title', 'sound-test', 'royale-modes', 'roster', 'arena-grid', 'item-switch', 'course-grid', 'hands',
                  'fire-sea', 'duos-grid', 'fighter-stats', 'local-play', 'arena',
                  'lava', 'desert', 'fortress', 'arena-select', 'course', 'bowser', 'shared-win'))
 MAX_BYTES = 16 * 1024 * 1024

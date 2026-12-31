@@ -28,7 +28,8 @@ def build():
     command=[make,'-C',str(ROOT/'work/sm64coopdx-melee'),'-j8','VERSION=us','USE_APP=0','DISCORD_SDK=0','COOPNET=1','UPDATER=0','CP=cp']
     command+=sound_tools
     if os.environ.get('SMB_BUILD_TARGET')=='windows':
-        from build_host import prepare_windows,windows_resource
+        from build_host import prepare_windows,windows_resource,windows_asset_decoder
+        windows_asset_decoder(ROOT/'work/sm64coopdx-melee')
         sdl,glew=prepare_windows();runtime=Path(os.environ.get('SMB_RUNTIME_DIR',ROOT/'work/melee-embedded'));zlib=runtime/'abi/build-deps/zlib-build'
         if not (zlib/'libzlib.dll.a').is_file():raise FileNotFoundError('Build the frozen Windows Melee runtime before the co-op host')
         shutil.copy2(zlib/'libzlib.dll.a',glew/'lib/libz.a')
@@ -42,7 +43,7 @@ def build():
     command+=['SMB_TOOLS_CC='+('clang' if sys.platform=='darwin' else 'cc'),'SMB_TOOLS_CXX='+('clang++' if sys.platform=='darwin' else 'c++')]
 
     
-    if os.name=='nt':command+=['SHELL='+os.environ['SHELL']]
+    if os.name=='nt':command+=['MAKEOVERRIDES=', 'SHELL='+os.environ['SHELL']]
     subprocess.run(command,check=True)
     if os.environ.get('SMB_BUILD_TARGET')=='windows':
         source=ROOT/'work/sm64coopdx-melee/build-melee-windows/us_pc/sm64coopdx.exe';destination=ROOT/'work/SuperMelee64-Windows'

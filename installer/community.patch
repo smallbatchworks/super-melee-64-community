@@ -2244,19 +2244,61 @@ index a0fadb50ee929bf585dc50257187ebe39115cb79..d0664420de9197e90371497a85d7e55c
 +    colorTargets[gfx::SceneColorAttachmentIndex].writeMask=wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue;
 +""")
 diff --git a/outputs/sm64-melee-lab/native/build_coop.py b/outputs/sm64-melee-lab/native/build_coop.py
-index b5d35dda3257664c03bae17a8e1f2c3170a75113..996f3e79f79652a8dc6d3234c54e2f30096040c1 100644
+index b5d35dda3257664c03bae17a8e1f2c3170a75113..d725cc9917fb09128e69e2f869c7e45ef435f079 100644
 --- a/outputs/sm64-melee-lab/native/build_coop.py
 +++ b/outputs/sm64-melee-lab/native/build_coop.py
-@@ -49,0 +50 @@ def build():
+@@ -31 +31,2 @@ def build():
+-        from build_host import prepare_windows,windows_resource
++        from build_host import prepare_windows,windows_resource,windows_asset_decoder
++        windows_asset_decoder(ROOT/'work/sm64coopdx-melee')
+@@ -45 +46 @@ def build():
+-    if os.name=='nt':command+=['SHELL='+os.environ['SHELL']]
++    if os.name=='nt':command+=['MAKEOVERRIDES=', 'SHELL='+os.environ['SHELL']]
+@@ -49,0 +51 @@ def build():
 +        shutil.copytree(ROOT/'work/sm64coopdx-melee/lang',destination/'lang',dirs_exist_ok=True)
 diff --git a/outputs/sm64-melee-lab/native/build_host.py b/outputs/sm64-melee-lab/native/build_host.py
-index 18deae04abb9896202063399c5fa02621c1fa288..77775aa6a0c19e62de1641b1b8bf606e0b69e9e5 100644
+index 18deae04abb9896202063399c5fa02621c1fa288..5664a2a0c678b1469652c59ada05cc6089e7a196 100644
 --- a/outputs/sm64-melee-lab/native/build_host.py
 +++ b/outputs/sm64-melee-lab/native/build_host.py
 @@ -62 +62,2 @@ def windows_resource():
 -    recipe.write_text('1 24 "'+manifest.as_posix()+'"\n',encoding='utf-8',newline='\n')
 +    icon=ROOT/'outputs/sm64-melee-lab/branding/Super Melee 64.ico'
 +    recipe.write_text('1 ICON "'+icon.as_posix()+'"\n1 24 "'+manifest.as_posix()+'"\n',encoding='utf-8',newline='\n')
+@@ -75,0 +77,29 @@ def repair_sound_byproducts(output):
++def windows_asset_decoder(source):
++    # The geometry stage already uses this Python decoder. Reuse it for both
++    # renderers so asset import never launches a separate tool for each bank.
++    extractor=source/'extract_assets.py'
++    text=extractor.read_text()
++    if 'from extract_n64_arenas import mio0 as decode_bank' not in text:
++        start=text.index('            image = subprocess.run(',text.index('        if mio0 is not None:'))
++        end=text.index('        else:',start)
++        if '"./tools/mio0"' not in text[start:end]:
++            raise ValueError('Unrecognized MIO0 decoder in '+str(extractor))
++        text=text[:start]+"""            import sys as _sys
++            from pathlib import Path as _Path
++            _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]/'deps/smash-royale/tools/melee3d'))
++            from extract_n64_arenas import mio0 as decode_bank
++            image = bytes(decode_bank(roms[lang], int(mio0))[0])
++"""+text[end:]
++        extractor.write_text(text.replace('"skyconv", "mio0", "aifc_decode"','"skyconv", "aifc_decode"'))
++    text=extractor.read_text()
++    if 'os.environ.pop("MAKEFLAGS"' not in text:
++        text=text.replace('def main():','def main():\n    import os\n    os.environ.pop("MAKEFLAGS",None)\n    os.environ.pop("MFLAGS",None)')
++        extractor.write_text(text)
++    tools=source/'tools/Makefile'
++    text=tools.read_text()
++    tools.write_text(text.replace('n64graphics_ci mio0 n64cksum','n64graphics_ci n64cksum')
++                         .replace('n64cksum textconv patch_libultra_math','n64cksum patch_libultra_math'))
++    shutil.copyfile(HERE/'menu_text.py',source/'tools/menu_text.py')
++    makefile=source/'Makefile'
++    makefile.write_text(makefile.read_text().replace('$(TOOLS_DIR)/textconv','python3 tools/menu_text.py'))
++
+@@ -77,0 +108 @@ def build():
++    if windows:windows_asset_decoder(source)
+@@ -96 +127 @@ def build():
+-    if os.name=='nt':command+=['SHELL='+os.environ['SHELL']]
++    if os.name=='nt':command+=['MAKEOVERRIDES=', 'SHELL='+os.environ['SHELL']]
 diff --git a/outputs/sm64-melee-lab/native/build_install_helper.py b/outputs/sm64-melee-lab/native/build_install_helper.py
 index 17963f34a93e61f05be27d943bedefda68349256..7c0965260e4d68144c297c5672cb0dff779961ad 100644
 --- a/outputs/sm64-melee-lab/native/build_install_helper.py
@@ -10644,6 +10686,56 @@ index f9b7774e430fec20c9e0e256ac74b70370dca1b6..3d91498d830f62aedec27ebf1bdb5996
 +    }
 +    fp->x2226_b4=saved;return 0;
 +}
+diff --git a/outputs/sm64-melee-lab/native/menu_text.py b/outputs/sm64-melee-lab/native/menu_text.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c96a8730ccbf10532923aa05c9306d4d136a3fd1
+--- /dev/null
++++ b/outputs/sm64-melee-lab/native/menu_text.py
+@@ -0,0 +1,44 @@
++"""Compile host menu and dialog strings with the host's own character map."""
++import ast
++from pathlib import Path
++import re
++import sys
++
++STRING = r'"(?:\\.|[^"\\])*"'
++TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|' + STRING +
++                   r'|(?<!\w)(_{1,2})\(\s*((?:' + STRING + r'\s*)+)\)', re.S)
++
++
++def convert(mapping, source):
++    table = {}
++    for line in mapping.splitlines():
++        if line.lstrip().startswith("'"):
++            key, values = line.split(" = ", 1)
++            table[ast.literal_eval(key.strip())] = ''.join(
++                f'0x{int(v, 16):02X},' for v in re.findall(r'0x[\da-fA-F]+', values.split('#')[0]))
++
++    def encode(match):
++        if not match[1]:
++            return match[0]
++        out = []
++        for literal in re.findall(STRING, match[2]):
++            text = ast.literal_eval(literal)
++            i = 0
++            while i < len(text):
++                for size in ((1,) if match[1] == '__' else (3, 2, 1)):
++                    token = text[i:i+size]
++                    if token in table:
++                        out.append(table[token])
++                        i += len(token)
++                        break
++                else:
++                    raise ValueError(f'Unmapped character {text[i]!r} in {literal}')
++        return ''.join(out) + '0xFF'
++
++    return TOKEN.sub(encode, source)
++
++
++if __name__ == '__main__':
++    mapping, src, dest = sys.argv[1:]
++    data = sys.stdin.buffer.read() if src == '-' else Path(src).read_bytes()
++    Path(dest).write_bytes(convert(Path(mapping).read_text(encoding='utf8'), data.decode('utf8')).encode())
 diff --git a/outputs/sm64-melee-lab/native/package_release.py b/outputs/sm64-melee-lab/native/package_release.py
 index afd47cab9fc8f01c006700cad8817962913d1507..441874170992d1aaf3cb21360d4bdc2d27c241ec 100644
 --- a/outputs/sm64-melee-lab/native/package_release.py

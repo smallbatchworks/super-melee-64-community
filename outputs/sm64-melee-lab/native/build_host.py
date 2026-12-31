@@ -74,8 +74,38 @@ def repair_sound_byproducts(output):
         producer=sound/first;byproduct=sound/second
         if producer.is_file() and not byproduct.is_file():producer.unlink()
 
+def windows_asset_decoder(source):
+    # The geometry stage already uses this Python decoder. Reuse it for both
+    # renderers so asset import never launches a separate tool for each bank.
+    extractor=source/'extract_assets.py'
+    text=extractor.read_text()
+    if 'from extract_n64_arenas import mio0 as decode_bank' not in text:
+        start=text.index('            image = subprocess.run(',text.index('        if mio0 is not None:'))
+        end=text.index('        else:',start)
+        if '"./tools/mio0"' not in text[start:end]:
+            raise ValueError('Unrecognized MIO0 decoder in '+str(extractor))
+        text=text[:start]+"""            import sys as _sys
+            from pathlib import Path as _Path
+            _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]/'deps/smash-royale/tools/melee3d'))
+            from extract_n64_arenas import mio0 as decode_bank
+            image = bytes(decode_bank(roms[lang], int(mio0))[0])
+"""+text[end:]
+        extractor.write_text(text.replace('"skyconv", "mio0", "aifc_decode"','"skyconv", "aifc_decode"'))
+    text=extractor.read_text()
+    if 'os.environ.pop("MAKEFLAGS"' not in text:
+        text=text.replace('def main():','def main():\n    import os\n    os.environ.pop("MAKEFLAGS",None)\n    os.environ.pop("MFLAGS",None)')
+        extractor.write_text(text)
+    tools=source/'tools/Makefile'
+    text=tools.read_text()
+    tools.write_text(text.replace('n64graphics_ci mio0 n64cksum','n64graphics_ci n64cksum')
+                         .replace('n64cksum textconv patch_libultra_math','n64cksum patch_libultra_math'))
+    shutil.copyfile(HERE/'menu_text.py',source/'tools/menu_text.py')
+    makefile=source/'Makefile'
+    makefile.write_text(makefile.read_text().replace('$(TOOLS_DIR)/textconv','python3 tools/menu_text.py'))
+
 def build():
     windows=os.environ.get('SMB_BUILD_TARGET')=='windows';source=ROOT/'work/sm64ex-source'
+    if windows:windows_asset_decoder(source)
     make=make_program()
     build_dir='build/us_melee_bridge_windows' if windows else 'build/us_melee_bridge'
     environment=mac_build_environment(source/build_dir) if not windows and sys.platform=='darwin' else None
@@ -94,7 +124,7 @@ def build():
             'CPP='+cc.replace('gcc','cpp')+' -P','AS='+cc.replace('gcc','as'),'OBJCOPY='+cc.replace('gcc','objcopy'),'OBJDUMP='+cc.replace('gcc','objdump'),
             'SDLCONFIG='+((os.environ['SHELL']+' ') if os.name=='nt' else '')+(wrapper).as_posix(),'SMB_EXTRA_CFLAGS=-I'+(glew/'include').as_posix(),'SMB_EXTRA_LDFLAGS=-L'+(glew/'lib').as_posix()+' '+windows_resource().as_posix()]
     
-    if os.name=='nt':command+=['SHELL='+os.environ['SHELL']]
+    if os.name=='nt':command+=['MAKEOVERRIDES=', 'SHELL='+os.environ['SHELL']]
     subprocess.run(command,check=True,env=environment)
     if windows:
         destination=ROOT/'work/SuperMelee64-Windows';destination.mkdir(exist_ok=True)

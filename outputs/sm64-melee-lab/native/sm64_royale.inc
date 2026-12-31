@@ -45,7 +45,7 @@ int royale_port(SDL_JoystickID id,int join) {
     for(int i=0;i<4;i++){
         if(rpad[i]&&!SDL_GameControllerGetAttached(rpad[i])){
             SDL_GameControllerClose(rpad[i]);rpad[i]=NULL;
-            if(i)royale.people&=~(1u<<i);
+            if(i&&!royale.state)royale.people&=~(1u<<i);
         }
         if(rpad[i]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(rpad[i]))==id)return i;
         if(!rpad[i]&&free_port<0)free_port=i;
@@ -103,6 +103,14 @@ static void r_attack_direction(unsigned i,SmbInput* c){
 }
 static unsigned r_start_held;
 static int r_start_pressed(void){
+    royale_port(-1,0);
+    for(int slot=0;slot<4;slot++)if((royale.people&(1u<<slot))&&!rpad[slot]){
+        for(int j=0;j<SDL_NumJoysticks();j++){
+            SDL_JoystickID id=SDL_JoystickGetDeviceInstanceID(j);
+            if(id<0||!SDL_IsGameController(j)||royale_port(id,0)>=0)continue;
+            if((rpad[slot]=SDL_GameControllerOpen(j)))break;
+        }
+    }
     unsigned held=SDL_GetKeyboardState(NULL)[SDL_SCANCODE_RETURN]?16:0;
     for(unsigned i=0;i<4;i++)if((royale.people&(1u<<i))&&r_button(i,SDL_CONTROLLER_BUTTON_START)&&
         !r_button(i,SDL_CONTROLLER_BUTTON_BACK))held|=1u<<i;
@@ -411,7 +419,7 @@ static int r_walkable(float x,float y,float z,float down,float up,float* out){
 }
 static int r_exit_route(int seat,RCpuPath* a,float* p,const float* goal,int danger){
     float best=-1e6f,q[3],mid[3];
-    float angle=atan2f(goal[2]-p[2],goal[0]-p[0]);
+    float angle=(float)atan2(goal[2]-p[2],goal[0]-p[0]);
     int side=(a->side+seat)&1?1:-1;
     /* Try a lateral step, then a retreat. Each candidate needs clear
      * headroom, a walkable landing and a path out of the corner. */
@@ -462,7 +470,7 @@ static void r_cpu_safety(int seat,SmbInput* cmd){
             if(a->seen){
                 float d=r_dist(a->sample,p);
                 if((directed||moving)&&d<1.35f)a->stalled++;else a->stalled=0;
-                if(moving&&vx*a->heading[0]+vz*a->heading[1]<-.72f*speed)a->reversals+=4;
+                if(moving&&vx*a->heading[0]+vz*a->heading[1]<-.72f*speed)a->reversals+=6;
                 else if(a->reversals)a->reversals--;
             }
             if(moving){a->heading[0]=vx/speed;a->heading[1]=vz/speed;}
@@ -479,12 +487,12 @@ static void r_cpu_safety(int seat,SmbInput* cmd){
                         float back[]={p[0]-dx*18,p[1],p[2]-dz*18};
                         r_exit_route(seat,a,p,back,1);
                     }
-                }else if(t>=a->next_plan&&(a->stalled>=5||a->reversals>=8||(wall&&a->stalled>=2))){
+                }else if(t>=a->next_plan&&(a->stalled>=5||a->reversals>=9||(wall&&a->stalled>=2))){
                     if(!r_exit_route(seat,a,p,aim,0))a->next_plan=t+9;
                 }
             }
         }
-        if(t<a->until&&r_dist(p,a->escape)<4)a->until=0;
+        if(t<a->until&&r_dist(p,a->escape)<fmaxf(4,3*speed))a->until=0;
         if(t>=a->until)return;
     }else{
         a->seen=0;
@@ -523,10 +531,10 @@ static void r_cpu_safety(int seat,SmbInput* cmd){
     }
 }
 static void r_cpu_plan(int seat,SmbInput* cmd){
-    static struct {float goal[3],last[3];unsigned plan,stuck,commit;} ai[R_COUNT];
+    static struct {float goal[3],last[3];unsigned plan,stuck,commit,enemy,locked,retreat;} ai[R_COUNT];
     typeof(ai[0])* a=&ai[seat];
     float* p=royale.p[seat].xyz;
-    if(royale.time==0||royale.p[seat].respawn)memset(a,0,sizeof *a);
+    if(royale.time==0||royale.p[seat].respawn||royale.tick==R_GO_TICK)memset(a,0,sizeof *a);
     /* Retreat radially along a star arm before pursuing another fighter.
      * Never chase an item or a far opponent across a disappearing wedge. */
     if(royale.sky_break&&hypotf(p[0],p[2])>98){
@@ -557,14 +565,22 @@ static void r_cpu_plan(int seat,SmbInput* cmd){
     }
     if(!royale.time||(royale.time+seat)%cadence==0){
         float nearest=1e6f;float* enemy=NULL;
+        unsigned selected=0;
         for(int i=0;i<R_COUNT;i++)if(i!=seat&&(royale.alive&(1u<<i))&&
               (r_team(i)!=r_team(seat))){
             float* q=royale.p[i].xyz;float d=r_dist(p,q)+fabsf(q[1]-p[1]);
-            if(d<nearest){nearest=d;enemy=q;}
+            if(a->enemy==i+1&&a->locked>royale.tick&&d>22)d=fmaxf(22,d-12);
+            if(d<nearest){nearest=d;enemy=q;selected=i+1;}
+        }
+        if(enemy){
+            if(a->enemy!=selected||a->locked<=royale.tick)a->locked=royale.tick+24;
+            a->enemy=selected;
+            nearest=r_dist(p,enemy)+fabsf(enemy[1]-p[1]);
         }
         unsigned plan=0;float* goal=NULL;
         float radius=r_dist(p,royale.center);
-        int danger=radius>royale.radius-12&&radius>12;
+        int danger=radius>royale.radius-(a->retreat?23:12)&&radius>12;
+        a->retreat=danger;
         if(danger&&(nearest>22||radius>royale.radius+8)){
             plan=1;goal=royale.center;
         }else if(royale.items&&royale.p[seat].hp<275&&nearest>32){
@@ -579,7 +595,7 @@ static void r_cpu_plan(int seat,SmbInput* cmd){
                 if(cost<best){best=cost;goal=d->xyz;plan=2;}
             }
         }
-        if(!goal&&enemy&&nearest>42){
+        if(!goal&&enemy&&nearest>(a->plan==3?32:44)){
             /* Search along the course toward the ring until an opponent
              * comes into range. Never track a distant player through terrain. */
             if(nearest<(r_size?185+12*royale.level:170)&&r_clear(p,enemy)){goal=enemy;plan=3;}
@@ -587,7 +603,7 @@ static void r_cpu_plan(int seat,SmbInput* cmd){
         }
         /* Finish a short segment before chasing a newly nearest node.
          * Let imminent danger and close combat interrupt immediately. */
-        if(a->plan&&royale.tick<a->commit&&!danger&&nearest>36&&
+        if(a->plan&&royale.tick<a->commit&&!danger&&nearest>36&&a->plan!=1&&
            (a->plan!=2||plan==2)&&r_dist(p,a->goal)>6){
             goal=a->goal;plan=a->plan;
         }
@@ -609,7 +625,8 @@ static void r_cpu_plan(int seat,SmbInput* cmd){
             fprintf(stderr,"SMB ROYALE route seat=%d goal=%u pos=%.1f,%.1f,%.1f\n",seat,plan,p[0],p[1],p[2]);
         a->plan=plan;
     }
-    if(a->plan&&r_dist(p,a->goal)>5){
+    if(a->plan&&r_dist(p,a->goal)<=5){a->plan=0;a->commit=0;}
+    if(a->plan){
         r_sky_limit(a->goal,86);
         cmd->x=a->goal[0];cmd->y=a->goal[1];cmd->z=a->goal[2];
         cmd->flags=1;
@@ -624,13 +641,14 @@ static void r_air_reset(RoyaleFighter* p){
 }
 /* The 30 Hz host owns air. Native damage has already been consumed once
  * for stamina. Never let the proxy's Adventure death warp end the match. */
-static void r_breathe(unsigned i,float hit){
+static void r_breathe(unsigned i,float hit,unsigned stars){
     RoyaleFighter* p=&royale.p[i];
     int cold=gCurrentArea&&(gCurrentArea->terrainType&TERRAIN_MASK)==TERRAIN_SNOW;
     for(unsigned sub=0;sub<2;sub++){
         typeof(p->air[0])* a=&p->air[sub];
         if(!a->present||npc_environment[i][sub].dead)continue;
         float amount=sub?embedded_actor_damage(i,sub):hit;
+        if(stars&(1u<<(i+8*sub)))continue;
         if(a->wet&&amount>0&&isfinite(amount))a->hurt=fminf(1e7f,a->hurt+amount*32.f);
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_DROWN")&&!sub&&a->wet&&royale.tick==295&&i%2==0){
             a->remaining=0x105;
@@ -673,6 +691,7 @@ static void r_course_environment(void){
             int wet=!(royale.platforms&bit)&&line> -10000&&y<line+(was?20:-70);
             air->wet=wet;air->surface=y>=line-140;air->metal=!!(flags&SMB_ENV_METAL);
             if(wet)flags|=SMB_ENV_WATER;
+            smb_course_wind(i,sub,&actor,royale.state==R_FIGHT&&!wet&&!(royale.platforms&bit)&&!battle.freeze);
             embedded_actor_environment(i,sub,flags,line> -10000?line*.1f:0);
             if(sub||!wet)continue;
             if(getenv("SMB_SMOKE")&&(!was||royale.tick%40==0))
@@ -838,11 +857,10 @@ static void r_positions(struct MarioState* m) {
     fprintf(stderr,"SMB ROYALE spread minimum=%.1f span=%.1f pads=%02x\n",nearest,span,royale.platforms);
     fprintf(stderr,"SMB ROYALE floor level=%d score=%d center=%.2f,%.2f,%.2f\n",gCurrLevelNum,best,center[0],center[1],center[2]);
 }
-static int r_loot_kind(void){
+static int r_loot_kind(unsigned long long mask,unsigned preset,unsigned map){
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_LOOT"))return atoi(getenv("SMB_R_LOOT"))%38;
-    unsigned long long mask=royale.item_mask;
-    if(royale.preset==0){
-        unsigned long long featured=r_specials(royale.mode?16+royale.map:royale.map);
+    if(preset==0){
+        unsigned long long featured=r_specials(map);
         for(int i=0;i<19;i++)mask&=~r_specials(i);
         if(royale_random()%4==0)mask=featured;
     }
@@ -859,7 +877,7 @@ static void r_drop(float* from,unsigned now,float range) {
         float pos[3];
         if(!r_floor(from[0]*10+r*cosf(a),from[2]*10+r*sinf(a),from[1]*10,260,pos))continue;
         if(r_playing()&&(r_dist(pos,royale.center)>royale.radius||(royale.sky_break&&hypotf(pos[0],pos[2])>91)))continue;
-        int kind=r_playing()?r_loot_kind():35+royale_random()%3;
+        int kind=r_loot_kind(royale.item_mask,royale.preset,royale.mode?16+royale.map:royale.map);
         if(kind<0)return;
         if(kind<35){
             battle.drop=kind+1;
@@ -867,29 +885,140 @@ static void r_drop(float* from,unsigned now,float range) {
             return;
         }
         memcpy(d->xyz,pos,sizeof pos);
-        d->type=kind-34;d->expiry=now+540;
+        d->type=kind-34;d->expiry=now+540;d->touching=d->denied_until=d->collected_until=0;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB ROYALE extra=%d tick=%u\n",kind,now);
         return;
     }
 }
-static int r_collect(float* p,unsigned now) {
+static int r_collect(const float* p,unsigned now,unsigned seat_bit,int full) {
+    int heal=0;
+    if(!seat_bit)seat_bit=1;
     for(int j=0;j<5;j++){
         RoyaleDrop* d=&royale.drops[j];
         if(!d->expiry)continue;
         if(d->expiry<=now){d->expiry=0;continue;}
-        if(fabsf(d->xyz[1]-p[1])<16&&hypotf(d->xyz[0]-p[0],d->xyz[2]-p[2])<12){
-            d->expiry=0;return d->type==1?25:d->type==2?50:80;
+        if(fabsf(d->xyz[1]-p[1])>=16||hypotf(d->xyz[0]-p[0],d->xyz[2]-p[2])>=12){
+            d->touching&=~seat_bit;
+            continue;
+        }
+        /* Only the entry edge gives feedback. Healing remains possible if
+         * HP drops during contact, even while the badge is still fading. */
+        if(full&&!(d->touching&seat_bit)){
+            d->denied_until=SDL_GetTicks()+520;
+            play_sound(SOUND_MENU_CHANGE_SELECT,gDefaultSoundArgs);
+        }
+        d->touching|=seat_bit;
+        if(!full&&!heal){
+            d->expiry=0;heal=d->type==1?25:d->type==2?50:80;
+            d->collected_until=SDL_GetTicks()+410;d->denied_until=0;
+            play_sound(SOUND_GENERAL_QUIET_BUBBLE,gDefaultSoundArgs);
         }
     }
-    return 0;
+    return heal;
+}
+static unsigned r_drop_delay(unsigned rate){
+    static const unsigned bounds[R_FREQ_COUNT][2]={
+        {0,0},{1600,2000},{900,1200},{500,800},{350,600},{200,240}
+    };
+    const unsigned* range=bounds[rate];
+    return (range[0]+royale_random()%(range[1]-range[0]+1)+1)/2;
+}
+AdventureItems adventure_items={3,R_FREQ_MEDIUM,0};
+/* Walk the actual approach, not just the endpoint. Coordinates here are
+ * SM64 units. Keep both the pickup and its initial fall clear of ledges. */
+static int adventure_item_path(const float* p,float x,float z,float* pos){
+    float dx=x-p[0]*10,dz=z-p[2]*10;
+    float y=p[1]*10;
+    int steps=1+(int)(hypotf(dx,dz)/42);
+    if(water_active&&!snapshot.grounded){
+        struct Surface* bottom=NULL;
+        float bed=find_floor(x,y+45,z,&bottom);
+        if(!bottom||bed>y+45||y-bed>850||find_water_level(x,z)<bed+150)return 0;
+        for(int i=1;i<steps;i++){
+            float u=(float)i/steps,px=p[0]*10+dx*u,pz=p[2]*10+dz*u;
+            float h=y+(bed-y)*u;
+            if(find_water_level(px,pz)<h+60||find_floor(px,h+45,pz,&bottom)>h+45)return 0;
+        }
+        y=bed;steps=1;
+    }
+    for(int i=1;i<=steps;i++){
+        float u=(float)i/steps,px=p[0]*10+dx*u,pz=p[2]*10+dz*u;
+        struct Surface* floor=NULL;
+        float h=find_floor(px,y+48,pz,&floor);
+        if(!floor||fabsf(h-y)>52||floor->normal.y<.8f||
+           (floor->type>=SURFACE_SHALLOW_QUICKSAND&&floor->type<=SURFACE_MOVING_QUICKSAND)||
+           (floor->type>=SURFACE_INSTANT_WARP_1B&&floor->type<=SURFACE_INSTANT_WARP_1E)||
+           !r_floor(px,pz,h,20,pos))return 0;
+        if(!water_active&&find_water_level(px,pz)>h+40)return 0;
+        y=h;
+    }
+    float start[]={p[0]*10,p[1]*10+85,p[2]*10},end[]={x,y+85,z};
+    if(smb_ttm_stream_ray(start,end)<.999f)return 0;
+    struct Surface* ceiling=NULL;
+    float roof=find_ceil(x,y+5,z,&ceiling);
+    if(ceiling&&roof-y<300)return 0;
+    for(int i=0;i<8;i++){
+        float a=i*.78539816f,edge[3];
+        if(!r_floor(x+70*cosf(a),z+70*sinf(a),y,38,edge))return 0;
+    }
+    for(int i=0;i<3;i++){
+        struct WallCollisionData walls={0};
+        walls.x=x;walls.y=y;walls.z=z;walls.offsetY=35+95*i;walls.radius=85;
+        if(find_wall_collisions(&walls))return 0;
+    }
+    return 1;
 }
 static void royale_adventure_drop(struct MarioState* m) {
-    static unsigned scene;
-    if(scene!=world_generation){memset(royale.drops,0,sizeof royale.drops);scene=world_generation;}
-    if(!active||!m->floor||!snapshot.grounded||!embedded_health)return;
+    static unsigned scene,age,next,enabled,area;
+    static int level=-1;
+    if(r_playing()||!embedded_royale)return;
+    int map=-1;
+    if(gCurrLevelNum==LEVEL_CASTLE_GROUNDS||gCurrLevelNum==LEVEL_CASTLE_COURTYARD)map=15;
+    else if(gCurrLevelNum!=LEVEL_CASTLE){
+        for(int i=3;i<27;i++)if(stage_starts[i].level==gCurrLevelNum){map=i<18?i-3:i<21?16+i-18:15;break;}
+        if(map<0&&gCurrCourseNum>=1&&gCurrCourseNum<=15)map=gCurrCourseNum-1;
+    }
+    unsigned allow=map>=0&&royale_adventure_items;
+    SmbRoyaleFrame loot={0};
+    loot.tick=frames+1;
+    if(scene!=world_generation||level!=gCurrLevelNum||area!=gCurrAreaIndex||enabled!=allow){
+        level=gCurrLevelNum;
+        memset(royale.drops,0,sizeof royale.drops);
+        embedded_royale(&loot);
+        scene=world_generation;area=gCurrAreaIndex;enabled=allow;age=0;
+        if(!royale.rng)royale.rng=(unsigned)SDL_GetPerformanceCounter()|1u;
+        next=allow?r_drop_delay(adventure_items.frequency):0;
+        if(next>60)next=60;
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"ADVENTURE ITEMS level=%d map=%d enabled=%u\n",gCurrLevelNum,map,allow);
+    }
+    if(!allow||!active||host_dead||!m->floor||!embedded_health)return;
+    unsigned long long pool=adventure_items.item_mask;
+    if(!adventure_items.preset){
+        for(int i=0;i<19;i++)pool&=~r_specials(i);
+        pool|=r_specials(map);
+    }
+    loot.container_mask=pool&(R_ITEM(35)-R_ITEM(5));
     float p[]={snapshot.x,snapshot.y,snapshot.z};
-    if(frames%360==45)r_drop(p,frames,850);
-    int heal=r_collect(p,frames);
+    if(++age>=next&&(snapshot.grounded||water_active)){
+        next=age+30;
+        for(int j=0;j<24;j++){
+            float a=(royale_random()%6283)*.001f,r=155+royale_random()%(j<12?475:140);
+            float x=p[0]*10+r*cosf(a),z=p[2]*10+r*sinf(a),pos[3];
+            if(!adventure_item_path(p,x,z,pos))continue;
+            int kind=r_loot_kind(adventure_items.item_mask,adventure_items.preset,map);
+            if(kind<0)break;
+            if(kind<35){loot.drop=kind+1;memcpy(loot.drop_pos,pos,sizeof pos);}
+            else{
+                RoyaleDrop* d=royale.drops;
+                for(int k=1;k<5;k++)if(royale.drops[k].expiry<d->expiry)d=&royale.drops[k];
+                memcpy(d->xyz,pos,sizeof pos);d->type=kind-34;d->expiry=frames+540;
+            }
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"ADVENTURE DROP kind=%d age=%u floor=%.1f,%.1f,%.1f\n",kind,age,pos[0],pos[1],pos[2]);
+            next=age+r_drop_delay(adventure_items.frequency);break;
+        }
+    }
+    embedded_royale(&loot);
+    int heal=r_collect(p,frames,0,snapshot.percent<=0);
     if(heal&&snapshot.percent>0)embedded_health(-fminf(heal,snapshot.percent),0,0);
 }
 /* Camera input is sampled once per 30 Hz world tick. All native substeps
@@ -976,7 +1105,30 @@ static void r_orbit_eye(unsigned seat){
     o->ko_zoom+=(extra-o->ko_zoom)*(extra>o->ko_zoom?.34f:.08f);
     distance+=o->ko_zoom;
     float pitch=target;
-    if(!royale.mode){
+    if(!royale.mode&&gCurrLevelNum==LEVEL_HMC){
+        /* Low ceilings need flatter alternatives. Preserve stick yaw and
+         * penalize pitch changes so adjacent triangles cannot swap views. */
+        float from[]={p[0]*10,p[1]*10+70,p[2]*10};
+        float preferred=fminf(1.18f,fmaxf(.16f,target-.16f));
+        float best=-1e6f;
+        distance=fminf(distance,172);
+        for(int j=0;j<11;j++){
+            float a=j==0?preferred:j==1&&o->distance?o->pitch:.105f+.142f*(j-1);
+            float back=distance*10*cosf(a);
+            float eye[]={from[0]+back*sinf(o->yaw),from[1]+distance*10*sinf(a),from[2]+back*cosf(o->yaw)};
+            float clear=smb_ttm_stream_ray(from,eye);
+            float score=distance*clear-33*fabsf(a-preferred)-(o->distance?25*fabsf(a-o->pitch):0);
+            if(score>best){best=score;pitch=a;}
+        }
+        if(o->distance)pitch=o->pitch+fmaxf(-.08f,fminf(.065f,(pitch-o->pitch)*.34f));
+        float back=distance*10*cosf(pitch);
+        float eye[]={from[0]+back*sinf(o->yaw),from[1]+distance*10*sinf(pitch),from[2]+back*cosf(o->yaw)};
+        float safe=fmaxf(16,distance*smb_ttm_stream_ray(from,eye)-5);
+        o->distance=o->distance?fminf(safe,o->distance+fminf(5,(safe-o->distance)*.16f)):safe;
+        o->pitch=pitch;
+        if(getenv("SMB_SMOKE")&&royale.tick%15==0)fprintf(stderr,"SMB CAVE t=%u seat=%u distance=%.1f pitch=%.2f\n",royale.tick,seat,o->distance,pitch);
+        return;
+    }else if(!royale.mode){
         /* Check the actual orbit direction. Raise the eye over a wall or
          * shorten the boom under a ceiling, then ease back out in open air. */
         float from[]={p[0]*10,p[1]*10+70,p[2]*10};
@@ -1104,6 +1256,8 @@ static void r_focus(void){
             if(!close)continue;
         }
         royale.visible|=1u<<n;
+        /* Never pull the cave camera anchor through a partition to frame a CPU. */
+        if(!royale.mode&&gCurrLevelNum==LEVEL_HMC&&track&&!(track&(1u<<n)))continue;
         for(int k=0;k<3;k++){
             float v=n==8?royale.boss[k]:royale.p[n].xyz[k];
             if(k==1&&(battle.warp&(1u<<n)))v=fminf(v,royale.arena[1]+18);
@@ -1114,7 +1268,7 @@ static void r_focus(void){
     if(!count)return;
     /* Compute pitch once per host frame so interpolation does not change
      * the simulation or flip the left/right controls in narrow courses. */
-    float rate=royale.zoom?.14f:1.f;
+    float rate=royale.zoom?(!royale.mode&&gCurrLevelNum==LEVEL_HMC?.34f:.14f):1.f;
     for(int k=0;k<3;k++)royale.camera[k]+=(.5f*(lo[k]+hi[k])-royale.camera[k])*rate;
     float span=fmaxf((hi[0]-lo[0])*1.3f,(hi[2]-lo[2])*1.28f+(hi[1]-lo[1]));
     royale.zoom+=((royale.mode?134:royale.state==R_INTRO?112:161)+span-royale.zoom)*rate;
@@ -1226,6 +1380,17 @@ static void r_places(unsigned winner,int finished){
  * the first backwards link, even on tracks with a looping tail. */
 static SDL_SpinLock result_lock;
 static SDL_atomic_t result_quiet;
+static short* stage_pcm;
+static unsigned stage_size,stage_cursor,stage_loop;
+static int stage_seq;
+extern const char* sound_pick(int,int*);
+static void sound_stage_stop(void){
+    SDL_AtomicLock(&result_lock);
+    short* old=stage_pcm;stage_pcm=NULL;stage_cursor=stage_size=0;
+    SDL_AtomicUnlock(&result_lock);free(old);
+    if(stage_seq)stop_background_music(stage_seq);
+    stage_seq=0;
+}
 static short* result_pcm;
 static unsigned result_samples,result_at;
 static Sint16 select_pcm[64000];
@@ -1255,6 +1420,15 @@ int smb_host_mix_results(const void* input,void* output,unsigned bytes){
         SDL_MixAudioFormat(output,(const Uint8*)(result_pcm+result_at),AUDIO_S16SYS,n*2,SDL_MIX_MAXVOLUME);
         result_at+=n;
     }
+    if(!quiet&&!left&&stage_cursor<stage_size){
+        memcpy(output,input,bytes);
+        for(unsigned k=0;k<bytes/2;k++){
+            int v=((short*)output)[k]+stage_pcm[stage_cursor++]*.42f;
+            ((short*)output)[k]=v>32767?32767:v< -32768?-32768:v;
+            if(stage_cursor==stage_size){if(stage_loop>=stage_size)break;stage_cursor=stage_loop;}
+        }
+        left=1;
+    }
     unsigned select_left=select_samples-select_at;
     if(select_left){
         if(!quiet&&!left)memcpy(output,input,bytes);
@@ -1269,39 +1443,248 @@ static unsigned r_be32(const unsigned char* b){
     return ((unsigned)b[0]<<24)|(b[1]<<16)|(b[2]<<8)|b[3];
 }
 static unsigned r_samples(unsigned n){return n/16*14+(n%16>2?n%16-2:0);}
-/* The local English bank has numbered calls and a conjunction in the
- * Game & Watch call. Blend just that syllable ahead of the last number. */
-static void r_shared_and(short* pcm,unsigned frames,unsigned char* scratch){
-    const char* root=getenv("MELEE_FILES_DIR");char path[2048];
-    if(!root||strlen(root)>1900)return;
-    snprintf(path,sizeof path,"%s/audio/us/nr_name.ssm",root);
-    FILE* f=fopen(path,"rb");if(!f)return;
-    unsigned char header[808];
-    if(fread(header,1,sizeof header,f)!=sizeof header||r_be32(header+8)!=60)goto done;
-    unsigned char* v=header+16+10*72+8;
-    unsigned bytes=r_be32(header+4),start=r_be32(v+12),end=r_be32(v+8);
-    if(r_be32(v-8)!=1||r_be32(v-4)!=12000||bytes>2000000||end/2>=bytes||
-       start>=end||end-start>=65536||(start&15)!=2)goto done;
-    unsigned len=end/2-start/2+2;
-    if(fseek(f,(long)(start/2)-1-(long)bytes,SEEK_END)||fread(scratch,1,len,f)!=len)goto done;
-    int a=0,b=0,coef[16];
-    for(int i=0;i<16;i++)coef[i]=(short)(v[16+i*2]*256+v[17+i*2]);
-    unsigned at=(33*(smb_seat_count(royale.shared)-1)-3)*32000/30;
-    for(unsigned j=0;j<11600&&j/14*8+8<=len;j++){
-        unsigned ix=j/14*8,ps=scratch[ix],k=(ps>>4)*2;if(k>14)break;
-        int q=scratch[ix+1+j%14/2];q=j&1?q&15:q>>4;if(q>=8)q-=16;
-        int value=(q*(1LL<<(ps&15))*2048+coef[k]*(long long)a+coef[k+1]*(long long)b+1024)>>11;
-        b=a;a=value>32767?32767:value< -32768?-32768:value;
-        if(j<9450)continue;
-        float gain=.68f*fminf(1,fminf(j-9450,11600-j)/150.f);
-        for(unsigned n=(j-9450)*8/3;n<(j-9449)*8/3&&at+n<frames;n++)
-            for(int ch=0;ch<2;ch++){
-                short* sample=pcm+2*(at+n)+ch;
-                *sample=(short)fmaxf(-32768,fminf(32767,*sample+gain*a));
-            }
+/* Duos presents both teammates even when only one grabbed the star.
+ * Keep the announcement separate from ranking and the shared-win layout. */
+static unsigned r_presented(unsigned winner){
+    if(winner>=8||royale.failed||royale.boss_win)return 0;
+    if(royale.shared)return royale.shared;
+    int mate=royale.mode==R_DUOS?r_partner(winner):-1;
+    return (1u<<winner)|(mate>=0?1u<<mate:0);
+}
+/* Bank entries are indexed by fighter, independent of controller or podium slot.
+ * The added roster uses stereo records and a different ordering. */
+int r_name_clip(unsigned fighter){
+    static const unsigned char stock[]={0,1,5,10,15,16,18,20,21,22,24,26,27,29,11,13,30,31,33,32,4,19,2,12,28,6};
+    static const unsigned char extra[]={53,55,54,57,58,56,59};
+    if(fighter<sizeof stock)return stock[fighter];
+    if(fighter>=34&&fighter<34+sizeof extra)return extra[fighter-34];
+    return -1;
+}
+/* The duo banner leads with the winner, even when their partner has
+ * a lower port. Shared standings list every tied seat in port order. */
+static unsigned r_next_announced(unsigned* remaining){
+    unsigned i=royale.winner;
+    if(royale.shared||i>=8||!(*remaining&(1u<<i))){
+        i=0;
+        while(!(*remaining&(1u<<i)))i++;
     }
+    *remaining&=~(1u<<i);
+    return i;
+}
+
+static FILE* sound_file(const char* name,const char* ext){
+    char path[2048];const char* root=getenv("MELEE_FILES_DIR");
+    if(!root||!name||strstr(name,"..")||strlen(root)>1800)return NULL;
+    snprintf(path,sizeof path,"%s/audio/%s.%s",root,name,ext);return fopen(path,"rb");
+}
+short* smb_track_loop(const char* name,unsigned* length,unsigned* loop){
+    if(loop)*loop=~0u;
+    unsigned offsets[2048],starts[2048],blocks=0;
+    FILE* file=sound_file(name,"hps");if(!file)return NULL;
+    unsigned char header[128],block[32];short* pcm=NULL;unsigned char* data=NULL;
+    if(fread(header,1,128,file)!=128||memcmp(header," HALPST\0",8)||r_be32(header+12)!=2)goto done;
+    unsigned rate=r_be32(header+8),total=r_samples(r_be32(header+24))+1,frames=0,pos=128;
+    if(rate<16000||rate>48000||total>rate*900||!total)goto done;
+    pcm=malloc(total*4);data=malloc(65536);
+    if(!pcm||!data)goto done;
+    int hist[2][2]={{0}},coef[2][16];
+    for(int c=0;c<2;c++)for(int k=0;k<16;k++){
+        unsigned char* q=header+32+c*56+2*k;coef[c][k]=(short)(q[0]*256+q[1]);
+    }
+    while(frames<total){
+        if(pos>67108864||fseek(file,pos,SEEK_SET)||fread(block,1,32,file)!=32)goto done;
+        unsigned bytes=r_be32(block),last=r_be32(block+4),next=r_be32(block+8);
+        if(!bytes||bytes>65536||bytes%2||last>=bytes||fread(data,1,bytes,file)!=bytes)goto done;
+        unsigned count=r_samples(last+1);
+        if(count>total-frames)count=total-frames;
+        for(int c=0;c<2;c++){
+            unsigned char* b=data+c*bytes/2;
+            for(unsigned j=0;j<count;j++){
+                unsigned base=j/14*8,ps=b[base],p=(ps>>4)*2;
+                if(base+7>=bytes/2||p>=16)goto done;
+                int v=b[base+1+j%14/2];v=j&1?v&15:v>>4;if(v>=8)v-=16;
+                int s=(v*(1LL<<(ps&15))*2048+coef[c][p]*hist[c][0]+coef[c][p+1]*hist[c][1]+1024)>>11;
+                s=s>32767?32767:s< -32768?-32768:s;
+                hist[c][1]=hist[c][0];hist[c][0]=s;
+                pcm[2*(frames+j)+c]=(short)(s*.50f);
+            }
+        }
+        if(loop&&blocks<2048){offsets[blocks]=pos;starts[blocks++]=frames;}
+        frames+=count;
+        if(loop&&next<=pos)for(unsigned j=0;j<blocks;j++)if(offsets[j]==next){
+            *loop=(unsigned)((unsigned long long)starts[j]*32000/rate);break;
+        }
+        if(next<=pos||next==0xffffffffu)break;
+        pos=next;
+    }
+    if(!frames)goto done;
+    if(rate!=32000){
+        SDL_AudioCVT cvt;
+        if(SDL_BuildAudioCVT(&cvt,AUDIO_S16SYS,2,rate,AUDIO_S16SYS,2,32000)<0)goto done;
+        cvt.len=frames*4;cvt.buf=malloc(cvt.len*cvt.len_mult);
+        if(!cvt.buf)goto done;
+        memcpy(cvt.buf,pcm,cvt.len);
+        if(SDL_ConvertAudio(&cvt)<0){free(cvt.buf);goto done;}
+        free(pcm);pcm=(short*)cvt.buf;frames=cvt.len_cvt/4;
+    }
+
+    if(loop&&*loop>=frames)*loop=~0u;
+    *length=frames;free(data);fclose(file);return pcm;
 done:
+    free(data);free(pcm);fclose(file);return NULL;
+}
+int smb_bank(const char* name,int index,short** out,unsigned* length){
+    FILE* fp=sound_file(name,"ssm");if(!fp)return 0;
+    unsigned char header[16],v[136],*raw=NULL;int result=0;
+    if(fread(header,1,16,fp)!=16)goto done;
+    unsigned count=r_be32(header+8),bytes=r_be32(header+4);
+    if(count>4096||!count)goto done;
+    if(index<0){result=count;goto done;}
+    if(index>=count)goto done;
+    for(int n=0;n<=index;n++){
+        if(fread(v,1,8,fp)!=8)goto done;
+        unsigned ch=r_be32(v);if(ch<1||ch>2||fread(v+8,64,ch,fp)!=ch)goto done;
+    }
+    unsigned rate=r_be32(v+4),start=r_be32(v+20),end=r_be32(v+16);
+    /* A bank can end at a DSP frame boundary with its final marker
+       pointing just past the last complete frame. Never read padding. */
+    if(bytes&&bytes<0x80000000u&&end/2>=bytes&&end/2-bytes<=1)end=bytes*2-1;
+    if(rate<4000||rate>48000||start>=end||end/2>=bytes||(start&15)!=2||end-start>4000000)goto done;
+    unsigned len=end/2-start/2+2;
+    raw=malloc(len);if(!raw||fseek(fp,(long)(start/2)-1-(long)bytes,SEEK_END)||fread(raw,1,len,fp)!=len)goto done;
+    unsigned samples=r_samples(end-start+3);
+    short* dst=calloc(2+(unsigned)(samples*32000ULL/rate),4);if(!dst)goto done;
+    int a=0,b=0;unsigned pos=0;
+    for(unsigned j=0;j<samples;j++){
+        unsigned ix=j/14*8;
+        if(ix+1+j%14/2>=len)break;
+        int ps=raw[ix],k=(ps>>4)*4+24;if(k>52)break;
+        int q=raw[ix+1+j%14/2];q=j&1?q&15:q>>4;if(q>=8)q-=16;
+        int value=(q*(1LL<<(ps&15))*2048+(short)(v[k]*256+v[k+1])*(long long)a+(short)(v[k+2]*256+v[k+3])*(long long)b+1024)>>11;
+        b=a;a=value>32767?32767:value< -32768?-32768:value;
+        while(pos<(j+1)*32000ULL/rate){dst[2*pos]=dst[2*pos+1]=a;pos++;}
+    }
+    if(!pos){free(dst);goto done;}
+    *out=dst;*length=pos;result=1;
+done: free(raw);fclose(fp);return result;
+}
+static void sound_stage_tick(void){
+    static int previous=-1;
+    int index=-1;
+    if(royale.state>=R_INTRO&&royale.state<=R_BOSS)
+        index=royale.mode?16+3*(royale.mode-1)+royale.map:royale.map;
+    else if(!royale.state&&gCurrCourseNum>=1&&gCurrCourseNum<=15)index=22+gCurrCourseNum-1;
+    else if(!royale.state&&gCurrLevelNum==LEVEL_CASTLE_GROUNDS)index=37;
+    if(index==previous)return;
+    previous=index;sound_stage_stop();
+    if(index<0)return;
+    int seq=0;
+    const char* name=sound_pick(index,&seq);
+    if(name){
+        unsigned len=0,loop;short* pcm=smb_track_loop(name,&len,&loop);
+        if(!pcm)return;
+        SDL_AtomicLock(&result_lock);stage_pcm=pcm;stage_size=len*2;stage_loop=loop<len?loop*2:stage_size;SDL_AtomicUnlock(&result_lock);
+    }else if(!seq)return;
+    unsigned old=get_current_background_music();
+    if(old!=0xffff)stop_background_music(old);
+    if(seq){stage_seq=seq;play_music(0,seq,0);}
+}
+static int r_shared_spoken;
+static int r_shared_names(short* pcm,unsigned frames,unsigned char* scratch,unsigned mask){
+    const char* root=getenv("MELEE_FILES_DIR");char path[2048];
+    if(!root||strlen(root)>1900)return 0;
+    snprintf(path,sizeof path,"%s/audio/us/nr_name.ssm",root);
+    FILE* f=fopen(path,"rb");if(!f)return 0;
+    int ok=0;
+    /* Classic mode uses bank nr_1p, entry 4 (40004) for the full AND. */
+    unsigned char classic[808],*conjunction=NULL;
+    snprintf(path,sizeof path,"%s/audio/us/nr_1p.ssm",root);
+    FILE* solo=fopen(path,"rb");
+    if(!solo)goto done;
+    if(fread(classic,1,sizeof classic,solo)!=sizeof classic||r_be32(classic+8)<5)goto done;
+    unsigned cursor=16;
+    for(unsigned i=0;i<=4;i++){
+        if(cursor+72>sizeof classic)goto done;
+        unsigned channels=r_be32(classic+cursor);
+        if(channels!=1&&channels!=2)goto done;
+        conjunction=classic+cursor;cursor+=8+64*channels;
+    }
+    unsigned char header[4720],*entry[60];
+    if(fread(header,1,sizeof header,f)!=sizeof header||r_be32(header+8)!=60)goto done;
+    unsigned bytes=r_be32(header+4),off=16;
+    if(bytes>2000000)goto done;
+    for(unsigned i=0;i<60;i++){
+        if(off+72>sizeof header)goto done;
+        entry[i]=header+off;
+        unsigned channels=r_be32(entry[i]);
+        if(channels!=1&&channels!=2)goto done;
+        off+=8+64*channels;
+    }
+    /* Schedule in the same samples as the fanfare, with one AND before
+     * the last name. Read channel one for a centered voice. */
+    unsigned at=(56-(royale.reward?16:0))*32000/30;
+    unsigned left=smb_seat_count(mask);
+    short* speech=calloc(frames,sizeof(short));if(!speech)goto done;
+    while(mask){
+        unsigned i=r_next_announced(&mask);
+        int name=r_name_clip(royale.p[i].character);
+        if(name<0)goto fail;
+        for(int join=left==1;join>=0;join--){
+            int clip=join?4:name;
+            FILE* bank=join?solo:f;
+            unsigned bank_size=join?r_be32(classic+4):bytes;
+            unsigned char* v=(join?conjunction:entry[clip])+8;
+            unsigned rate=r_be32(v-4),start=r_be32(v+12),end=r_be32(v+8);
+            if(rate<8000||rate>48000||end/2>=bank_size||start>=end||
+               end-start>=65536||(start&15)!=2)goto fail;
+            unsigned len=end/2-start/2+2;
+            if(fseek(bank,(long)(start/2)-1-(long)bank_size,SEEK_END)||fread(scratch,1,len,bank)!=len)goto fail;
+            unsigned first=0,last=len/8*14;
+            if(last>len/8*14||at+((last-first)*32000/rate)>frames)goto fail;
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB SHARED %s seat=%u fighter=%u clip=%d sample=%u\n",
+                join?"AND":"NAME",i,royale.p[i].character,clip,at);
+            int a=0,b=0,coef[16];
+            for(int k=0;k<16;k++)coef[k]=(short)(v[16+k*2]*256+v[17+k*2]);
+            for(unsigned j=0;j<last;j++){
+                unsigned ix=j/14*8,ps=scratch[ix],k=(ps>>4)*2;if(k>14)goto fail;
+                int q=scratch[ix+1+j%14/2];q=j&1?q&15:q>>4;if(q>=8)q-=16;
+                int value=(q*(1LL<<(ps&15))*2048+coef[k]*(long long)a+coef[k+1]*(long long)b+1024)>>11;
+                b=a;a=value>32767?32767:value< -32768?-32768:value;
+                if(j<first)continue;
+                float gain=(join?.62f:.82f)*fminf(1,fminf(j-first,last-j)/(join?150.f:32.f));
+                unsigned from=(j-first)*32000/rate,to=(j-first+1)*32000/rate;
+                for(unsigned n=from;n<to;n++)
+                    speech[at+n]=(short)(gain*(b+(a-b)*(float)(n-from+1)/(to-from)));
+            }
+            /* Keep the original rate and consonants. Trim only quiet padding
+             * beyond a 35 ms tail, then leave a short breath between calls. */
+            unsigned span=(last-first)*32000/rate,tail=span;
+            while(tail&&abs(speech[at+tail-1])<96)tail--;
+            if(tail+1120<span){
+                memset(speech+at+tail+1120,0,(span-tail-1120)*sizeof(short));
+                span=tail+1120;
+            }
+            at+=span+(join?4480:6400);
+            if(at>frames)goto fail;
+        }
+        left--;
+    }
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_CALL_TEST")&&getenv("SMB_R_PATH")){
+        snprintf(path,sizeof path,"%s/call.pcm",getenv("SMB_R_PATH"));
+        FILE* trace=fopen(path,"wb");if(trace){fwrite(speech,sizeof(short),at,trace);fclose(trace);}
+    }
+    for(unsigned n=0;n<at;n++)for(int ch=0;ch<2;ch++){
+        short* sample=pcm+2*n+ch;
+        float duck=1-.35f*fminf(1,fminf(n,at-n)/1600.f);
+        *sample=(short)fmaxf(-32768,fminf(32767,*sample*duck+speech[n]));
+    }
+    ok=1;
+fail:
+    free(speech);
+done:
+    if(solo)fclose(solo);
     fclose(f);
+    return ok;
 }
 static void r_fanfare(unsigned winner){
     static const char* series[]={"fzero","dk","fox","flat","kirby","mario","link","mario",
@@ -1320,7 +1703,25 @@ static void r_fanfare(unsigned winner){
             winner<8?"ff_":"",winner<8?track:"gameover");
         file=fopen(path,"rb");
     }
-    if(!file){fprintf(stderr,"SMB RESULTS music missing %s\n",path);return;}
+    unsigned mask=r_presented(winner),count=smb_seat_count(mask);
+    if(!file){
+        fprintf(stderr,"SMB RESULTS music missing %s\n",path);
+        if(count>1){
+            /* Keep shared name calls available without a fanfare. */
+            unsigned frames=(4+3*count)*32000;
+            short* speech=calloc(frames,4);
+            unsigned char* scratch=malloc(65536);
+            if(speech&&scratch){
+                r_shared_spoken=r_shared_names(speech,frames,scratch,mask);
+                r_stop_fanfare();
+                SDL_AtomicLock(&result_lock);
+                result_pcm=speech;result_samples=frames*2;speech=NULL;
+                SDL_AtomicUnlock(&result_lock);
+            }
+            free(speech);free(scratch);
+        }
+        return;
+    }
     unsigned char header[128],block[32];short* pcm=NULL;unsigned char* data=NULL;
     if(fread(header,1,128,file)!=128||memcmp(header," HALPST\0",8)||r_be32(header+12)!=2)goto done;
     unsigned rate=r_be32(header+8),total=r_samples(r_be32(header+24))+1,frames=0,pos=128;
@@ -1363,7 +1764,14 @@ static void r_fanfare(unsigned winner){
         if(SDL_ConvertAudio(&cvt)<0){free(cvt.buf);goto done;}
         free(pcm);pcm=(short*)cvt.buf;frames=cvt.len_cvt/4;
     }
-    if(royale.shared)r_shared_and(pcm,frames,data);
+    if(count>1){
+        unsigned required=(4+3*count)*32000;
+        if(frames<required){
+            short* extended=realloc(pcm,required*4);
+            if(extended){pcm=extended;memset(pcm+2*frames,0,(required-frames)*4);frames=required;}
+        }
+        r_shared_spoken=r_shared_names(pcm,frames,data,mask);
+    }
     r_stop_fanfare();
     SDL_AtomicLock(&result_lock);
     result_pcm=pcm;result_samples=frames*2;pcm=NULL;
@@ -1479,7 +1887,20 @@ static void r_scores(unsigned winner){
     fprintf(stderr,"SMB SCORE mode=%u winner=%u saved=%u points=%u best=%u new=%u\n",
         royale.mode,winner,!royale.record_error,royale.p[0].run.score,royale.p[0].best.score,royale.p[0].new_best);
 }
+#include "audio/load.h"
+/* A faded level sequence can still be first in the music queue on rematch. */
+static void r_duo_music(unsigned tick){
+    if(stage_size||stage_seq||royale.mode!=R_DUOS||royale.reward||!gCurrentArea||
+       (royale.state!=R_INTRO&&royale.state!=R_FIGHT&&royale.state!=R_BOSS)||
+       (royale.state==R_BOSS&&royale.boss_hp==0)||(tick>1&&tick%15))return;
+    struct SequencePlayer* bg=&gSequencePlayers[SEQ_PLAYER_LEVEL];
+    unsigned track=gCurrentArea->musicParam2;
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"DUO AUDIO tick=%u track=%u queued=%u enabled=%u muted=%u fade=%.3f\n",
+        tick,track,get_current_background_music(),bg->enabled,bg->muted,bg->fadeVolume);
+    if(!bg->enabled&&track!=0xffff)play_music(SEQ_PLAYER_LEVEL,track,0);
+}
 static void r_stop_stage_music(void){
+    sound_stage_stop();
     /* The two SM64 music buses are independent of the announcer. */
     for(unsigned bus=0;bus<2;bus++){
 #ifdef SMB_COOP_CAMPAIGN
@@ -1507,7 +1928,7 @@ static void r_end(unsigned winner,int error) {
         play_sound(SOUND_MENU_STAR_SOUND,gDefaultSoundArgs);
     }
     if(royale.boss_win)fprintf(stderr,"SMB ROYALE boss win=%u\n",royale.boss_win);
-    royale.winner=winner;royale.failed=error;royale.state=R_END;royale.time=0;
+    r_shared_spoken=0;royale.winner=winner;royale.failed=error;royale.state=R_END;royale.time=0;
     fprintf(stderr,"SMB ROYALE result winner=%u alive=%02x error=%d\n",winner,royale.alive,error);
 }
 static void r_cleanup(void){
@@ -1560,7 +1981,7 @@ static void r_pad_check(unsigned t){
     }
     for(int i=0;i<4;i++){
         if(getenv("SMB_R_BAT")){
-            int hold=t>=320&&t<(i==1?360:345);
+            int hold=t>=320&&t<(getenv("SMB_R_BAT_FULL")?430:i==1?360:345);
             SDL_JoystickSetVirtualAxis(r_virtual[i],i<2?0:1,hold?(i%2?31000:-31000):0);
             SDL_JoystickSetVirtualButton(r_virtual[i],SDL_CONTROLLER_BUTTON_A,t==229||hold);
             SDL_JoystickSetVirtualAxis(r_virtual[i],SDL_CONTROLLER_AXIS_RIGHTX,t==410?31500:0);
@@ -1615,6 +2036,12 @@ static int r_begin(struct MarioState* m){
     memset(royale.watch,0,sizeof royale.watch);
     for(int i=0;i<4;i++)royale.watch[i].next=royale.watch[i].target=i;
     r_positions(m);
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_WIND_TEST")&&gCurrLevelNum==LEVEL_THI){
+        for(int i=0;i<2;i++){
+            float* pos=royale.start[i];
+            pos[0]=730;pos[1]=-141.5f;pos[2]=-410+i*50;
+        }
+    }
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_TURBO")&&getenv("SMB_R_SPARRING")){
         for(int i=0;i<8;i++){
             memcpy(royale.start[i],royale.start[0],12);
@@ -1628,6 +2055,7 @@ static int r_begin(struct MarioState* m){
         for(int i=0;i<8;i++){
             float* v=royale.start[i];
             memcpy(v,royale.arena,12);v[0]+=spots[i][0];v[2]+=spots[i][1];v[1]+=1;
+            if(i==2&&getenv("SMB_R_GRAB_CHECK")){v[0]=-32;v[2]=5;}
             if(royale.mode==R_DUOS&&i>=4){v[0]+=i&1?28:-28;v[2]+=34;}
             if(royale.mode==R_ARENA&&royale.map&&i>=4)v[2]+=23;
         }
@@ -1649,12 +2077,17 @@ static int r_begin(struct MarioState* m){
         p->healed=p->dealt=p->boss_damage=0;
         p->falls=p->hurt=p->crazy_ko=p->new_best=0;
         p->run=p->best=(RoyaleRecord){0};
-        p->damage=0;p->hp=150;r_air_reset(p);p->kos=p->flash=p->last_hit=0;p->credit=99;
+        p->damage=0;p->hp=r_start_hp;r_air_reset(p);p->kos=p->flash=p->last_hit=0;p->credit=99;
         memcpy(p->xyz,royale.start[i],12);
         if(i==1&&getenv("SMB_SMOKE")&&getenv("SMB_R_EXIT_GUN")){
             p->character=34;p->costume=0;
         }
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_CLONES")){p->character=atoi(getenv("SMB_R_CLONES"));p->costume=i%4;}
+        if(i<2&&getenv("SMB_SMOKE")&&getenv("SMB_R_CALL_TEST")&&getenv("SMB_R_SECOND_WIN")){
+            p->character=i?24:2;p->costume=0;
+        }
+        if(i==2&&getenv("SMB_SMOKE")&&getenv("SMB_R_GRAB_CHECK")){p->character=22;p->costume=0;}
+        if(i==1&&getenv("SMB_SMOKE")&&getenv("SMB_R_FALCON")){p->character=0;p->costume=0;}
         if(i&&embedded_npc_add(i,p->character,p->costume,royale.level,p->xyz))return 0;
     }
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_TORNADO")){royale.p[0].character=40;royale.p[0].costume=0;}
@@ -1719,6 +2152,35 @@ static void r_boss_pad(int n,SmbInput* input){
         }
         return;
     }
+    /* Commit to a role for a short window. Split partners between
+     * the tail and nearby rivals. Never chase the center of a held boss. */
+    int mate=r_partner(n),foe=-1,held=r_grip_frozen(o);
+    float range=150;
+    for(int j=0;j<8;j++)if((royale.alive&(1u<<j))&&r_team(j)!=r_team(n)&&!(royale.platforms&(1u<<j))){
+        float gap=r_dist(xyz,royale.p[j].xyz);
+        if(gap<range){foe=j;range=gap;}
+    }
+    unsigned phase=royale.time/(102-5*royale.level);
+    int cover=mate>=0&&(royale.alive&(1u<<mate))&&((n>mate)==((phase+r_team(n))&1));
+    if(foe>=0&&(held||range<16+royale.level||cover||!smb_bowser_vulnerable(o))){
+        r_cpu_plan(n,input);return;
+    }
+    float sx=sins(o->oMoveAngleYaw),sz=coss(o->oMoveAngleYaw);
+    if(d<16||held){
+        float side=(n&1)?1.f:-1.f;
+        float outX=d>1?-x/d:sz*side,outZ=d>1?-z/d:-sx*side;
+        input->stick_x=outX;input->stick_y=-outZ;
+        if(!held&&(royale.time+n)%18<2)input->buttons|=0x100;
+        return;
+    }
+    int grab=smb_bowser_vulnerable(o)&&o->oAction!=19&&
+        ((phase*7+n*3)%10)<(unsigned)(3+royale.level*2/3);
+    if(grab&&d<80&&x*sx+z*sz<.63f*d){
+        float side=(x*sz-z*sx>0)?-1.f:1.f;
+        float tx=x-28*sx+side*28*sz,tz=z-28*sz-side*28*sx;
+        float len=fmaxf(1,hypotf(tx,tz));
+        input->stick_x=tx/len;input->stick_y=-tz/len;return;
+    }
     unsigned cycle=53-3*royale.level;
     unsigned t=royale.time+n*17,beat=t%cycle;
     int resting=beat>=8&&beat<cycle-5;
@@ -1728,7 +2190,7 @@ static void r_boss_pad(int n,SmbInput* input){
         input->stick_x=x*pace/d;input->stick_y=-z*pace/d;
     }
     if(resting||royale.time<38-2*royale.level||royale.boss_hp==0)return;
-    if(d<49&&d>12&&x*sins(o->oMoveAngleYaw)+z*coss(o->oMoveAngleYaw)>.63f*d&&beat<5){
+    if(grab&&d<49&&d>12&&x*sins(o->oMoveAngleYaw)+z*coss(o->oMoveAngleYaw)>.63f*d&&beat<5){
         if(beat<2)input->buttons|=0x10;
         return;
     }
@@ -1745,10 +2207,31 @@ static void r_boss_reward(void){
         int safe=valid&&o->oPosY>royale.arena[1]*10-300&&
             hypotf(o->oPosX*.1f-royale.arena[0],o->oPosZ*.1f-royale.arena[2])<121;
         if(safe&&o->oSubAction<2)return;
-        if(valid)o->oSubAction=4;
+        if(valid){
+            o->oSubAction=4;
+            if(royale.map==1){
+                /* Keep the retail bounce and twirl. Only the reward is
+                 * replaced, so no Adventure dialogue or key can fire. */
+                o->oForwardVel=o->oVelY=o->oGravity=0;
+                o->oAngleVelYaw=0;
+                o->activeFlags|=ACTIVE_FLAG_DITHERED_ALPHA;
+                o->header.gfx.node.flags&=~GRAPH_RENDER_INVISIBLE;
+            }
+        }
         if(!safe||!r_floor(o->oPosX,o->oPosZ,o->oPosY,300,royale.boss))
             memcpy(royale.boss,royale.arena,sizeof royale.boss);
         royale.reward=1;
+    }
+    if(royale.mode==R_DUOS&&royale.map==1&&royale.reward==1&&o&&smb_bowser.generation==world_generation){
+        o->oIntangibleTimer=-1;
+        if(o->header.gfx.scale[0]<.8f)o->oAngleVelYaw+=0x80;
+        if(o->header.gfx.scale[0]>.2f){
+            o->header.gfx.scale[0]-=.02f;o->header.gfx.scale[2]-=.02f;
+        }else{o->header.gfx.scale[1]-=.01f;o->oVelY=20;}
+        o->oFaceAngleYaw=o->oMoveAngleYaw+=o->oAngleVelYaw;
+        if(o->oOpacity>=3)o->oOpacity-=2;
+        if(o->header.gfx.scale[1]>=.5f)return;
+        o->oVelY=0;royale.reward=48;
     }
     if(royale.reward<=48){
         float t=royale.reward++/48.f;
@@ -1828,11 +2311,11 @@ static void r_returns(void){
         r_sky_limit(pad,82);
         memcpy(p->xyz,pad,12);memcpy(battle.start[i],pad,12);
         memset(npc_environment[i],0,sizeof npc_environment[i]);
-        p->hp=150;r_air_reset(p);p->launched_until=p->last_hit=p->respawn=0;p->credit=99;
-        p->pad_until=royale.tick+60;p->flash=royale.tick+24;
+        p->hp=r_start_hp;r_air_reset(p);p->launched_until=p->last_hit=p->respawn=0;p->credit=99;
+        p->storm_flash=0;p->pad_until=royale.tick+60;p->flash=royale.tick+24;
         battle.healing[i]=0;embedded_actor_damage(i,0);
         royale.platforms|=1u<<i;royale.alive|=1u<<i;
-        fprintf(stderr,"SMB ROYALE return slot=%u stocks=%u hp=150 boss=%d\n",i,p->stocks,royale.boss_hp);
+        fprintf(stderr,"SMB ROYALE return slot=%u stocks=%u hp=%u boss=%d\n",i,p->stocks,r_start_hp,royale.boss_hp);
     }
 }
 static unsigned r_contenders(void);
@@ -1928,7 +2411,7 @@ typedef struct {
     unsigned gun_hits;
     int excursion;
     unsigned expiry[16],cooldown[8],remaining,caught,escape,buttons;int axis;
-    unsigned target,hit,source[16],cursor,move,age,pulse,serial,done;
+    unsigned walk_contact,target,hit,source[16],cursor,move,age,pulse,serial,done;
 } RHandAI;
 static RHandAI r_hand_ai[2];
 static unsigned r_pair_next,r_pair_count;
@@ -1967,7 +2450,7 @@ static void r_ring(void){
         r_route_phase-=1;
         memcpy(royale.route[0],royale.route[1],sizeof royale.route[0]);
         memcpy(royale.route[1],royale.route[2],sizeof royale.route[1]);
-        float angle=atan2f(royale.route[1][1],royale.route[1][0])+1.6f+(royale_random()%2900)*.001f;
+        float angle=(float)atan2(royale.route[1][1],royale.route[1][0])+1.6f+(royale_random()%2900)*.001f;
         float r=fmaxf(0,fminf(54+3*skill+10*sky,151+7*sky-royale.radius))*(.7f+.0003f*(royale_random()%1001));
         royale.route[2][0]=cosf(angle)*r;royale.route[2][1]=sinf(angle)*r;
     }
@@ -2011,18 +2494,19 @@ static unsigned r_hand_target(int i){
 static void r_hand_pick(int i,int duo){
     /* Shuffle without replacement. Prefer a ranged opener, then vary
      * proximity and style. A team attack never consumes a solo draw. */
-    static const unsigned deck[2][13]={
+    static const unsigned deck[2][14]={
         {RH_BEAM,RH_GUN,RH_FIST,RH_PUNCH,RH_PALM,RH_SWEEP,RH_DRILL,RH_POKE,RH_SLAP,RH_WALK,RH_AIRPLANE,RH_DROP,RH_GRAB},
-        {RH_BOMBS,RH_BEAM,RH_FIST,RH_CRAWL,RH_FLAIL,RH_DRILL,RH_POKE,RH_SWEEP,RH_AIRPLANE,RH_DROP,RH_GRAB,RH_PUNCH,RH_PALM}
+        {RH_BOMBS,RH_BEAM,RH_FIST,RH_CRAWL,RH_FLAIL,RH_DRILL,RH_POKE,RH_SWEEP,RH_SLAP,RH_AIRPLANE,RH_DROP,RH_GRAB,RH_PUNCH,RH_PALM}
     };
     RHandAI* ai=&r_hand_ai[i];
     unsigned prev=ai->move;
     if(duo)ai->move=RH_CLAP+r_pair_count%4;
     else{
-        if(!ai->remaining)ai->remaining=(1u<<13)-1;
+        int moves=i?14:13;
+        if(!ai->remaining)ai->remaining=(1u<<moves)-1;
         unsigned choices=ai->remaining;
         if(!ai->serial)choices&=3;
-        if(choices&(choices-1))for(int j=0;j<13;j++)if(deck[i][j]==prev)choices&=~(1u<<j);
+        if(choices&(choices-1))for(int j=0;j<moves;j++)if(deck[i][j]==prev)choices&=~(1u<<j);
         unsigned pick=royale_random()%smb_seat_count(choices);
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_MOVES"))pick=0;
         while(pick--)choices&=choices-1;
@@ -2077,6 +2561,7 @@ static void r_hand_strike(int i,unsigned pulse,int damage,int angle,int base,flo
         h.end[0]+=tip*sinf(ai->heading);
         h.end[2]+=tip*cosf(ai->heading);
     }
+    if(embedded_item_hit)embedded_item_hit(&h);
     for(int n=0;n<8;n++){
         unsigned bit=1u<<n;
         if(!(royale.alive&bit)||(royale.platforms&bit)||(ai->hit&bit))continue;
@@ -2175,6 +2660,7 @@ static void r_hand_fire(int i,int f){
         hit.growth=18;hit.radius=bomb?8:beam?2.2f:3;
         hit.source=0x66000000u|(i<<20)|((s->id&0x7fff)<<5)|(beam?age/18:0);
         memcpy(hit.start,s->from,12);memcpy(hit.end,s->to,12);
+        if(embedded_item_hit)embedded_item_hit(&hit);
         for(int n=0;n<8;n++){
             unsigned bit=1u<<n;
             if(!(royale.alive&bit)||(royale.platforms&bit)||ai->cooldown[n]>royale.tick)continue;
@@ -2224,11 +2710,11 @@ static void r_hand_step(int i){
     if(!age){
         float x=ai->aim[0]-h->pos[0],z=ai->aim[2]-h->pos[2];
         ai->heading=pair&&i?r_hand_ai[0].heading+3.14159265f:
-            x*x+z*z<4?h->yaw:atan2f(x,z);
+            x*x+z*z<4?h->yaw:(float)atan2(x,z);
     }
     // Keep the lane fixed. Update its origin only between thrusts, leaving
     // time to dodge once the pointed finger commits to its line.
-    int track=ai->move==RH_GRAB?f<16:ai->move==RH_POKE?
+    int track=ai->move==RH_GUN?(f<42||(f>=80&&f<100)||(f>=138&&f<158)):ai->move==RH_GRAB?f<16:ai->move==RH_POKE?
         (f<36||(f>=64&&f<76)||(f>=100&&f<114)):0;
     if(f>=0&&track&&(royale.alive&(1u<<ai->target))){
         const float* goal=royale.p[ai->target].xyz;
@@ -2256,11 +2742,11 @@ static void r_hand_step(int i){
         if(f==58){sound=155;fx=0x217;}
         break;
     case RH_SWEEP:
-        end=80;along=-7;
+        end=80;along=-55+102*r_hand_ramp(f,14,46);
         if(f<10)clip=12;
         else if(f<50)frame=f-10;
         else{clip=13;frame=f-50;}
-        across=(i?1:-1)*(57-114*r_hand_ramp(f,14,46));
+        across=(i?1:-1)*5*sinf(.12f*f);
         y=31-20*r_hand_beat(f,0,24,46,78);
         warn=f>=0&&f<30;
         if(f>=30&&f<37){damage=i?14:17;angle=31;fx=0x407;}
@@ -2394,19 +2880,27 @@ static void r_hand_step(int i){
         break;
     case RH_SLAP:
         // Mid-swat wrist to fingertip vector is (-28, -16) in XZ.
-        end=60;dir+=i?-2.09f:2.09f;clip=i?32:7;along=-9;across=-48+96*r_hand_ramp(f,20,50);
+        end=60;dir+=i?-2.09f:2.09f;clip=i?32:7;along=-57+96*r_hand_ramp(f,20,50);
         y=34-22*r_hand_beat(f,0,22,48,60);warn=f>=0&&f<22;
         if(f>=22&&f<49){damage=20;angle=24;base=59;}
         if(f==22){sound=320008;fx=0x407;}
         break;
     case RH_WALK:
+        if(f==168){
+            ai->walk_contact=0;
+            for(int n=0;n<8;n++)if((royale.alive&(1u<<n))&&!(royale.platforms&(1u<<n))&&
+                r_dist(h->pos,royale.p[n].xyz)<30&&fabsf(h->pos[1]-royale.p[n].xyz[1])<39)ai->walk_contact=1;
+        }
+        if(f>=170&&!ai->walk_contact){
+            end=208;clip=15;frame=f-170;along=-15;y=20+20*r_hand_ramp(f,170,208);break;
+        }
         end=268;clip=f<67?14:f<169?6:f<229?33:15;
         frame=f-(clip==15?229:clip==33?169:clip==6?67:0);
         along=-69+54*r_hand_ramp(f,67,169)+12*r_hand_beat(f,169,182,186,212);
         y=40-20*r_hand_beat(f,30,67,226,265);
         plant=r_hand_beat(f,56,67,167,175);warn=f>=158&&f<182;
         if(f==18)sound=154;
-        if(f>=68&&f<168&&f%26==2){sound=10;fx=0x3f8;}
+        if(f>=68&&f<168&&(f-68)%24==0){sound=10;fx=0x3f8;}
         if(f>=182&&f<187){damage=20;base=68;angle=55;}
         if(f==182){sound=102;fx=0x3f3;}
         break;
@@ -2437,7 +2931,7 @@ static void r_hand_step(int i){
                 if(axis&&axis!=ai->axis)ai->escape+=4;
             }else if((royale.tick+n)%(13-royale.level)==0)ai->escape+=5;
             ai->axis=axis;ai->buttons=pad->buttons;
-            if(ai->escape>=34+fminf(28,fmaxf(0,150-royale.p[n].hp)*.18f)){
+            if(ai->escape>=34+fminf(28,fmaxf(0,(float)r_start_hp-royale.p[n].hp)*.18f)){
                 ai->caught=0;fx=0x407;sound=10;
             }
         }
@@ -2728,6 +3222,7 @@ static void r_hands(void){
             r_bound_attack(h->pos);
             h->shot_count=h->hold=0;h->tilt*=.75f;
             battle.hand_clip[i]=16;battle.hand_phase[i]=clock*2;battle.hand_mix[i]=1;
+            if(clock%18==0)battle.hand_fx[i]=0x42d<<20;
             continue;
         }
         if(ai->done||(!both&&ai->move>=RH_CLAP))r_hand_pick(i,0);
@@ -2736,6 +3231,22 @@ static void r_hands(void){
             fprintf(stderr,"SMB ARENA entered hand=%d tick=%u\n",i,royale.tick);
         r_hand_step(i);
     }
+}
+static void smb_boss_homing(void){
+    if(!embedded_homing)return;
+    float points[2][3]={{0}};
+    unsigned mask=0;
+    if(royale.state==R_FIGHT&&royale.hand_tick){
+        for(unsigned i=0;i<2;i++)if(royale.hand_tick>SMB_HAND_READY(i)&&battle.hands[i].hp>0&&!battle.hand_death[i]){
+            memcpy(points[i],battle.hands[i].pos,sizeof points[i]);mask|=1u<<i;
+        }
+    }else if((!royale.state||(royale.state==R_BOSS&&!royale.reward))&&smb_bowser.generation==world_generation){
+        struct Object* o=smb_bowser.object;
+        if(o&&o->activeFlags&&o->behavior==segmented_to_virtual(bhvBowser)&&smb_bowser_remaining(o)){
+            points[0][0]=o->oPosX*.1f;points[0][1]=o->oPosY*.1f+14.f;points[0][2]=o->oPosZ*.1f;mask=1;
+        }
+    }
+    embedded_homing(mask,points);
 }
 static void r_hand_hits(void){
     if(!royale.hand_tick||royale.state!=R_FIGHT)return;
@@ -2796,14 +3307,9 @@ static void r_test_weapon(void){
 /* Melee intervals are in 60 Hz frames. Both hosts simulate at 30 Hz,
  * independent of presentation speed. Only the Royale drop pool uses this clock. */
 static void r_schedule_drop(void){
-    static const unsigned bounds[R_FREQ_COUNT][2]={
-        {0,0},{1600,2000},{900,1200},{500,800},{350,600},{200,240}
-    };
     royale.next_drop=0;
     if(!royale.items||!royale.frequency||royale.frequency>=R_FREQ_COUNT)return;
-    const unsigned* range=bounds[royale.frequency];
-    unsigned frames60=range[0]+royale_random()%(range[1]-range[0]+1);
-    royale.next_drop=royale.tick+(frames60+1)/2;
+    royale.next_drop=royale.tick+r_drop_delay(royale.frequency);
     if(getenv("SMB_SMOKE"))
         fprintf(stderr,"SMB ROYALE rate=%u tick=%u next_drop=%u\n",royale.frequency,royale.tick,royale.next_drop);
 }
@@ -2817,6 +3323,16 @@ static void r_blast_setup(void){
         for(int j=0;j<R_COUNT;j++)if(r_roster()&(1u<<j))r_ceiling=fmaxf(r_ceiling,royale.start[j][1]+185);
     }
 }
+/* Fixed deck bounds plus roughly 40 units for recovery. Fire Sea rotates
+ * about the origin, so bound the tilted rim by its full 3D radius. */
+static float r_side_limit(void){
+    switch(gCurrLevelNum){
+    case LEVEL_BOWSER_1:return 348.f; /* Dark World rim 307.2 */
+    case LEVEL_BOWSER_2:return 372.f; /* hypot(307.2,122.9) < 331 */
+    case LEVEL_BOWSER_3:return 370.f; /* outer platforms reach 329.75 */
+    default:return 255.f;
+    }
+}
 static int r_blast_out(const RoyaleFighter* p){
     const float* v=p->xyz;
     if(!isfinite(v[0]+v[1]+v[2])||fabsf(v[0])>815||fabsf(v[2])>815||v[1]<royale.low)return 1;
@@ -2824,7 +3340,7 @@ static int r_blast_out(const RoyaleFighter* p){
     if(royale.mode!=R_COURSE){
         /* Give recoveries room beyond the deck. Only hit flight can KO
          * off the top, so a high jump or Up+B is safe. */
-        return r_dist(v,royale.arena)>255 || (launched&&v[1]>r_ceiling);
+        return r_dist(v,royale.arena)>r_side_limit() || (launched&&v[1]>r_ceiling);
     }
     if(!launched)return 0;
     if(v[1]>r_ceiling)return 1;
@@ -2851,12 +3367,16 @@ static void r_damage(void){
         r_drop(source,royale.tick,fminf(royale.radius*8,r_size?300:790));
         r_schedule_drop();
     }
-    unsigned dead=0,breathe_alarm=0;battle.drowned=0;
+    unsigned dead=0,breathe_alarm=0,stars=smb_stars();battle.drowned=0;
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_RING")&&royale.tick>=210)royale.radius=1;
     for(unsigned i=0;i<8;i++)if(royale.alive&(1u<<i)){
         RoyaleFighter* p=&royale.p[i];float* pos=p->xyz;
         float damage=fmaxf(0,embedded_actor_damage(i,0));
+        if(stars&(1u<<i))p->storm_flash=0;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_CHECK")&&i==0&&royale.tick%15==0)
+            fprintf(stderr,"STAR CHECK tick=%u mask=%x hp=%.1f damage=%.1f\n",royale.tick,stars,p->hp,damage);
         if(royale.mode==R_COURSE){
-            r_breathe(i,damage);
+            r_breathe(i,damage,stars);
             if((royale.people&(1u<<i))&&p->air[0].wet&&p->air[0].remaining<0x300&&p->hp>0)
                 breathe_alarm=1;
         }
@@ -2868,7 +3388,9 @@ static void r_damage(void){
                 royale.p[k].dealt+=fminf(damage,p->hp);
             }
         }
-        if(royale.state==R_FIGHT&&!royale.reward&&now%15==0&&hypotf(pos[0]-royale.center[0],pos[2]-royale.center[2])>royale.radius){
+        if(!(stars&(1u<<i))&&royale.state==R_FIGHT&&!royale.reward&&!(royale.platforms&(1u<<i))&&
+           !p->respawn&&p->hp>0&&now%15==0&&hypotf(pos[0]-royale.center[0],pos[2]-royale.center[2])>royale.radius){
+            if(!i&&getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_RING"))fprintf(stderr,"STAR STORM tick=%u mask=%x\n",royale.tick,stars);
             damage+=r_storm_damage();
             p->storm_flash=royale.tick;
         }
@@ -2891,17 +3413,33 @@ static void r_damage(void){
         }
         if(npc_environment[i][0].dead)p->hp=0;
         if(p->hp<=0){dead|=1u<<i;continue;}
-        int heal=royale.items&&p->hp<300?r_collect(pos,royale.tick):0;
+        if(!i&&getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_CHECK")&&(royale.tick==220||royale.tick==330)){
+            SmbHit probe=smb_npc_environment_hit(9,0,55,12);probe.source=0x76000002;
+            memcpy(probe.start,pos,12);memcpy(probe.end,pos,12);
+            fprintf(stderr,"STAR PROBE hit=%d mask=%x\n",embedded_actor_world_hit(i,0,&probe,1),stars);
+        }
+        if(!i&&getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_CHECK")&&royale.tick>=230&&royale.tick<=232){
+            RoyaleDrop* d=&royale.drops[0];
+            *d=(RoyaleDrop){.type=royale.tick-229,.expiry=royale.tick+120};
+            memcpy(d->xyz,pos,12);
+        }
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_HEAL_CHECK")&&!i&&royale.tick==255){
+            RoyaleDrop* test=&royale.drops[0];
+            *test=(RoyaleDrop){.type=1,.expiry=royale.tick+120};
+            memcpy(test->xyz,pos,12);p->hp=r_cap_hp;
+        }
+        int heal=royale.items?r_collect(pos,royale.tick,1u<<i,p->hp>=r_cap_hp):0;
         if(royale.items)heal+=battle.healing[i];
         battle.healing[i]=0;
         if(heal){
-            p->healed+=fminf(300-p->hp,heal);
-            p->hp=fminf(300,p->hp+heal);p->flash=royale.tick+22;
+            p->healed+=fminf(r_cap_hp-p->hp,heal);
+            p->hp=fminf(r_cap_hp,p->hp+heal);p->flash=royale.tick+22;
             char line[80];snprintf(line,sizeof line,"%s    +%d HP",p->name,heal);r_notice(line);
             fprintf(stderr,"SMB ROYALE pickup seat=%u heal=%d hp=%.1f\n",i,heal,p->hp);
         }
     }
     if(breathe_alarm)play_sound(SOUND_MOVING_ALMOST_DROWNING,gDefaultSoundArgs);
+    if(dead)for(int j=0;j<5;j++)royale.drops[j].touching&=~dead;
     royale.alive&=~dead;
     for(unsigned i=0;i<8;i++)if(dead&(1u<<i)){
         RoyaleFighter* p=&royale.p[i];unsigned k=p->credit;
@@ -2910,8 +3448,8 @@ static void r_damage(void){
             RoyaleFighter* winner=&royale.p[k];
             winner->kos++;
             if(royale.alive&(1u<<k)){
-                winner->healed+=fminf(300-winner->hp,35);
-                winner->hp=fminf(300,winner->hp+35);winner->flash=royale.tick+26;
+                winner->healed+=fminf(r_cap_hp-winner->hp,35);
+                winner->hp=fminf(r_cap_hp,winner->hp+35);winner->flash=royale.tick+26;
             }
         }
         royale.platforms&=~(1u<<i);
@@ -3061,14 +3599,19 @@ static void r_results(unsigned tick){
     }
     if(n>=8)return;
     battle.tick=tick;
-    battle.cue=royale.shared?0:t==reveal?11:t==reveal+51?20+n:0;
-    if(royale.shared&&t>=reveal+12){
-        unsigned at=28;
-        for(unsigned i=0;i<8;i++)if(royale.shared&(1u<<i)){
-            if(t==at)battle.cue=i<4?40+i:20+i;
-            if(smb_seat_count(royale.shared>>(i+1))==1)at+=8;
-            at+=33;
+    /* The mixed track already includes every shared name. Keep the native
+     * calls for single wins and as a fallback for other voice banks. */
+    unsigned presented=r_shared_spoken?0:r_presented(n);
+    battle.cue=t==reveal?11:0;
+    unsigned at=reveal+(smb_seat_count(presented)>1?41:51);
+    unsigned remaining=presented;
+    while(remaining){
+        unsigned i=r_next_announced(&remaining);
+        if(t==at){
+            battle.cue=20+i;
+            if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB WIN call seat=%u mask=%x t=%u cue=%u\n",i,presented,t,battle.cue);
         }
+        at+=33+(smb_seat_count(remaining)==1?8:0);
     }
     if(t==reveal||battle.cue)embedded_royale(&battle);
     if(embedded_celebrate&&(t==reveal||royale.showcase)){
@@ -3154,6 +3697,9 @@ static int royale_play(struct MarioState* m){
         gPlayer1Controller->buttonPressed|=START_BUTTON;
     if(royale.state==R_END) {
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_REMATCH")&&royale.time==(getenv("SMB_R_PODIUM")?150:22))royale.state=R_TRAVEL;
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_DUO_SWITCH")&&royale.mode==R_DUOS&&royale.time==158){
+            royale.mode=R_ARENA;royale.state=R_TRAVEL;return 1;
+        }
         r_results(tick);
         /* SM64 culls the entire native draw call using its proxy object.
          * On the podium the eliminated fighter can be behind the camera. */
@@ -3231,6 +3777,7 @@ static int royale_play(struct MarioState* m){
         royale.state=R_FIGHT;royale.time=0;
         r_schedule_drop();
     }
+    r_duo_music(tick);
     if(tick==330&&getenv("SMB_SMOKE")&&getenv("SMB_R_LAST5")&&r_limit_ticks())
         tick=royale.tick=R_GO_TICK+r_limit_ticks()-150;
     r_ring();
@@ -3254,6 +3801,10 @@ static int royale_play(struct MarioState* m){
             else if(battle.finale)r_boss_pad(i,&battle.pad[i]);
             else r_cpu_plan(i,&battle.pad[i]);
             if(!(royale.people&(1u<<i)))r_cpu_safety(i,&battle.pad[i]);
+            if(getenv("SMB_SMOKE")&&getenv("SMB_R_TRACE")&&tick%3==0){
+                float* p=royale.p[i].xyz;
+                fprintf(stderr,"SMB PATH %u %u %u %.2f %.2f %u %.2f %.2f %u\n",tick,i,royale.p[i].character,p[0],p[2],battle.pad[i].flags,battle.pad[i].x,battle.pad[i].z,r_paths[i].reversals);
+            }
         }
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_CARRY")&&tick>=200&&tick<300){
             battle.human|=1;
@@ -3336,13 +3887,25 @@ static int royale_play(struct MarioState* m){
         }
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_TORNADO")&&tick>=213&&tick<272)
             battle.pad[0]=(SmbInput){.buttons=0x200};
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_THROW_TEST")&&royale.state==R_BOSS&&royale.time==42){
+            struct Object* b=smb_bowser.object;SmbFighterState s;
+            if(b&&(royale.alive&2)&&!embedded_actor_state(1,0,&s)){
+                b->oHeldState=HELD_HELD;b->oIntangibleTimer=-1;
+                r_grip[1]=(SmbWorldGrip){.obj=b,.behavior=b->behavior,.generation=world_generation,
+                    .start=tick,.tail=1,.percent=s.percent,.yaw=(float)atan2(s.facing[0],s.facing[2])};
+            }
+        }
         r_grips_tick();
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_THROW_TEST")&&royale.state==R_BOSS&&smb_bowser.object){
+            struct Object* b=smb_bowser.object;
+            if(b->oAction==1&&b->oTimer%4==0)fprintf(stderr,"SMB FLIGHT t=%u p=%.1f,%.1f,%.1f v=%.1f drag=%.1f gravity=%.1f\n",b->oTimer,b->oPosX,b->oPosY,b->oPosZ,b->oForwardVel,b->oDragStrength,b->oGravity);
+        }
         memset(r_contacts,0,sizeof r_contacts);
         smb_host_npc_environment(m);
         r_hands();
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_CARD")){
             battle.human=255;
-            memset(battle.pad,0,sizeof battle.pad);
+            for(unsigned i=0;i<8;i++)if(!r_grip[i].obj)memset(&battle.pad[i],0,sizeof battle.pad[i]);
             if(getenv("SMB_R_ACTION_CARD")&&tick>282){
                 for(unsigned n=0;n<8;n++){
                     if(tick==320+7*n)battle.pad[n].buttons=0x400;
@@ -3359,7 +3922,7 @@ static int royale_play(struct MarioState* m){
                     battle.hand_entry[j]=0;battle.hand_clip[j]=tick<330?16:18;battle.hand_phase[j]=tick*2+31*j;battle.hand_mix[j]=1;
                 }
             }
-            if(royale.state==R_BOSS&&smb_bowser.object){
+            if(royale.state==R_BOSS&&smb_bowser.object&&!getenv("SMB_R_THROW_TEST")){
                 struct Object* o=smb_bowser.object;
                 o->oPosX=royale.arena[0]*10;o->oPosZ=royale.arena[2]*10-159;
                 o->oFaceAngleYaw=o->oMoveAngleYaw=-0xe00;
@@ -3432,11 +3995,29 @@ static int royale_play(struct MarioState* m){
                 battle.pad[0].stick_y=1;
                 battle.pad[0].buttons=0x200;
             }
+            if((atoi(held_test)==0||atoi(held_test)==34||getenv("SMB_R_THROW_UP"))&&tick>=280&&tick<283){
+                battle.pad[0]=(SmbInput){.stick_y=1,.buttons=0x100};
+            }
             if(atoi(held_test)==21&&tick>=280&&tick<308){
                 battle.pad[0].stick_x=battle.pad[0].stick_y=0;
                 battle.pad[0].buttons=0x100;
             }
         }
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_GRAB_CHECK")){
+            if(tick==208)battle.pad[0].buttons=0x10;
+            if(tick>=218&&tick<252&&tick%4==1)battle.pad[0].buttons=0x100;
+            SmbFighterState a={0},b={0};
+            if(!embedded_actor_state(0,0,&a)&&!embedded_actor_state(2,0,&b)&&tick>=206&&tick<=255){
+                fprintf(stderr,"GRABCHECK t=%u m=%d/%d pos=%.1f,%.1f/%.1f,%.1f\n",tick,a.motion,b.motion,a.position[0],a.position[2],b.position[0],b.position[2]);
+                if(a.motion==217){
+                    SmbHit h={0};h.damage=2;h.kb_angle=55;h.base=12;h.growth=18;h.radius=10;h.source=0x76000002;
+                    memcpy(h.start,b.position,12);memcpy(h.end,h.start,12);
+                    embedded_actor_world_hit(getenv("SMB_R_OWNER")?0:2,0,&h,1);
+                }
+            }
+        }
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_FIRE_CHECK")&&(getenv("SMB_R_SONIC_TRACE")?(royale.mode==R_ARENA?(tick>=595&&tick<598):(tick>=350&&tick<353)):(tick>=237&&tick<240)))
+            battle.pad[0]=(SmbInput){.buttons=0x200};
         if(!step&&getenv("SMB_SMOKE")&&getenv("SMB_R_ITEM_TEST")&&(tick==214||tick==215)){
             battle.drop=tick==214?12:27; /* Home-Run Bat and Super Mushroom */
             memcpy(battle.drop_pos,royale.p[0].xyz,12);
@@ -3462,7 +4043,12 @@ static int royale_play(struct MarioState* m){
         if(tick==1&&!step){
             cmd.flags=5;cmd.x=royale.start[0][0];cmd.y=royale.start[0][1];cmd.z=royale.start[0][2];
         }
+        smb_boss_homing();
         if(embedded_step(&cmd,&snapshot)){r_end(99,1);break;}
+        if(getenv("SMB_SMOKE")&&getenv("SMB_R_SONIC_TRACE")&&((tick>=347&&tick<=410)||(tick>=595&&tick<645))){
+            SmbFighterState q={0};if(!embedded_actor_state(0,0,&q))
+                fprintf(stderr,"SONIC state=%u kind=%u frame=%.1f vel=%.2f,%.2f,%.2f\n",q.motion,q.kind,q.frame,q.velocity[0],q.velocity[1],q.velocity[2]);
+        }
 #ifdef SMB_COOP_CAMPAIGN
         /* The first native tick is a safe point to present the completed
          * back buffer. All GL drawing for it finished on the preceding turn. */
@@ -3471,7 +4057,9 @@ static int royale_play(struct MarioState* m){
 #endif
         if(!battle.freeze){
             if(getenv("SMB_SMOKE")&&getenv("SMB_R_WEAPON"))r_test_weapon();
-            smb_host_apply_hits();r_hand_hits();
+            unsigned prior=snapshot.hit_count;
+            smb_star_contacts();smb_host_apply_hits();r_hand_hits();
+            snapshot.hit_count=prior;
         }
     }
     if(royale.state==R_END)goto finish;
@@ -3512,13 +4100,28 @@ static int royale_play(struct MarioState* m){
         memcpy(probe.xyz,royale.arena,12);probe.xyz[1]=r_ceiling+5;probe.launched_until=0;
         int safe=!r_blast_out(&probe);probe.launched_until=tick+10;
         int top=r_blast_out(&probe);
+        if(royale.mode){
+            float rim=gCurrLevelNum==LEVEL_BOWSER_1?307.2f:gCurrLevelNum==LEVEL_BOWSER_2?331.f:330.f;
+            for(int slot=0;slot<R_COUNT;slot++){
+                float a=slot*.78539816f;
+                probe=royale.p[slot];
+                memcpy(probe.xyz,royale.arena,12);
+                probe.xyz[0]+=(rim+39)*cosf(a);
+                probe.xyz[2]+=(rim+39)*sinf(a);
+                safe&=!r_blast_out(&probe);
+                probe.xyz[0]+=10*cosf(a);
+                probe.xyz[2]+=10*sinf(a);
+                safe&=r_blast_out(&probe);
+            }
+            fprintf(stderr,"SMB ARENA side check seats=%d safe=%d limit=%.1f\n",R_COUNT,safe,r_side_limit());
+        }
         if(!safe||!top)fprintf(stderr,"SMB HOST FAIL blast safe=%d top=%d\n",safe,top);
         for(int i=0;i<8;i+=7){
             RoyaleFighter* f=&royale.p[i];f->launched_until=tick+10;
             memcpy(f->launch,f->xyz,12);
             memcpy(f->xyz,royale.arena,12);
             if(i)f->xyz[1]=r_ceiling+5;
-            else f->xyz[0]=royale.mode?royale.arena[0]+260:820;
+            else f->xyz[0]=royale.mode?royale.arena[0]+r_side_limit()+5:820;
         }
     }
     /* Keep one fighter per team first. Four survivors on four different
@@ -3559,6 +4162,10 @@ static int royale_play(struct MarioState* m){
             r_course_strike(target);
             snapshot.hit[0]=save;snapshot.hit_count=count;break;
         }
+    }
+    if(getenv("SMB_SMOKE")&&getenv("SMB_R_CALL_TEST")&&tick==250){
+        if(royale.mode!=R_DUOS)royale.shared=r_roster()&7;
+        r_end(getenv("SMB_R_SECOND_WIN")&&(r_roster()&2)?1:0,0);return 1;
     }
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_FINISH")&&tick==272){
         int last=7;while(last&&!(r_roster()&(1u<<last)))last--;

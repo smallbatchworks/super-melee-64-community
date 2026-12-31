@@ -303,7 +303,7 @@ s=s[:a]+"""            if (fighterMesh != NULL) {
                 shadow.shadowScale=100;shadow.shadowSolidity=0xB4;shadow.shadowType=SHADOW_CIRCLE_FIGHTER;
                 s32 oldAnim=gCurAnimEnabled;struct GraphNodeObject* oldOwner=gCurGraphNodeObject;
                 gCurAnimEnabled=0;gCurGraphNodeObject=(struct GraphNodeObject*)node;
-                geo_process_shadow(&shadow);
+                extern int smb_show_proxy_shadow(void);if(smb_show_proxy_shadow())geo_process_shadow(&shadow);
                 if(gMarioState->heldObj) {
                     struct GraphNodeHeldObject held={0};held.objNode=gMarioState->heldObj;
                     held.fnNode.func=smb_held_transform;
@@ -354,7 +354,9 @@ if 'void smb_host_coin(struct MarioState*,int);' not in s:s=s.replace('u32 inter
 s=s.replace('    smb_host_coin(m,o->oDamageOrCoinValue);\n','')
 a=s.rindex('u32 interact_coin(');b=s.index('\nu32 ',a+4)
 part=s[a:b].replace('m->healCounter += 4 * o->oDamageOrCoinValue;', 'm->healCounter += 4 * o->oDamageOrCoinValue;\n    smb_host_coin(m,o->oDamageOrCoinValue);')
-from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources,castle_mirror_source
+from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources,castle_mirror_source,fighter_cap_flags
+save_source=SOURCE/'src/game/save_file.c'
+save_source.write_text(fighter_cap_flags(save_source.read_text()))
 p=SOURCE/'src/game/mario_misc.c'
 p.write_text(castle_mirror_source(p.read_text(),coop=False))
 s=s[:a]+part+s[b:]
@@ -605,6 +607,15 @@ if 'smb_host_pound_object' not in t:
 
 # Castle music audio-only: do not advance gameplay while this room is open.
 p=SOURCE/'src/pc/pc_main.c';t=p.read_text()
+if 'smb_preview_run' not in t:
+ t=t.replace('    gfx_init(wm_api, rendering_api, window_title);',"""#if defined(_WIN32) || defined(__APPLE__)
+    if(getenv("SMB_PREVIEW64")){
+        extern void smb_preview_run(int);
+        audio_init();sound_init();smb_preview_run(atoi(getenv("SMB_PREVIEW64")));exit(0);
+    }
+#endif
+    gfx_init(wm_api, rendering_api, window_title);""")
+ p.write_text(t)
 if 'void smb_host_menu_music_tick(void)' not in t:
  begin=t.index('    int samples_left = audio_api->buffered();')
  end=t.index('    gfx_end_frame();',begin)

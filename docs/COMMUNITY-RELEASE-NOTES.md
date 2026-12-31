@@ -1,5 +1,15 @@
 # Super Melee 64 Community Edition · 0.8.0 beta 1
 
+## What changed since 0.8.0 beta 1
+
+- Open Sound Test from the title screen to browse music, fighter voices, announcer clips and item sounds. Build separate stage playlists for Adventure and Royale.
+- Set starting HP and the healing limit in Royale Match Setup. Adventure now has its own item settings and frequency.
+- Try revised Bowser Duos and Hand encounters, improved boss targeting, and shared victory announcements in screen order.
+- Moving platforms, camera transitions, Wing Cap controls and item carryover through doors have been updated.
+- Setup looks for existing game inputs in standard community and legacy installation folders. Keep your earlier install and back up saves. For custom folders, select the original files manually.
+- On launch, the game checks GitHub for updates. Review the highlights and choose whether to download a verified installer. Setup opens after you close the game.
+
+
 The biggest change since **0.7.0 beta 2** is **Melee Royale**. It brings the Melee roster into timed, stock-based battles across Super Mario 64, alongside the original Adventure. Both modes are available from the new title screen.
 
 ## Three new ways to compete

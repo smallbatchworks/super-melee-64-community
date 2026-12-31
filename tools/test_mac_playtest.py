@@ -47,7 +47,7 @@ class TestReport(unittest.TestCase):
             root = Path(folder)
             (root/'Contents').mkdir()
             (root/'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier':check.APP_ID, 'CFBundleVersion':'0.8.0b1'}))
+                'CFBundleIdentifier':check.APP_ID, 'CFBundleVersion':'0.8.0b2'}))
             output = io.StringIO()
             with mock.patch.object(check.sys,'platform','darwin'), \
                  mock.patch.object(check.platform,'machine',return_value='arm64'), \

@@ -15,10 +15,14 @@ int smb_embed_powerups(unsigned flags) {
 /* Each Royale item uses its owner's Melee timer. Adventure's Mario
  * proxy is never authoritative for the fighter in seat zero here. */
 void smb_native_powerups(void) {
-    if(smb_battle.active)return;
+    static unsigned managed[2],spawn[2];
+    if(smb_battle.active){managed[0]=managed[1]=0;return;}
     for(unsigned sub=0;sub<2;sub++) {
         HSD_GObj* object=Player_GetEntityAtIndex(0,sub);if(!object)continue;
         Fighter* fp=object->user_data;
+        if(spawn[sub]!=fp->x8_spawnNum){managed[sub]=0;spawn[sub]=fp->x8_spawnNum;}
+        /* A native pickup owns its timer independently of the world cap. */
+        unsigned previous=managed[sub];managed[sub]=smb_cap_flags;
         int metal=(smb_cap_flags&1)!=0,cloak=(smb_cap_flags&2)!=0;
         int was_metal=fp->is_metal,was_cloak=fp->x2226_b4;
         /* SM64's timer is authoritative: native damage and timers cannot
@@ -33,13 +37,13 @@ void smb_native_powerups(void) {
                 ft_80081C88(object,fp->x34_scale.y);
                 smb_native_apply_attributes(fp,1);
             }
-        } else if(was_metal&&!fp->is_always_metal) {
+        } else if((previous&1)&&was_metal&&fp->metal_timer<=4&&!fp->is_always_metal) {
             ftCo_800C8540(object);
             smb_native_apply_attributes(fp,1);
         }
         if(cloak)ftCo_800C88D4(object,4,false);
-        else if(was_cloak)ftCo_800C8A64(object);
-        if(was_metal!=metal||was_cloak!=cloak)fprintf(stderr,"SMB POWERUP kind=%d sub=%u metal=%d cloak=%d native_metal=%d native_cloak=%d\n",fp->kind,sub,metal,cloak,fp->is_metal,fp->x2226_b4);
+        else if((previous&2)&&was_cloak&&fp->x2030<=4)ftCo_800C8A64(object);
+        if(was_metal!=fp->is_metal||was_cloak!=fp->x2226_b4)fprintf(stderr,"SMB POWERUP kind=%d sub=%u metal=%d cloak=%d native_metal=%d native_cloak=%d\n",fp->kind,sub,metal,cloak,fp->is_metal,fp->x2226_b4);
     }
 }
 

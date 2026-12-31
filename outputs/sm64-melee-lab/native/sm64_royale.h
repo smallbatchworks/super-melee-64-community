@@ -37,7 +37,7 @@ typedef struct {
     float hp,damage,xyz[3];
     char name[32];
 } RoyaleFighter;
-typedef struct { float xyz[3];unsigned type,expiry; } RoyaleDrop;
+typedef struct { float xyz[3];unsigned type,expiry,touching,denied_until,collected_until; } RoyaleDrop;
 typedef struct {
     unsigned stats_row,stats_detail,stats_field,stats_keyboard,pause_target;
     unsigned shared,live_stats,timer_option,stocks,hand_tick,sky_break,record_seat,record_error,prompt_port;
@@ -80,6 +80,7 @@ static inline unsigned long long r_specials(unsigned map){
 #define R_PAD_HALF 10.f
 #define R_GO_TICK 186
 extern Royale royale;
+extern unsigned r_start_hp,r_cap_hp;
 void r_tally(unsigned);
 int r_show_live(void);
 
@@ -117,7 +118,7 @@ static inline void r_standings_values(RStanding values[8]){
         const RoyaleFighter* p=&royale.p[i];
         RStanding* t=&values[r_team(i)];
         t->lives+=p->stocks;
-        if(p->stocks)t->hp+=p->respawn?150:(unsigned)ceilf(fmaxf(0,p->hp));
+        if(p->stocks)t->hp+=p->respawn?r_start_hp:(unsigned)ceilf(fmaxf(0,p->hp));
         t->kos+=p->kos;
         t->damage+=(unsigned)(p->dealt+.5f)+(unsigned)(p->boss_damage+.5f);
     }
@@ -132,6 +133,8 @@ static inline int r_compare(RStanding a,RStanding b){
 extern SmbAdventureParty adventure_party;
 int royale_local_available(void);
 extern int royale_adventure_items;
+typedef struct {unsigned preset,frequency;unsigned long long item_mask;} AdventureItems;
+extern AdventureItems adventure_items;
 static inline unsigned royale_random(void) {
     unsigned x=royale.rng?royale.rng:1;
     x^=x<<13;x^=x>>17;x^=x<<5;

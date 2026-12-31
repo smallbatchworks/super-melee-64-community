@@ -11,6 +11,105 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+/* The picker runs before either game's sound engine is initialized.
+ * Use the installed Classic engine as a local sequence player. */
+#include <cmath>
+// Both players mix 32 kHz stereo. Publish only levels, never audio, to the UI.
+struct MeterFrame { LONG stamp,level[14]; };
+struct MeterHistory { MeterFrame frames[16]; };
+static MeterHistory menuHistory,*nativeHistory;
+static HANDLE meterMapping;
+static struct MeterFilter {
+    float gain,c1,c2,z1[2],z2[2];
+} meterFilters[14];
+static unsigned meterWrite;
+static void meterReset(){
+    meterWrite=0;
+    menuHistory={};
+    for(int i=0;i<14;i++){
+        double w=6.283185307*65*pow(1.49,i)/32000;
+        double alpha=sin(w)/4.4;
+        meterFilters[i]={float(alpha/(1+alpha)),float(2*cos(w)/(1+alpha)),float((alpha-1)/(1+alpha)),{},{}};
+    }
+}
+extern "C" void smb_meter_reset(){meterReset();}
+extern "C" void smb_meter_feed(const short* stereo,int frames,int native,unsigned delay){
+    MeterHistory* history=native?nativeHistory:&menuHistory;
+    if(!history||frames<=0)return;
+    MeterFrame& f=history->frames[meterWrite++%16];
+    InterlockedExchange(&f.stamp,0);
+    for(int i=0;i<14;i++){
+        auto& b=meterFilters[i];
+        float sum=0;
+        for(int j=0;j<frames*2;j++){
+            int ch=j&1;
+            float x=stereo[j]*b.gain,y=x+b.z1[ch];
+            b.z1[ch]=b.z2[ch]+b.c1*y;
+            b.z2[ch]=b.c2*y-x;
+            sum+=y*y;
+        }
+        float rms=sqrtf(sum/(2*frames));
+        float level=log1pf(rms*(.0025f+i*.00032f))*.39f;
+        InterlockedExchange(&f.level[i],LONG(1000*fminf(1,level)));
+        for(int ch=0;ch<2;ch++)if(fabsf(b.z1[ch])+fabsf(b.z2[ch])<1e-12f)b.z1[ch]=b.z2[ch]=0;
+    }
+    InterlockedExchange(&f.stamp,LONG(GetTickCount()+delay));
+}
+extern "C" void smb_meter_read(float* levels){
+    DWORD now=GetTickCount();
+    auto& history=nativeHistory?*nativeHistory:menuHistory;
+    for(auto& f:history.frames){
+        LONG stamp=InterlockedCompareExchange(&f.stamp,0,0);
+        DWORD age=now-DWORD(stamp);
+        if(!stamp||age>=230)continue;
+        float fade=age<35?1:(230-age)/195.f;
+        float v[14];
+        for(int i=0;i<14;i++)v[i]=InterlockedCompareExchange(&f.level[i],0,0)*.001f*fade*fade;
+        if(stamp==InterlockedCompareExchange(&f.stamp,0,0))
+            for(int i=0;i<14;i++)levels[i]=fmaxf(levels[i],v[i]);
+    }
+}
+static void meterConnect(const wchar_t* event,bool create){
+    wchar_t name[160];swprintf(name,160,L"%lsLevels",event);
+    meterMapping=create?CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(MeterHistory),name):
+                        OpenFileMappingW(FILE_MAP_WRITE,FALSE,name);
+    if(meterMapping)nativeHistory=(MeterHistory*)MapViewOfFile(meterMapping,FILE_MAP_WRITE,0,0,sizeof(MeterHistory));
+}
+static HANDLE auditionStop;
+extern "C" int smb_preview64(int id){
+    if(auditionStop){SetEvent(auditionStop);CloseHandle(auditionStop);auditionStop=nullptr;}
+    if(nativeHistory){UnmapViewOfFile(nativeHistory);nativeHistory=nullptr;}
+    if(meterMapping){CloseHandle(meterMapping);meterMapping=nullptr;}
+    if(!id)return 1;
+    wchar_t path[2048],event[96],cmd[2100];
+    if(!GetModuleFileNameW(nullptr,path,2000))return 0;
+    auto slash=wcsrchr(path,L'\\');if(!slash)return 0;
+    wcscpy(slash+1,L"SuperMelee64.exe");
+    swprintf(event,96,L"Local\\SMBListen%lu_%llu",GetCurrentProcessId(),GetTickCount64());
+    auditionStop=CreateEventW(nullptr,TRUE,FALSE,event);if(!auditionStop)return 0;
+    meterConnect(event,true);
+    swprintf(cmd,2100,L"\"%ls\" --windowed",path);
+    STARTUPINFOW si={};si.cb=sizeof si;PROCESS_INFORMATION pi={};
+    wchar_t value[128];swprintf(value,128,L"%d %ls",id,event);
+    SetEnvironmentVariableW(L"SMB_PREVIEW64",value);
+    BOOL ok=CreateProcessW(path,cmd,nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi);
+    SetEnvironmentVariableW(L"SMB_PREVIEW64",nullptr);
+    if(ok){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}
+    return ok;
+}
+extern "C" int smb_preview_wait(){
+    static HANDLE stop,parent;
+    if(!stop){
+        wchar_t value[128];if(!GetEnvironmentVariableW(L"SMB_PREVIEW64",value,128))return 0;
+        wchar_t* name=wcschr(value,L' ');if(!name)return 0;
+        meterReset();meterConnect(name+1,false);
+        stop=OpenEventW(SYNCHRONIZE,FALSE,name+1);
+        unsigned long pid=0;
+        if(swscanf(name+1,L"Local\\SMBListen%lu_",&pid)==1&&pid)
+            parent=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    }
+    return stop&&WaitForSingleObject(stop,4)==WAIT_TIMEOUT&&(!parent||WaitForSingleObject(parent,0)==WAIT_TIMEOUT);
+}
 #include <cstdlib>
 #include <cstring>
 #include <cmath>

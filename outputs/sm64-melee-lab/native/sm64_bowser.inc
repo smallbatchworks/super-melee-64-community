@@ -80,6 +80,12 @@ int smb_host_bowser_push(struct Object* boss) {
     if(!embedded_step||smb_bowser_tier()<0||boss!=smb_bowser.object||
        !smb_bowser_authority(boss)||boss->oHeldState!=HELD_FREE)return 0;
     if(boss->oAction==SMB_BOSS_RETURN) {
+        if(gCurrLevelNum==LEVEL_BOWSER_3&&boss->oSubAction==2){
+            float dist=hypotf(boss->oPosX,boss->oPosZ);
+            boss->oMoveAngleYaw=atan2s(-boss->oPosZ,-boss->oPosX);
+            boss->oForwardVel=fminf(155,dist*.18f);
+            if(dist<8){boss->oPosX=boss->oPosZ=boss->oForwardVel=0;}
+        }
         smb_bowser.push=0.f;smb_bowser.up=0.f;smb_bowser.mine=0;
         return 0;
     }

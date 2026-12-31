@@ -114,6 +114,37 @@ static void smb_host_npc_environment(struct MarioState* player) {
         unsigned i=royale.state||!slot?0:slot-1;
         if(royale.state?!(royale.alive&(1u<<slot)):(slot&&(slot>smb_npc_count()||!npc_ready[i]||(encounter_defeated&(1u<<i)))))continue;
         SmbFighterState state={0};if(embedded_actor_state(slot,sub,&state))continue;
+        /* Probe from above the permanent center, even if a capture already
+         * displaced the fighter past the ordinary floor search window. */
+        if(embedded_actor_deck&&(gCurrLevelNum==LEVEL_BOWSER_1||gCurrLevelNum==LEVEL_BOWSER_2||gCurrLevelNum==LEVEL_BOWSER_3)){
+            float px=10*state.position[0],pz=10*state.position[2],py=10*state.position[1];
+            int tilted=gCurrLevelNum==LEVEL_BOWSER_2;
+            float deck=tilted?1229.f:307.f;
+            if(px*px+pz*pz<1000000.f&&py<deck+(tilted?900.f:20.f)){
+                struct Surface* surface=NULL;
+                float y=find_floor(px,deck+1000.f,pz,&surface);
+                if(surface&&surface->type!=SURFACE_DEATH_PLANE&&surface->type!=SURFACE_BURNING&&
+                   fabsf(y-deck)<(tilted?900.f:20.f)&&py<y-2.5f&&embedded_actor_deck(slot,sub,y*.1f)){
+                    state.position[1]=y*.1f;
+                    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB DECK corrected seat=%u y=%.2f floor=%.2f\n",slot,py,y);
+                }
+            }
+        }
+        if(gCurrLevelNum==LEVEL_BOWSER_3&&state.grounded){
+            static unsigned wave_hit[8][2];
+            for(int j=0;j<OBJECT_POOL_CAPACITY;j++){
+                struct Object* w=&gObjectPool[j];
+                if(!(w->activeFlags&ACTIVE_FLAG_ACTIVE)||w->behavior!=segmented_to_virtual(bhvBowserShockWave)||w->oTimer>=70)continue;
+                float r=w->oBowserShockWaveUnkF4;
+                float dx=state.position[0]*10-w->oPosX,dz=state.position[2]*10-w->oPosZ;
+                float d=hypotf(dx,dz);
+                if(!((d>1.9f*r&&d<2.4f*r)||(d>4*r&&d<4.8f*r))||fabsf(state.position[1]*10-w->oPosY)>120)continue;
+                if(wave_hit[slot][sub]&&gGlobalTimer-wave_hit[slot][sub]<20)continue;
+                SmbHit h=smb_npc_environment_hit(6,0,60,24);h.source=j+1;h.radius=10;
+                memcpy(h.start,state.position,12);h.start[0]-=dx/d*3;h.start[2]-=dz/d*3;memcpy(h.end,h.start,12);
+                if(embedded_actor_world_hit(slot,sub,&h,4)>0)wave_hit[slot][sub]=gGlobalTimer;
+            }
+        }
         typeof(npc_environment[0][0])* env=&npc_environment[slot][sub];
         if(!env->initialized||env->last_reset!=npc_last_reset[i]||env->life!=npc_ko_serial[i]||env->kind!=state.kind) {
             memset(env,0,sizeof *env);env->initialized=1;env->last_reset=npc_last_reset[i];env->life=npc_ko_serial[i];env->kind=state.kind;
@@ -234,7 +265,7 @@ static void smb_host_npc_environment(struct MarioState* player) {
                    hypotf(x-object->oPosX,z-object->oPosZ)<=object->hitboxRadius+45){
                     RoyaleFighter* fighter=&royale.p[slot];
                     float old_hp=fighter->hp;
-                    fighter->hp=fminf(300,fighter->hp+5.f*object->oDamageOrCoinValue);
+                    fighter->hp=fminf(r_cap_hp,fighter->hp+5.f*object->oDamageOrCoinValue);
                     fighter->healed+=fighter->hp-old_hp;
                     fighter->air[sub].heal+=256.f*object->oDamageOrCoinValue;
                     fighter->flash=royale.tick+18;

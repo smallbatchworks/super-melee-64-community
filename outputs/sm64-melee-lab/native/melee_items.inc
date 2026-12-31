@@ -8,7 +8,7 @@
 #include <melee/ft/kinds/ftKirby/forward.h>
 #include <melee/ft/kinds/ftKoopa/forward.h>
 #include <melee/ft/kinds/ftYoshi/forward.h>
-static struct {Item* item;HSD_GObj* object;unsigned id,terrain,striking,attack_id,last_owner;} smb_items[128];
+static struct {Item* item;HSD_GObj* object;unsigned id,terrain,striking,attack_id,last_owner,deck;Vec3 anchor;} smb_items[128];
 static struct {float position[3];unsigned kind;} smb_scenery_impacts[16];
 static unsigned smb_scenery_impact_count;
 
@@ -131,6 +131,12 @@ static void smb_hit(SmbOutput* out,HitCapsule* hit,unsigned source,unsigned kind
 }
 static void smb_collect_items(SmbOutput* out,Fighter* fighter) {
     HSD_GObj* partner=smb_partner();
+    /* Multi-jump fighters have additional aerial states beyond Fall. */
+    int m=fighter->motion_id;
+    int extra=fighter->co_attrs.max_jumps>2&&m>=ftCo_MS_Count&&
+        m<ftCo_MS_Count+(fighter->kind==Ft_Kind_Kirby?10:fighter->co_attrs.max_jumps-1);
+    if(fighter->x1968_jumpsUsed>=fighter->co_attrs.max_jumps&&
+       ((m>=ftCo_MS_JumpF&&m<=ftCo_MS_FallAerialB)||extra))out->abilities|=SMB_JUMPS_SPENT;
     Fighter* fighters[16]={fighter,partner?partner->user_data:NULL};
     unsigned actors=smb_battle.active?16:2*(1+smb_guests.count);
     if(actors>2)for(unsigned n=0;n<actors;n++) {
@@ -205,8 +211,21 @@ int smb_embed_contact(unsigned id) {
     }
     return -1;
 }
+#include <melee/ft/ftcommon.h>
+static int smb_attached(Fighter* fp,HSD_GObj* o){
+    return fp&&o&&(fp->item_gobj==o||fp->x1978==o||fp->x197C==o||fp->x1980==o);
+}
 static void smb_destroy_world_item(HSD_GObj* object) {
     Item* item=object->user_data;
+    /* Area teardown bypasses the usual timeout/drop callbacks. */
+    if(item->kind<It_Kind_Common_End)for(unsigned seat=0;seat<GM_MAX_PLAYERS;seat++)for(int sub=0;sub<2;sub++){
+        HSD_GObj* actor=Player_GetEntityAtIndex(seat,sub);
+        Fighter* fp=actor?actor->user_data:NULL;
+        if(!smb_attached(fp,object))continue;
+        if(fp->x197C==object){ftCommon_8007F8E8(actor);ftCommon_8007F9B4(actor);}
+        if(fp->x1980==object)ftCommon_8007FF74(actor);
+        if(fp->x1978==object||fp->item_gobj==object)ftCommon_8007E6DC(actor,object,0);
+    }
     /* Tethers own chain GObjs and a fighter-side reference. Their native
      * teardown clears both; generic item deletion leaves a dangling callback. */
     if(item->kind==It_Kind_Samus_GBeam) {
@@ -220,6 +239,121 @@ static void smb_destroy_world_item(HSD_GObj* object) {
 void smb_native_reset_world_items(void) {
     extern void smb_native_reset_remote_articles(void);smb_native_reset_remote_articles();
     for(unsigned i=0;i<128;i++)if(smb_items[i].object)smb_destroy_world_item(smb_items[i].object);
+}
+/* World revisions pack generation, SM64 level and area. The three
+ * castle maps are joined by doors even though their level numbers differ. */
+static int smb_castle_map(unsigned id){return id==6||id==16||id==26;}
+/* Project the support point onto the previous triangle, then reuse its
+ * barycentric coordinates on the new pose. Keep gravity world vertical. */
+/* Integer collision vertices wobble as a deck turns. Use the platform
+ * origin and angle for rigid horizontal motion, retaining triangle support
+ * for tilting decks and surfaces animated separately from their owner. */
+static SmbDeckPose deck_previous[1024],deck_current[1024];
+static unsigned deck_revision,deck_count;
+void smb_embed_decks(const SmbDeckPose* poses,unsigned n,unsigned revision){
+    if(n>1024)n=1024;
+    if(deck_revision==revision&&deck_count==n)memcpy(deck_previous,deck_current,n*sizeof(*poses));
+    else memset(deck_previous,0,sizeof deck_previous);
+    memcpy(deck_current,poses,n*sizeof(*poses));deck_count=n;deck_revision=revision;
+}
+static int smb_deck_delta(const SmbSurface* old,const SmbSurface* now,unsigned count,
+                          const int* lines,unsigned size,int line,Vec3 p,int hanging,Vec3* move,float* yaw){
+    if(!lines)return 0;
+    int found=line>=0&&(unsigned)line<size?lines[line]:-1;
+    if(hanging){
+        Vec3 edge;float nx,nz;
+        if(!m3d_DelfinoLedge(&p,&edge,&nx,&nz)||hypotf(edge.x-p.x,edge.z-p.z)>22)return 0;
+        p=edge;p.x+=2*nx;p.z+=2*nz;
+    }
+    for(unsigned i=hanging?0:(unsigned)found;i<count;i++){
+        if(!hanging&&i!=(unsigned)found)break;
+        if(!(old[i].flags>>8)||(old[i].flags>>8)!=(now[i].flags>>8)||
+           ((old[i].flags|now[i].flags)&3)||old[i].normal[1]<.25f||now[i].normal[1]<.25f)continue;
+        const float *a=old[i].vertices,*b=now[i].vertices;
+        float x=a[3]-a[0],z=a[5]-a[2],u=a[6]-a[0],v=a[8]-a[2],d=x*v-z*u;
+        if(fabsf(d)<.01f)continue;
+        float s=((p.x-a[0])*v-(p.z-a[2])*u)/d,t=(x*(p.z-a[2])-z*(p.x-a[0]))/d;
+        if(s<-.04f||t<-.04f||s+t>1.04f)continue;
+        float q=1-s-t;
+        if(fabsf(p.y-(a[1]*q+a[4]*s+a[7]*t))>(hanging?2:25))continue;
+        float delta[3];
+        for(int j=0;j<3;j++)delta[j]=(b[j]-a[j])*q+(b[3+j]-a[3+j])*s+(b[6+j]-a[6+j])*t;
+        if(hypotf(delta[0],delta[2])>65||fabsf(delta[1])>65)return 0;
+        unsigned id=old[i].flags>>8;
+        if(id<deck_count&&deck_previous[id].valid&&deck_current[id].valid){
+            SmbDeckPose a0=deck_previous[id],a1=deck_current[id];
+            float turn=(int16_t)(a1.yaw-a0.yaw)*(6.28318530718f/65536.f);
+            float c=cosf(turn),sn=sinf(turn),rx=p.x-a0.x,rz=p.z-a0.z;
+            Vec3 shift={(a1.x-a0.x)+(c-1)*rx+sn*rz,a1.y-a0.y,(a1.z-a0.z)+(c-1)*rz-sn*rx};
+            if(hypotf(shift.x-delta[0],shift.z-delta[2])<.35f&&fabsf(shift.y-delta[1])<.25f){
+                *move=shift;*yaw=turn;return 1;
+            }
+        }
+        *move=(Vec3){delta[0],delta[1],delta[2]};
+        float X=b[3]-b[0],Z=b[5]-b[2];
+        *yaw=atan2f(z*X-x*Z,x*X+z*Z);
+        return 1;
+    }
+    return 0;
+}
+void smb_move_riders(const SmbSurface* old,const SmbSurface* now,unsigned count,const int* lines,unsigned size){
+    Vec3 d;float yaw;
+    for(unsigned i=0;i<128;i++){
+        Item* it=smb_items[i].item;
+        unsigned prior=smb_items[i].deck;smb_items[i].deck=0;
+        if(!it||it->ground_or_air!=GA_Ground||it->xDC8_word.flags.x13)continue;
+        CollData* c=&it->x378_itemColl;
+        if(!smb_deck_delta(old,now,count,lines,size,c->floor.index,it->pos,0,&d,&yaw))continue;
+        unsigned deck=now[lines[c->floor.index]].flags>>8;
+        if(deck<deck_count&&deck_current[deck].valid&&deck_previous[deck].valid&&
+           hypotf(it->x40_vel.x,it->x40_vel.z)<.01f){
+            SmbDeckPose pose=deck_current[deck];
+            float a=pose.yaw*(6.28318530718f/65536.f),co=cosf(a),si=sinf(a);
+            float x=it->pos.x+d.x-pose.x,z=it->pos.z+d.z-pose.z;
+            Vec3 local={x*co-z*si,0,z*co+x*si},fixed=smb_items[i].anchor;
+            if(prior!=deck||hypotf(local.x-fixed.x,local.z-fixed.z)>.035f)
+                smb_items[i].anchor=fixed=local;
+            smb_items[i].deck=deck;
+            d.x=pose.x+fixed.x*co+fixed.z*si-it->pos.x;
+            d.z=pose.z+fixed.z*co-fixed.x*si-it->pos.z;
+        }
+        it->pos.x+=d.x;it->pos.y+=d.y;it->pos.z+=d.z;
+        c->cur_pos=c->prev_pos=c->last_pos=it->pos;
+        float x=it->x40_vel.x,z=it->x40_vel.z;
+        it->x40_vel.x=x*cosf(yaw)+z*sinf(yaw);it->x40_vel.z=z*cosf(yaw)-x*sinf(yaw);
+        if(it->entity->hsd_obj)HSD_JObjSetTranslate(it->entity->hsd_obj,&it->pos);
+    }
+    /* The Adventure lead already moves through SM64 platform displacement. */
+    for(unsigned seat=smb_battle.active?0:1;seat<(smb_battle.active?SMB_ROYALE_SEATS:1+smb_guests.count);seat++)
+    for(int sub=0;sub<2;sub++){
+        HSD_GObj* o=Player_GetEntityAtIndex(seat,sub);if(!o)continue;
+        Fighter* fp=o->user_data;if(!fp||fp->is_sleeping)continue;
+        int hang=fp->motion_id==ftCo_MS_CliffCatch||fp->motion_id==ftCo_MS_CliffWait;
+        if(!hang&&fp->ground_or_air!=GA_Ground)continue;
+        if(!smb_deck_delta(old,now,count,lines,size,fp->coll_data.floor.index,fp->cur_pos,hang,&d,&yaw))continue;
+        smb_translate(o,d,0);
+        float x,z;if(m3d_GetLane(fp,&x,&z))m3d_SetLane(fp,x*cosf(yaw)+z*sinf(yaw),z*cosf(yaw)-x*sinf(yaw));
+    }
+}
+void smb_native_change_room(unsigned before,unsigned after){
+    unsigned a=(before>>8)&255,b=(after>>8)&255;
+    if(smb_battle.active||(a!=b&&!(smb_castle_map(a)&&smb_castle_map(b)))){
+        smb_native_reset_world_items();return;
+    }
+    extern void smb_native_reset_remote_articles(void);smb_native_reset_remote_articles();
+    for(unsigned i=0;i<128;i++){
+        HSD_GObj* obj=smb_items[i].object;
+        if(!obj)continue;
+        int held=0;
+        if(smb_items[i].item&&smb_items[i].item->kind<It_Kind_Common_End){
+            for(unsigned seat=0;seat<=smb_guests.count&&!held;seat++)for(int sub=0;sub<2;sub++){
+                HSD_GObj* actor=Player_GetEntityAtIndex(seat,sub);
+                if(actor&&smb_attached(actor->user_data,obj)){held=1;break;}
+            }
+        }
+        if(!held)smb_destroy_world_item(obj);
+        else if(getenv("SMB_SMOKE"))fprintf(stderr,"ROOM KEEP id=%u kind=%d from=%u to=%u\n",smb_items[i].id,smb_items[i].item->kind,before,after);
+    }
 }
 void smb_native_clear_npc_items(unsigned slot) {
     for(unsigned i=0;i<128;i++)if(smb_items[i].item) {

@@ -61,6 +61,7 @@ static float smb_native_lava_steer(Fighter* fp,const SmbInput* command)
 static void smb_native_lava_bounce(Fighter* fp,const float* push,int cold_water)
 {
     HSD_GObj* object = fp->gobj;
+    if(fp->x221D_b6)return;
     float damage = push[1]*(cold_water?.5f:1.f);
     // Bounce height scales with launch speed squared at a fixed gravity.
     float ascent = cold_water?.70710678f:1.f;
@@ -144,6 +145,7 @@ int smb_embed_crush(float damage) {
     HSD_GObj* actor=Player_GetEntity(0);
     if(!ready||!actor||!isfinite(damage)||damage<=0.f)return -1;
     Fighter* fighter=actor->user_data;
+    if(fighter->x221D_b6)return 1;
     Fighter_TakeDamage_8006CC7C(fighter,damage);
     smb_native_damage_voice(fighter);
     fprintf(stderr,"SMB CRUSH DAMAGE kind=%d percent=%.2f\n",fighter->kind,fighter->dmg.x1830_percent);
@@ -167,6 +169,7 @@ static void smb_native_finish_healing(Fighter* fp) {
 int smb_embed_health(float change,float away_x,float away_z) {
     HSD_GObj* object=Player_GetEntity(0);if(!ready||!object||!isfinite(change))return -1;
     Fighter* fp=object->user_data;
+    if(change>0&&fp->x221D_b6)return 1;
     if(change>0&&ftLib_IsShielding(object)){fprintf(stderr,"SMB WORLD SHIELD blocked=%.2f\n",change);return 1;}
     if(change<=-1000) {
         smb_native_reset_world_items();smb_native_damage_reset(fp);

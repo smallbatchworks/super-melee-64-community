@@ -89,7 +89,7 @@ static int smb_guard_node(int id,Vec3* pos,Vec3 previous,float radius,float heig
     for(int j=node->first;j<node->first+node->count;j++) {
         unsigned i=order[j];DlTriangle* t=&tris[i];
         /* Walkable floors and ceilings remain native ECB responsibilities. */
-        if(t->flags&3||(vanish&&(t->flags&SMB_SURFACE_VANISH))||t->n.y>=DL_WALKABLE||t->n.y<-.5f)continue;
+        if(t->flags&(3u|64u)||(vanish&&(t->flags&SMB_SURFACE_VANISH))||t->n.y>=DL_WALKABLE||t->n.y<-.5f)continue;
         /* Upward-facing steep terrain supports downhill travel. Treating
          * its full face as a wall pushes a descending capsule through ramps.
          * Uphill motion still meets the steep-terrain barrier. */

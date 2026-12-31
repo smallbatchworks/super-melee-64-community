@@ -200,7 +200,7 @@ def build(install=False,applications=None):
     shutil.copy2(RUNTIME/'libmelee_embedded.dylib',frameworks/'libmelee_embedded.dylib')
     origins={exe:host_source,frameworks/'libmelee_embedded.dylib':RUNTIME/'libmelee_embedded.dylib'}
     for source,dest in [(RUNTIME/'resources',resources/'donor'),(RUNTIME/'assets',resources/'game/files'),(disc,resources/'game/Melee.iso'),(ROOT/'work/castle-native-cache',resources/'collision'),(art,resources/'selection.bin')]:clone(source,dest)
-    for name in ('castle-menu.bin','royale-icons.bin','royale-arenas.bin','royale-previews.bin'):
+    for name in ('castle-menu.bin','royale-icons.bin','royale-arenas.bin','royale-previews.bin','sound-portraits.bin','sound-stages.bin','sound-items.bin'):
         shutil.copy2(art.with_name(name),resources/name)
     clone(ROOT/'work/sm64coopdx-melee/lang',resources/'lang')
     for name in ('Super Melee 64.icns','Super Melee 64 Icon.png','logo.rgba','title-sonic.rgba','title-charizard.rgba'):shutil.copy2(HERE.parent/'branding'/name,resources/name)
@@ -222,6 +222,7 @@ def build(install=False,applications=None):
     for name in ('libcoopnet.dylib','libjuice.1.6.2.dylib'):
         shutil.copy2(coop_source.parent/name,frameworks/name)
         origins[frameworks/name]=coop_source.parent/name
+    shutil.copy2(HERE.parent/'release/community_update.py',resources/'community_update.py')
     rom=ROOT/'work/sm64ex-source/baserom.us.z64';clone(rom,resources/'game/Mario64.z64')
     env.update(SMB_COOP_EXECUTABLE='${RESOURCES}/../MacOS/SuperMelee64Coop',SMB_PROFILE_COOP='${SUPPORT}/Coop',SMB_SM64_ROM='${RESOURCES}/game/Mario64.z64')
     (resources/'Game.plist').write_bytes(plistlib.dumps(dict(Environment=env,PrivateGameData=True)))

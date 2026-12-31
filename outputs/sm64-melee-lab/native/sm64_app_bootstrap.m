@@ -174,6 +174,15 @@ void smb_app_bootstrap(int* argc,char*** argv) {
         [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"NSQuitAlwaysKeepsWindows"];
         app_env("SMB_OPTIONS_PATH",[support stringByAppendingPathComponent:@"Gameplay.options"]);
         fprintf(stderr,"SMB APP READY python=0 shell=0 save=%s recordings=%s\n",profile.fileSystemRepresentation,recordings.fileSystemRepresentation);
+        if(!smoke && !getenv("SMB_DISABLE_UPDATE_CHECK")) {
+            NSTask *check=[[NSTask alloc] init];
+            check.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+            check.arguments=@[@"-I",[resources stringByAppendingPathComponent:@"community_update.py"],[@(getpid()) stringValue]];
+            check.standardInput=[NSFileHandle fileHandleWithNullDevice];
+            fcntl(app_lock,F_SETFD,FD_CLOEXEC);
+            [check launchAndReturnError:nil];
+            fcntl(app_lock,F_SETFD,0);
+        }
         if(smooth){execv(values[0],values);app_fail(@"The Smooth renderer could not start. Rebuild the community app from your game files.");}
     }
 }

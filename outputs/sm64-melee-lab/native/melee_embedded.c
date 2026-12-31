@@ -632,6 +632,122 @@ int smb_embed_camera(float aspect,SmbCamera* result) {
     return 0;
 }
 extern HSD_GObj* smb_native_celebrant(unsigned);
+extern void smb_tail_render_pose(Fighter*,int);
+/* Steer only the launched spin. Keep the move's own speed and recovery. */
+/* Deliver damage through the item's normal damage process on the next tick.
+ * Do not destroy actors while traversing the host's contact list. */
+void smb_embed_item_hit(const SmbHit* h){
+    static unsigned seen[128],last[128];
+    if(!ready||!h||h->damage<=0)return;
+    float dx=h->end[0]-h->start[0],dy=h->end[1]-h->start[1],dz=h->end[2]-h->start[2];
+    for(int i=0;i<128;i++){
+        Item* it=smb_items[i].item;
+        if(!it||it->kind>=35||it->xDC8_word.flags.x13||!it->xB8_itemLogicTable||!it->xB8_itemLogicTable->dmg_received)continue;
+        if(seen[i]==smb_items[i].id&&ticks-last[i]<18)continue;
+        float x=it->pos.x-h->start[0],y=it->pos.y-h->start[1],z=it->pos.z-h->start[2];
+        float u=fminf(1,fmaxf(0,(x*dx+y*dy+z*dz)/fmaxf(.001f,dx*dx+dy*dy+dz*dz)));
+        x-=dx*u;y-=dy*u;z-=dz*u;
+        float reach=h->radius+(it->kind==It_Kind_Kusudama?8:4);
+        if(x*x+y*y+z*z>reach*reach)continue;
+        seen[i]=smb_items[i].id;last[i]=ticks;
+        it->xCA0=(int)fmaxf(it->xCA0,h->damage);
+        it->xCCC_incDamageDirection=x<0?-1:1;
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"BOSS ITEM kind=%u damage=%d\n",it->kind,it->xCA0);
+    }
+}
+static unsigned homing_mask,homing_lock[8];
+static float homing_points[2][3];
+static Vec3 homing_origin[8];
+static unsigned summon_id[128];
+static Vec3 summon_goal[128];
+int smb_summon_target(Item* item,Vec3* goal){
+    for(int i=0;i<128;i++)if(summon_id[i]&&smb_items[i].item==item&&smb_items[i].id==summon_id[i]){
+        *goal=summon_goal[i];return 1;
+    }
+    return 0;
+}
+void smb_embed_homing(unsigned mask,const float points[2][3]){
+    memset(summon_id,0,sizeof summon_id);
+    homing_mask=mask;
+    if(mask&&smb_battle.active&&!smb_battle.freeze&&!smb_battle.results){
+        for(int j=0;j<128;j++){
+            Item* it=smb_items[j].item;
+            if(!it||it->kind<It_PKind_Start||it->kind>=It_PKind_Related_End||it->kind==It_Kind_Lucky_Egg)continue;
+            int owner=(int)smb_items[j].last_owner-1;
+            for(int i=0;i<8;i++)if(it->owner&&it->owner==Player_GetEntityAtIndex(i,0))owner=i;
+            if(owner<0&&it->owner)for(int k=0;k<128;k++)
+                if(it->owner==smb_items[k].object){owner=(int)smb_items[k].last_owner-1;break;}
+            if(owner<0&&smb_battle.alive&&!(smb_battle.alive&(smb_battle.alive-1)))owner=__builtin_ctz(smb_battle.alive);
+            if(owner<0||owner>=8)continue;
+            unsigned foes=smb_battle.alive&~(1u<<owner);
+            if(smb_battle.duo_roster)for(int i=0;i<8;i++)if(smb_duo_team(smb_battle.duo_roster,i)==smb_duo_team(smb_battle.duo_roster,owner))foes&=~(1u<<i);
+            if(foes)continue;
+            smb_items[j].last_owner=owner+1;
+            float best=1e9f,x=0,y=0,z=0;
+            for(int i=0;i<2;i++)if(mask&(1u<<i)){
+                float a=points[i][0]-it->pos.x,b=points[i][1]-it->pos.y,c=points[i][2]-it->pos.z;
+                float d=a*a+b*b+c*c;if(d<best){best=d;x=a;y=b;z=c;}
+            }
+            summon_id[j]=smb_items[j].id;
+            summon_goal[j]=(Vec3){it->pos.x+x,it->pos.y+y,it->pos.z+z};
+            float flat=hypotf(x,z),d=sqrtf(best);
+            if(d<2)continue;
+            it->facing_dir=x<0?-1:1;
+            if(it->kind==It_PKind_Hitodeman&&it->msid<=1){
+                float step=fmaxf(-2,fminf(2,(flat-24)*.15f))/fmaxf(1,flat);
+                it->x40_vel=(Vec3){x*step,fmaxf(-2,fminf(2,y*.2f)),z*step};
+            }else if(it->kind>=It_PKind_Related_Start){
+                float speed=sqrtf(it->x40_vel.x*it->x40_vel.x+it->x40_vel.y*it->x40_vel.y+it->x40_vel.z*it->x40_vel.z);
+                if(speed>.1f)it->x40_vel=(Vec3){speed*x/d,speed*y/d,speed*z/d};
+            }else if(flat>1&&fabsf(it->x40_vel.x)>.1f){
+                float speed=hypotf(it->x40_vel.x,it->x40_vel.z);
+                it->x40_vel.x=speed*x/flat;it->x40_vel.z=speed*z/flat;
+            }
+        }
+    }
+    if(mask){
+        memcpy(homing_points,points,sizeof homing_points);
+        /* Physics may run in a rotated lane. Sample before projection. */
+        for(unsigned i=0;i<8;i++){
+            HSD_GObj* actor=Player_GetEntityAtIndex(i,0);
+            if(actor&&actor->user_data)homing_origin[i]=((Fighter*)actor->user_data)->cur_pos;
+        }
+    }
+    else memset(homing_lock,0,sizeof homing_lock);
+}
+/* Sonic's physics callback writes a fresh velocity each tick. */
+void smb_native_boss_steer(Fighter* fp){
+    unsigned i=fp->player_idx;
+    if(i>=8||!homing_mask)return;
+    if(fp->kind!=37||fp->motion_id!=345){homing_lock[i]=0;return;}
+    float best=115.f;
+    unsigned target=2;
+    for(unsigned j=0;j<2;j++)if((homing_mask&(1u<<j))&&(!homing_lock[i]||homing_lock[i]==j+1)){
+        float x=homing_points[j][0]-homing_origin[i].x,y=homing_points[j][1]-homing_origin[i].y,z=homing_points[j][2]-homing_origin[i].z;
+        float d=sqrtf(x*x+y*y+z*z);
+        if(d<best){best=d;target=j;}
+    }
+    if(target==2||best<6.f)return;
+    homing_lock[i]=target+1;
+    float dx=homing_points[target][0]-homing_origin[i].x,dz=homing_points[target][2]-homing_origin[i].z;
+    float flat=sqrtf(dx*dx+dz*dz);
+    float speed=sqrtf(fp->self_vel.x*fp->self_vel.x+fp->self_vel.y*fp->self_vel.y);
+    if(flat>.01f)m3d_SetLane(fp,fp->facing_dir*dx/flat,fp->facing_dir*dz/flat);
+    fp->self_vel.x=fp->facing_dir*speed*flat/best;
+    fp->self_vel.y=speed*(homing_points[target][1]-homing_origin[i].y)/best;
+    if(getenv("SMB_R_SONIC_TRACE"))fprintf(stderr,"HOMING seat=%u target=%u range=%.2f speed=%.2f from %.1f %.1f to %.1f %.1f\n",i,target,best,speed,homing_origin[i].x,homing_origin[i].z,homing_points[target][0],homing_points[target][2]);
+}
+unsigned smb_embed_podium_positions(float (*points)[3]){
+    unsigned count=0;
+    if(ready&&points&&smb_battle.results&&!smb_battle.hand_final)for(unsigned i=0;i<16;i++){
+        HSD_GObj* actor=smb_native_celebrant(i);
+        if(actor&&actor->user_data){
+            Fighter* fp=actor->user_data;
+            memcpy(points[count++],&fp->cur_pos,12);
+        }
+    }
+    return count;
+}
 extern int smb_native_victory_item_hidden(HSD_GObj*);
 int smb_native_rendering,smb_native_hud_rendering,smb_native_effect_depth;
 int smb_native_mirror_rendering,smb_native_mirror_scene,smb_native_mirror_shield;
@@ -769,6 +885,8 @@ static void smb_render_pause_hud(const SmbRender* request) {
         checked=1;
         fprintf(stderr,"SMB PAUSE PANEL native=%d\n",pause!=NULL);
     }
+    extern void smb_native_pause_labels(int);
+    smb_native_pause_labels(request->position[2]<0);
     smb_native_pause_stick(request->position[0],request->position[1]);
     if(pause)for(int pass=0;pass<3;pass++) {
         HSD_GObj_804D7814=pause;
@@ -818,7 +936,16 @@ static void smb_render_world_article(HSD_GObj* object,int pass,int native_pass) 
         smb_native_mirror_shield=effect->stored_alpha_variant>=0&&effect->stored_alpha_variant<=3&&
                                  effect->update==efLib_Cb_ApplyStoredAlpha;
     }
+    HSD_JObj* star=NULL;Vec3 saved_star={0};
+    if(object->p_link==9&&object->hsd_obj){
+        Item* item=object->user_data;
+        if((item->kind==It_Kind_Star||item->kind==It_Kind_WStar)&&item->ground_or_air==GA_Ground&&!item->xDC8_word.flags.x13){
+            star=object->hsd_obj;saved_star=star->translate;
+            Vec3 raised=saved_star;raised.y+=3.5f;HSD_JObjSetTranslate(star,&raised);
+        }
+    }
     object->render_cb(object,pass);
+    if(star)HSD_JObjSetTranslate(star,&saved_star);
     smb_native_mirror_shield=0;
     /* Tails' wind projectile is a sparse helix seen nearly end-on by
      * Royale's high camera. Interleave a narrower winding of its animated
@@ -973,6 +1100,16 @@ static void smb_draw_castle_reflection(HSD_CObj* camera,HSD_GObj* fighter,HSD_GO
         }
         smb_draw_fighter_pass(local[i],pass);
     }
+    /* Vitamins split their shell across opaque and translucent meshes.
+     * Replay the opaque item draw only. Particle callbacks advance state
+     * on pass zero and must still run just once in the real view. */
+    for(int link=6;link<=8;link++)
+        for(HSD_GObj* obj=HSD_GObjGXLinkHead[link];obj;obj=obj->next_gx){
+            if(obj->p_link!=9||!obj->render_cb||!obj->user_data)continue;
+            Item* item=obj->user_data;
+            if(item->kind<It_Kind_Common_End||item->kind==It_Kind_DrMario_Vitamin||item->kind==It_Kind_Kirby_DrMarioVitamin)
+                smb_render_world_article(obj,0,native_pass);
+        }
     smb_draw_world_articles(1,native_pass);
     smb_effect_depth_pass(1);
     for(int pass=1;pass<3;pass++)for(unsigned i=0;i<2;i++)
@@ -1187,7 +1324,7 @@ static void smb_light_pass(int enabled){
 static void smb_glove_light(const float* p,float radius,int pink){
     float (*view)[4]=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent());
     smb_light_pass(1);
-    for(int pass=0;pass<2;pass++){
+    for(int pass=pink==2;pass<2;pass++){
         GXBegin(GX_TRIANGLES,GX_VTXFMT0,48);
         for(int n=0;n<16;n++)for(int v=0;v<3;v++){
             int j=n+(v==2);
@@ -1287,6 +1424,37 @@ static void smb_draw_danger(HSD_GObj** actors,unsigned count){
     }
     if(started){smb_light_pass(0);HSD_StateInvalidate(-1);}
 }
+/* Give fire projectiles a camera-facing ember even when the native
+ * particle generator is culled. Keep normal scene depth and hit position. */
+static void smb_fire_embers(void){
+    int started=0;
+    for(int link=6;link<=8;link++)for(HSD_GObj* obj=HSD_GObjGXLinkHead[link];obj;obj=obj->next_gx){
+        if(obj->p_link!=9||!obj->render_cb)continue;
+        Item* it=obj->user_data;
+        if(!it||!it->xDAA.xDAA_flag.x0.b7)continue;
+        int green=it->kind==It_Kind_Luigi_Fire||it->kind==It_Kind_Kirby_LuigiFire;
+        /* Mario and his copy already have a native flame core and trail. */
+        if(!green)continue;
+        if(!started){smb_shot_state();started=1;}
+        float* view=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent())[0];
+        float* up=HSD_CObjGetViewingMtxPtrDirect(HSD_CObjGetCurrent())[1];
+        for(int layer=0;layer<2;layer++){
+            smb_light_pass(!layer);
+            GXBegin(GX_TRIANGLES,GX_VTXFMT0,60);
+            for(int j=0;j<20;j++)for(int v=0;v<3;v++){
+                float a=(j+(v==2))*.31415927f;
+                float r=v?(layer?3.6f:7.f+.8f*sinf(5*a+ticks*.32f)):0;
+                float x=cosf(a)*r,y=sinf(a)*r;
+                GXPosition3f32(it->pos.x+x*view[0]+y*up[0],it->pos.y+x*view[1]+y*up[1],it->pos.z+x*view[2]+y*up[2]);
+                if(v)GXColor4u8(green?8:255,green?240:60,10,layer?255:0);
+                else GXColor4u8(layer?255:green?32:255,layer||green?255:130,layer?176:22,255);
+            }
+            GXEnd();
+        }
+        smb_light_pass(0);
+    }
+    if(started)HSD_StateInvalidate(-1);
+}
 static void smb_draw_beams(float alpha){
     if(!smb_beam_count)return;
     smb_shot_state();
@@ -1341,7 +1509,8 @@ static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaH
             /* Short, expanding fire lobes with a bright central flash.
              * Derive progress from the existing twelve-frame damage effect. */
             float t=fminf(1,fmaxf(0,1-s->size/7.f));
-            smb_glove_light(s->to,s->size*1.42f,2);
+            float flash[]={s->to[0],s->to[1]+3.f,s->to[2]};
+            smb_glove_light(flash,s->size*1.1f,2);
             for(int k=0;k<5;k++){
                 float a=1.256637f*k+s->id%7,reach=2.3f+t*5;
                 float p[]={s->to[0]+reach*cosf(a),s->to[1]+1+t*(4+k%3),s->to[2]+reach*sinf(a)};
@@ -1351,7 +1520,11 @@ static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaH
         if(s->kind==SMB_BULLET){
             float trail[3];
             for(int k=0;k<3;k++)trail[k]=s->to[k]+.06f*(s->from[k]-s->to[k]);
-            smb_glove_light(trail,2.75f,2);
+            for(int k=1;k<=4;k++){
+                float spark[3];
+                for(int a=0;a<3;a++)spark[a]=s->to[a]+k*.22f*(trail[a]-s->to[a]);
+                smb_glove_light(spark,2.3f-.39f*k,2);
+            }
         }
     }
     for(unsigned j=0;j<h->shot_count;j++){
@@ -1366,7 +1539,7 @@ static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaH
         }
         if((s.kind==SMB_BOMB||s.kind==SMB_BULLET)&&rig->count==31){
             int bomb=s.kind==SMB_BOMB;
-            HSD_JObj* obj=bomb?NULL:smb_hand_article(i,0);
+            HSD_JObj* obj=smb_hand_article(i,bomb);
             if(bomb||obj){
                 unsigned id=s.id%16;
                 static const int times[]={70,80,90,105,114,127,157,184,195,201,208,225};
@@ -1395,7 +1568,7 @@ static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaH
                 }
                 if(!bomb)v=1-(1-v)*(1-v)*(1-v);
                 Vec3 p={s.to[0]+launch->origin[0]*(1-v),s.to[1]+launch->origin[1]*(1-v),s.to[2]+launch->origin[2]*(1-v)};
-                if(bomb){
+                if(bomb&&!obj){
                     // The article contains loose fragments. Draw a single sealed,
                     // opaque shell in world depth until the burst replaces it.
                     GXBegin(GX_TRIANGLES,GX_VTXFMT0,16*10*6);
@@ -1412,7 +1585,7 @@ static void smb_hand_shots(SmbHandRig* rig,const SmbArenaHand* h,const SmbArenaH
                     GXEnd();
                     continue;
                 }
-                Vec3 size={.58f,.58f,.58f};
+                Vec3 size=bomb?(Vec3){1,1,1}:(Vec3){.58f,.58f,.58f};
                 HSD_JObjSetTranslate(obj,&p);HSD_JObjSetScale(obj,&size);
                 HSD_JObjSetRotationY(obj,atan2f(s.to[0]-s.from[0],s.to[2]-s.from[2]));
                 HSD_JObjSetMtxDirtySub(obj);
@@ -1828,6 +2001,15 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
         ftParts_800750C8(fp,0,0);ftParts_800750C8(fp,1,0);
         ftParts_800750C8(fp,2,0);ftParts_800750C8(fp,4,0);
     }
+    unsigned tail_mask=0;
+    if(smb_battle.active&&!smb_battle.results)for(unsigned i=0;i<fighter_count&&i<16;i++)if(fighters[i]){
+        Fighter* fp=fighters[i]->user_data;
+        if(fp->player_idx<8&&smb_battle.pad[fp->player_idx].magic==0x5441494cu&&
+           fp->is_sub_fighter==(smb_battle.pad[fp->player_idx].y==1.f)){
+            if(getenv("SMB_SMOKE")&&getenv("SMB_R_THROW_TEST"))fprintf(stderr,"TAIL POSE kind=%d\n",fp->kind);
+            tail_mask|=1u<<i;smb_tail_render_pose(fp,1);
+        }
+    }
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],1);
     if(request->flags&8)for(unsigned i=0;i<fighter_count;i++)
         smb_pose_apply(fighters[i],request->yaw,i==0&&(request->flags&SMB_RENDER_PLATFORM_ROOT));
@@ -1855,6 +2037,7 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     for(int pass=0;pass<3;pass++)for(unsigned i=0;i<fighter_count;i++)
         if(smb_native_cap_translucent(fighters[i]))smb_draw_fighter_pass(fighters[i],pass);
     smb_effect_depth_pass(0);
+    for(unsigned i=0;i<16;i++)if(tail_mask&(1u<<i))smb_tail_render_pose(fighters[i]->user_data,0);
     for(unsigned i=0;i<fighter_count;i++)smb_native_cap_render(fighters[i],0);
     extern void smb_native_model_probe(HSD_GObj*);
     if(getenv("SMB_MODEL_TRACE"))for(unsigned i=0;i<fighter_count;i++)smb_native_model_probe(fighters[i]);
@@ -1874,9 +2057,29 @@ int smb_embed_render(const SmbRender* request,float* color,float* depth,unsigned
     if(smb_native_mirror_scene&&fighter)
         smb_draw_castle_reflection(camera,fighter,partner,native_pass);
     int podium=smb_battle.results&&smb_native_celebrant(0)&&!smb_battle.hand_final;
+    /* Door poses advance outside the item simulation. Move only equipped
+     * roots for this draw and restore them before advancing gameplay. */
+    if(request->flags&SMB_RENDER_DOOR){
+        for(int i=0;i<2;i++){
+            Fighter* fp=render_roots[i].fp;if(!fp)continue;
+            Vec3 origin=render_roots[i].position;
+            float angle=request->yaw-posed_yaw[i],c=cosf(angle),s=sinf(angle);
+            for(int link=6;link<=8;link++)for(HSD_GObj* o=HSD_GObjGXLinkHead[link];o;o=o->next_gx){
+                if(o->p_link!=9||!o->render_cb||!o->hsd_obj||!smb_attached(fp,o))continue;
+                HSD_JObj* root=o->hsd_obj;
+                Vec3 old=root->translate;
+                float x=old.x-origin.x,z=old.z-origin.z;
+                Vec3 pos={fp->cur_pos.x+c*x+s*z,fp->cur_pos.y+old.y-origin.y,fp->cur_pos.z+c*z-s*x};
+                HSD_JObjSetTranslate(root,&pos);
+                for(int pass=0;pass<3;pass++)smb_render_world_article(o,pass,native_pass);
+                HSD_JObjSetTranslate(root,&old);
+            }
+        }
+    }
     if(podium)smb_result_articles(0,native_pass);
     else if(!smb_battle.hand_final&&!(request->flags&4))smb_draw_world_articles(0,native_pass);
     if(!(request->flags&4))smb_draw_danger(fighters,fighter_count);
+    if(!podium&&!(request->flags&4))smb_fire_embers();
     smb_draw_beams((request->flags&8)?request->yaw:1.f);
     /* Transparent GX particles often disable depth writes. Retain their
      * colour pass, then record coverage depth without changing that colour.
@@ -1946,7 +2149,8 @@ int smb_embed_render_region(const SmbRender* request,SmbRegionFrame* frame) {
     if(!frame||frame->size!=sizeof(*frame)||!request||(request->flags&2)||request->width>8192||request->height>8192||request->width*request->height<1920u*1080u||getenv("SMB_GPU_FULL_FRAME")||getenv("SMB_RENDER_DIAGNOSTIC")||getenv("SMB_EFFECT_PROBE"))return -1;
     extern int smb_gpu_region_frame(SmbRegionFrame*);
     float unused_color=0,unused_depth=0;unsigned char unused_transmission=0;
-    smb_gpu_half_output((request->flags&SMB_RENDER_ROYALE_RIM)?4:3);
+    extern void smb_gpu_begin_region_output(int);
+    smb_gpu_begin_region_output((request->flags&SMB_RENDER_ROYALE_RIM)!=0);
     int result=smb_embed_render(request,&unused_color,&unused_depth,&unused_transmission);
     smb_gpu_half_output(0);
     if(!result)result=smb_gpu_region_frame(frame);
@@ -1997,4 +2201,52 @@ int smb_embed_stair(unsigned ordinal,float* point,float* normal,float* rise,floa
 
 #include "melee_network_combat.inc"
 #include "melee_actor_environment.inc"
+
+/* World-space drift before the next fighter step, independent of CPU input.
+ * Shift collision history equally so the gust never becomes attack velocity. */
+/* Native Star timer, separate from respawn invulnerability and metal. */
+unsigned smb_embed_actor_stars(void) {
+    unsigned mask=0;
+    if(!ready)return 0;
+    for(unsigned seat=0;seat<(smb_battle.active?SMB_ROYALE_SEATS:4);seat++)for(unsigned sub=0;sub<2;sub++){
+        HSD_GObj* obj=Player_GetEntityAtIndex(seat,sub);
+        if(!obj)continue;
+        Fighter* fp=obj->user_data;
+        if(!fp->is_sleeping&&!fp->stamina_dead&&fp->x221D_b6)mask|=1u<<(seat+8*sub);
+    }
+    return mask;
+}
+int smb_embed_actor_deck(unsigned seat,unsigned sub,float height) {
+    if(!ready||seat>=(smb_battle.active?SMB_ROYALE_SEATS:4)||sub>1||
+       (smb_battle.active&&(smb_battle.freeze||smb_battle.finale||(smb_battle.platforms&(1u<<seat)))))return 0;
+    HSD_GObj* obj=Player_GetEntityAtIndex(seat,sub);
+    if(!obj)return 0;
+    Fighter* fp=obj->user_data;
+    if(fp->is_sleeping||fp->stamina_dead||fp->victim_gobj||fp->x1A5C||smb_native_remote_controlled(fp))return 0;
+    /* Aerial attacks can put the animation root below the contact point.
+     * A falling ECB must cross the plane from above on the next native
+     * step. Snapping it exactly onto the plane can miss that crossing. */
+    float dy=height-(fp->cur_pos.y+fp->coll_data.ecb.bottom.y);
+    if(!(dy>.25f&&dy<=45.f))return 0;
+    if(fp->ground_or_air==GA_Air)dy+=.5f;
+    fp->cur_pos.y+=dy;fp->prev_pos.y+=dy;
+    fp->coll_data.cur_pos.y+=dy;fp->coll_data.prev_pos.y+=dy;fp->coll_data.last_pos.y+=dy;
+    HSD_JObjSetTranslate(obj->hsd_obj,&fp->cur_pos);
+    return 1;
+}
+int smb_embed_actor_wind(unsigned seat,unsigned sub,float dx,float dz) {
+    if(!ready||seat>=(smb_battle.active?SMB_ROYALE_SEATS:4)||sub>1||
+       (smb_battle.active&&(smb_battle.freeze||smb_battle.finale)))return 0;
+    HSD_GObj* obj=Player_GetEntityAtIndex(seat,sub);
+    if(!obj)return 0;
+    Fighter* actor=obj->user_data;
+    if(actor->is_sleeping)return 0;
+    Vec3* points[]={&actor->cur_pos,&actor->prev_pos,&actor->coll_data.cur_pos,
+                    &actor->coll_data.prev_pos,&actor->coll_data.last_pos};
+    for(unsigned k=0;k<sizeof points/sizeof points[0];k++){
+        points[k]->x+=dx;points[k]->z+=dz;
+    }
+    HSD_JObjSetTranslate(obj->hsd_obj,&actor->cur_pos);
+    return 1;
+}
 #include "melee_copy_test.inc"

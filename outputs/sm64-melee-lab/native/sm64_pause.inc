@@ -4,7 +4,7 @@
 enum { SMB_PAUSE_Z=1, SMB_PAUSE_X=2, SMB_PAUSE_Y=4, SMB_PAUSE_CHORD=8,
        SMB_PAUSE_L=16, SMB_PAUSE_R=32 };
 static struct {
-    int mode, focus, audio;
+    int mode, focus, audio, duck;
     Vec3f from_eye,from_aim;
     unsigned blend,stats_keys;
     int mouse_x,mouse_y;
@@ -135,6 +135,20 @@ static int smb_pause_target(int target,Vec3f point) {
     return 1;
 }
 
+enum { SMB_PAUSE_TRAVEL=6 };
+static void smb_pause_transition(int target,const Vec3f point){
+    vec3f_copy(smb_pause.from_eye,smb_pause.eye);
+    vec3f_copy(smb_pause.from_aim,smb_pause.aim);
+    smb_pause_focus(target,point);
+    if(!royale.state)return;
+    // Keep the destination orbit, but display the current pose until
+    // the first eased update. Retargeting mid-flight starts here too.
+    vec3f_copy(smb_pause.eye,smb_pause.from_eye);
+    vec3f_copy(smb_pause.aim,smb_pause.from_aim);
+    smb_pause_save_previous();
+    smb_pause.blend=SMB_PAUSE_TRAVEL;
+}
+
 static void smb_pause_initial_view(void){
     smb_pause.blend=0;
     smb_pause_focus(0,NULL);
@@ -147,7 +161,7 @@ static void smb_pause_initial_view(void){
     }
     Vec3f point;
     for(int i=0;i<8;i++)if((pool&(1u<<i))&&smb_pause_target(i+1,point)){
-        smb_pause_focus(i+1,point);break;
+        smb_pause_transition(i+1,point);break;
     }
 }
 
@@ -183,15 +197,6 @@ static void smb_pause_move(struct Controller* pad,unsigned held) {
     int zoom=!!(held&SMB_PAUSE_Y)-!!(held&SMB_PAUSE_X)+host_keys[SDL_SCANCODE_E]-host_keys[SDL_SCANCODE_Q];
     if(!smb_pause.orbit[0]&&!smb_pause.orbit[1]&&!sideways&&!vertical&&!zoom)return;
 
-    if(royale.state&&smb_pause.focus&&(smb_pause.stick[0]||smb_pause.stick[1])&&
-       !smb_pause_axis(pan_input[0])&&!smb_pause_axis(pan_input[1])){
-        // Ease back from an intentional pan when the player resumes orbiting.
-        Vec3f point;
-        if(smb_pause_target(smb_pause.focus,point)){
-            for(int i=0;i<3;i++)smb_pause.pivot[i]=smb_pause_ease(smb_pause.pivot[i],point[i],.24f);
-            smb_pause.pan[0]=smb_pause.pan[1]=sideways=vertical=0;
-        }
-    }
     smb_pause.yaw=remainderf(smb_pause.yaw+rate*smb_pause.orbit[0],6.28318530718f);
     if(smb_pause.orbit[1])
         smb_pause.pitch=fmaxf(-1.54f,fminf(1.54f,smb_pause.pitch-rate*smb_pause.orbit[1]));
@@ -216,7 +221,8 @@ int smb_host_pause_begin(void) {
         smb_pause.mode=SMB_PAUSE_MELEE;
         smb_pause.held=smb_pause_buttons();
         smb_pause_initial_view();
-        lower_background_noise(2);
+        smb_pause.duck=!royale.state||royale.mode!=R_DUOS;
+        if(smb_pause.duck)lower_background_noise(2);
         if(embedded_pause_audio)embedded_pause_audio(1);
         smb_pause.audio=1;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB PAUSE AUDIO duck=1 native=%d\n",embedded_pause_audio!=NULL);
@@ -230,7 +236,7 @@ void smb_host_pause_end(void) {
 #endif
     smb_pause.mode=0;royale.live_stats=0;
     if(smb_pause.audio) {
-        raise_background_noise(2);
+        if(smb_pause.duck)raise_background_noise(2);
         if(embedded_pause_audio)embedded_pause_audio(0);
         smb_pause.audio=0;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB PAUSE AUDIO duck=0 native=%d\n",embedded_pause_audio!=NULL);
@@ -268,9 +274,15 @@ int smb_host_pause_input(void) {
     }
     if(royale.state&&getenv("SMB_SMOKE")&&getenv("SMB_R_PAUSE")){
         static unsigned paused;
+        if(getenv("SMB_R_TRACK_TEST")){
+            ++paused;
+            if(paused==10||paused==20)pressed|=SMB_PAUSE_R;
+            if(paused==30)start=1;
+        }else{
         if(++paused==4)pressed|=SMB_PAUSE_Z;
         if(paused==8)pad->buttonPressed|=A_BUTTON;
         if(paused==14){fprintf(stderr,"SMB ROYALE pause resumed tick=%u\n",royale.tick);start=1;}
+    }
     }
     if(getenv("SMB_SMOKE")&&getenv("SMB_PAUSE_RETURN_TEST")&&gCurrLevelNum==LEVEL_WDW) {
         static unsigned paused_ticks;
@@ -387,23 +399,21 @@ int smb_host_pause_input(void) {
             int target=(smb_pause.focus+direction*offset+targets)%targets;
             Vec3f point;
             if(smb_pause_target(target,point)){
-                vec3f_copy(smb_pause.from_eye,smb_pause.eye);
-                vec3f_copy(smb_pause.from_aim,smb_pause.aim);
-                smb_pause_focus(target,point);
-                if(royale.state)smb_pause.blend=10;
+                smb_pause_transition(target,point);
                 break;
             }
         }
         smb_pause_move(pad,held);
         if(smb_pause.blend){
             smb_pause_update_view();
-            float u=1-(--smb_pause.blend)/10.f;
+            float u=1-(--smb_pause.blend)/(float)SMB_PAUSE_TRAVEL;
             u=u*u*(3-2*u);
             for(int k=0;k<3;k++){
                 smb_pause.eye[k]=smb_pause.from_eye[k]*(1-u)+smb_pause.eye[k]*u;
                 smb_pause.aim[k]=smb_pause.from_aim[k]*(1-u)+smb_pause.aim[k]*u;
             }
-            if(smb_pause.blend==9){vec3f_copy(smb_pause.previous_eye,smb_pause.from_eye);vec3f_copy(smb_pause.previous_aim,smb_pause.from_aim);}
+            if(getenv("SMB_SMOKE")&&getenv("SMB_R_PAUSE"))
+                fprintf(stderr,"SMB PAUSE TRACK target=%d progress=%.3f\n",smb_pause.focus,u);
         }
     }
     return smb_pause.mode;
@@ -422,6 +432,10 @@ void smb_host_pause_capture(const Vec3f eye,const Vec3f focus) {
 int smb_host_pause_view(Vec3f eye,Vec3f focus) {
     if(smb_pause.mode==SMB_PAUSE_MELEE) {
         vec3f_copy(eye,smb_pause.eye);
+        if(gCurrLevelNum==LEVEL_RR&&!royale.state&&smb_pause.focus==0){
+            Vec3f origin={gMarioState->pos[0],gMarioState->pos[1]+(smb_attached()?58:100),gMarioState->pos[2]};
+            smb_cam_probe(origin,eye,smb_ttm_stream_ray);
+        }
         vec3f_copy(focus,smb_pause.aim);
         return 1;
     }

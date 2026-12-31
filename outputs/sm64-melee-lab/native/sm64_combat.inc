@@ -58,6 +58,7 @@ static void smb_host_heavy_box_contact(int previously_plunging) {
             (unsigned)(box-gObjectPool));
     }
 }
+static unsigned smb_item_contact_tick[OBJECT_POOL_CAPACITY][8];
 static unsigned smb_victims[OBJECT_POOL_CAPACITY][8],smb_victim_cursor[OBJECT_POOL_CAPACITY];
 static unsigned char smb_was_active[OBJECT_POOL_CAPACITY];
 static float smb_bobomb_damage[OBJECT_POOL_CAPACITY];
@@ -68,6 +69,22 @@ static int smb_touch(const SmbHit* hit,const struct Object* object) {
     float height=object->hurtboxHeight>0?object->hurtboxHeight:object->hitboxHeight;
     float radius=object->hurtboxRadius>0?object->hurtboxRadius:object->hitboxRadius;
     float cx=object->oPosX,cy=object->oPosY-object->hitboxDownOffset+height*.5f,cz=object->oPosZ;
+    /* Intersect the full vertical hurt volume. Projecting only to its
+     * midpoint misses shots that skim the feet or head of tall enemies. */
+    if(hit->flags&1){
+        float low=0,high=1,half=height*.5f+hit->radius*10;
+        if(fabsf(dy)<.001f){if(fabsf(a[1]-cy)>half)return 0;}
+        else{
+            float t0=(cy-half-a[1])/dy,t1=(cy+half-a[1])/dy;
+            low=fmaxf(0,fminf(t0,t1));high=fminf(1,fmaxf(t0,t1));
+            if(low>high)return 0;
+        }
+        float d=dx*dx+dz*dz;
+        float u=d>.0001f?((cx-a[0])*dx+(cz-a[2])*dz)/d:low;
+        u=fminf(high,fmaxf(low,u));
+        float x=a[0]+dx*u-cx,z=a[2]+dz*u-cz,r=radius+hit->radius*10;
+        return x*x+z*z<=r*r;
+    }
     float length=dx*dx+dy*dy+dz*dz;
     float t=length>1e-6f?((cx-a[0])*dx+(cy-a[1])*dy+(cz-a[2])*dz)/length:1;
     t=fmaxf(0,fminf(t,1));float x=a[0]+t*dx-cx,z=a[2]+t*dz-cz,y=a[1]+t*dy-cy;
@@ -243,6 +260,8 @@ typedef struct {
     const BehaviorScript* behavior;
     unsigned generation,start,source,sub,buttons;
     float yaw,spin,percent;
+    unsigned duration,accurate,contact_until[8];
+    float travel,initial,launch,lift;
     int tail;
 } SmbWorldGrip;
 
@@ -279,7 +298,7 @@ static void r_course_reward(RCourseBoss* b,unsigned seat){
     if(seat<8&&(royale.alive&(1u<<seat))){
         RoyaleFighter* p=&royale.p[seat];
         p->turbo_until=(p->turbo_until>royale.tick?p->turbo_until:royale.tick)+5400;
-        float amount=fminf(100,fmaxf(0,300-p->hp));
+        float amount=fminf(100,fmaxf(0,r_cap_hp-p->hp));
         p->hp+=amount;p->healed+=amount;p->flash=royale.tick+36;
         char text[96];snprintf(text,sizeof text,"%s   /   BOSS KO    +%.0f HP    TURBO +3:00",p->name,amount);
         r_notice(text);
@@ -378,6 +397,67 @@ static int r_grip_frozen(struct Object* obj){
         if(r_grip[n].obj==obj&&r_grip_valid(&r_grip[n]))return 1;
     return 0;
 }
+/* Plan one continuous windup, never roll the accuracy dice per frame.
+ * Bowser travels along the facing radius, just as in the original throw. */
+static void r_tail_plan(SmbWorldGrip* g,const SmbFighterState* s){
+    float x=s->position[0]*10,z=s->position[2]*10;
+    float best=1e9f,aim=g->yaw,range=0,mineY=0;
+    float mines[16][2];int count=0;
+    for(int j=0;j<OBJECT_POOL_CAPACITY&&count<16;j++){
+        struct Object* b=&gObjectPool[j];
+        if(!(b->activeFlags&ACTIVE_FLAG_ACTIVE)||b->behavior!=segmented_to_virtual(bhvBowserBomb)||
+           b->oAction||(b->oInteractStatus&INT_STATUS_HIT_MINE))continue;
+        float dx=b->oPosX-x,dz=b->oPosZ-z,d=hypotf(dx,dz);
+        mines[count][0]=dx;mines[count++][1]=dz;
+        /* Use libc atan2 below. SM64 atan2f swaps the axes in Classic. */
+        float cost=d+royale_random()%480;
+        if(cost<best){best=cost;aim=(float)atan2(dx,dz);range=d;mineY=b->oPosY;}
+    }
+    g->duration=105+royale_random()%106;
+    g->accurate=count&&royale_random()%10<royale.level;
+    if(!g->accurate){
+        /* Aim between mines. An actual collision is always honored. */
+        float closest=10;
+        for(int i=1;i<=32;i++)for(int sign=-1;sign<=1;sign+=2){
+            float off=sign*i*.09817477f,a=aim+off,clear=1e6f;
+            for(int k=0;k<count;k++){
+                float dx=mines[k][0],dz=mines[k][1];
+                if(dx*sinf(a)+dz*cosf(a)>0)clear=fminf(clear,fabsf(dx*cosf(a)-dz*sinf(a)));
+            }
+            if(clear>925&&fabsf(off)<fabsf(closest))closest=off;
+        }
+        aim+=closest==10?.62f:closest;
+    }
+    /* Integrate a linear acceleration over the first 36 ticks. Round the
+     * number of complete turns so release needs no last-frame correction. */
+    g->initial=g->yaw;
+    float tau=6.28318531f,delta=remainderf(aim-g->yaw,tau);
+    g->travel=delta+tau*roundf(((g->duration-18)*.29f-delta)/tau);
+    /* Forecast SM64 per-axis drag and gravity for the first pass. */
+    float sx=sinf(aim),sz=cosf(aim),drag=g->obj->oDragStrength*.0001f;
+    float miss=1e30f;
+    g->launch=92;
+    g->lift=.364f;
+    /* A steeper release gives distant mines a longer arc. Prefer the
+     * low throw whenever it already clears the mine's collision radius. */
+    for(int arc=0;arc<3&&miss>420*420;arc++){
+      float slope=.364f+.105f*arc;
+      for(int speed=55;count&&speed<=230;speed+=2){
+        float v=speed,vy=v*slope,y=s->position[1]*10+86,x=322*sx,z=322*sz;
+        for(int tick=0;tick<75;tick++){
+            float vx=v*sx,vz=v*sz;
+            vx-=vx*fabsf(vx)*drag;vz-=vz*fabsf(vz)*drag;
+            x+=vx;z+=vz;v=hypotf(vx,vz);
+            vy+=g->obj->oGravity;y+=vy;
+            float dx=x-range*sx,dz=z-range*sz,dy=y-mineY;
+            float cost=dx*dx+dz*dz+dy*dy;
+            if(cost<miss){miss=cost;g->launch=speed;g->lift=slope;}
+            if(y<s->position[1]*10&&vy<0)break;
+        }
+      }
+    }
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB THROW plan level=%u ticks=%u bombs=%d aimed=%u range=%.0f speed=%.2f\n",royale.level,g->duration,count,g->accurate,range,g->launch);
+}
 static void r_grip_end(unsigned n,int toss){
     SmbWorldGrip* g=&r_grip[n];
     if(r_grip_valid(g)){
@@ -397,7 +477,8 @@ static void r_grip_end(unsigned n,int toss){
             float force=toss?fminf(112,52+fabsf(g->spin)*215):12;
             obj->oHeldState=HELD_FREE;obj->oIntangibleTimer=-1;
             obj->oBowserUnk10E=0;obj->oAction=1;obj->oSubAction=obj->oTimer=0;
-            obj->oForwardVel=force*.94f;obj->oVelY=force*.342f;
+            obj->oForwardVel=toss&&g->duration?g->launch:force*.94f;
+            obj->oVelY=toss&&g->duration?obj->oForwardVel*g->lift:force*.342f;
             if(obj->prevObj){obj->prevObj->oAction=1;obj->prevObj->oTimer=obj->prevObj->oSubAction=0;}
         }
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB WORLD RELEASE seat=%u throw=%d bowser=%d speed=%.1f\n",n,toss,g->tail,obj->oForwardVel);
@@ -429,24 +510,44 @@ static void r_grips_tick(void){
         unsigned press=pad->buttons&~g->buttons;g->buttons=pad->buttons;
         int human=(royale.people&(1u<<n))!=0;
         float dx=pad->stick_x,dz=-pad->stick_y;
-        if(g->tail&&!human){dx=sinf(g->yaw+.34f);dz=cosf(g->yaw+.34f);}
-        if(hypotf(dx,dz)>.38f){
-            float turn=atan2f(dx,dz)-g->yaw;
-            turn=atan2f(sinf(turn),cosf(turn));
+        if(g->tail&&!human){
+            if(!g->duration)r_tail_plan(g,&s);
+            float t=fminf(age,g->duration);
+            float u=(t<36?t*t/72:t-18)/(g->duration-18);
+            g->yaw=g->initial+g->travel*u;
+            press=0;
+        }else if(hypotf(dx,dz)>.38f){
+            float turn=(float)atan2(dx,dz)-g->yaw;
+            turn=(float)atan2(sinf(turn),cosf(turn));
             g->yaw+=fminf(.36f,fmaxf(-.36f,turn));
             g->spin=fminf(.30f,g->spin*.92f+.12f*fminf(.36f,fabsf(turn)));
         }else g->spin*=.93f;
         r_grip_pose(g,&s);
+        if(g->tail&&age>4&&(g->duration||fabsf(g->spin)>.025f)){
+            struct Object* o=g->obj;
+            float radius=o->hitboxRadius>0?o->hitboxRadius:185;
+            float height=o->hitboxHeight>0?o->hitboxHeight:290;
+            SmbHit body=smb_npc_environment_hit(5,0,42,26);
+            body.growth=18;body.radius=radius*.1f;body.source=0x75000000u+n;
+            body.start[0]=o->oPosX*.1f;body.start[1]=(o->oPosY-o->hitboxDownOffset)*.1f;body.start[2]=o->oPosZ*.1f;
+            memcpy(body.end,body.start,12);body.end[1]+=height*.1f;
+            for(unsigned j=0;j<8;j++)if((royale.alive&(1u<<j))&&r_team(j)!=r_team(n)&&
+               !(royale.platforms&(1u<<j))&&royale.tick>=g->contact_until[j]){
+                for(unsigned sub=0;sub<2;sub++)if(embedded_actor_world_hit(j,sub,&body,4)>0){
+                    g->contact_until[j]=royale.tick+24;break;
+                }
+            }
+        }
         if(g->behavior==segmented_to_virtual(bhvBobomb)){
             g->obj->oBobombFuseLit=1;
             if(++g->obj->oBobombFuseTimer>=150){r_grip_end(n,0);continue;}
         }
         pad->flags=0;pad->magic=g->tail?0x5441494cu:0;
-        if(g->tail)pad->platform_yaw=g->yaw;
+        if(g->tail){pad->platform_yaw=g->yaw;pad->y=(float)g->sub;}
         pad->buttons=0;pad->look_x=pad->look_y=0;
         pad->stick_x=g->tail?0:dx*.45f;
         pad->stick_y=g->tail?0:-dz*.45f;
-        if((age>2&&(press&0x310))||(!human&&age>=(g->tail?27:14))||age>=(g->tail?160:90))r_grip_end(n,1);
+        if(g->duration?age>=g->duration:((age>2&&(press&0x310))||(!human&&age>=14)||age>=(g->tail?160:90)))r_grip_end(n,1);
         else if(press&0x20)r_grip_end(n,0);
     }
 }
@@ -498,11 +599,11 @@ static void r_world_grabs(void){
         SmbWorldGrip* g=&r_grip[n];
         *g=(SmbWorldGrip){.obj=best,.behavior=best->behavior,.generation=world_generation,.start=royale.tick,
             .sub=hit->owner_sub,.source=hit->source,.buttons=battle.pad[n].buttons,.percent=s.percent,.tail=boss,
-            .yaw=atan2f(s.facing[0],s.facing[2])};
+            .yaw=(float)atan2(s.facing[0],s.facing[2])};
         best->oHeldState=HELD_HELD;best->oInteractStatus=0;best->oIntangibleTimer=-1;
         best->oForwardVel=best->oVelY=0;
         if(boss){
-            g->yaw=atan2f(best->oPosX-10*s.position[0],best->oPosZ-10*s.position[2]);
+            g->yaw=(float)atan2(best->oPosX-10*s.position[0],best->oPosZ-10*s.position[2]);
             smb_bowser.push=smb_bowser.up=0;smb_bowser.mine=0;
             best->oBowserUnkF4&=~0x20000;
             play_sound(SOUND_OBJ_BOWSER_TAIL_PICKUP,best->header.gfx.cameraToObject);
@@ -513,6 +614,24 @@ static void r_world_grabs(void){
     }
 }
 
+/* A Star contact belongs only to the local world attack pass. Never
+ * publish it as an item or let it hit other Melee fighters. */
+static void smb_star_contacts(void){
+    unsigned mask=smb_stars();
+    for(unsigned bit=0;mask&&bit<16&&snapshot.hit_count<SMB_HITS;bit++){
+        if(!(mask&(1u<<bit)))continue;
+        mask&=~(1u<<bit);
+        unsigned seat=bit&7,sub=bit>>3;
+        if(royale.state&&(!(royale.alive&(1u<<seat))||(royale.platforms&(1u<<seat))))continue;
+        SmbFighterState s={0};if(embedded_actor_state(seat,sub,&s))continue;
+        SmbHit h=smb_npc_environment_hit(20,0,45,38);
+        h.flags=1;h.owner=seat;h.owner_sub=sub;h.radius=5;h.rehit=24;
+        h.source=0x73000000u+bit;
+        memcpy(h.start,s.position,12);h.start[1]+=3;
+        memcpy(h.end,h.start,12);h.end[1]+=7;
+        snapshot.hit[snapshot.hit_count++]=h;
+    }
+}
 static void smb_host_apply_hits(void) {
     smb_pound_reset();
     if(!royale.state||royale.state==R_FIGHT)smb_box_jump_contacts();
@@ -526,9 +645,42 @@ static void smb_host_apply_hits(void) {
          * Hold it there for this match, without touching the course save. */
         if(royale.state==R_FIGHT&&object->behavior==segmented_to_virtual(bhvExclamationBox)&&
            (unsigned)object->oBehParams2ndByte<3&&object->oAction==5){object->oTimer=0;continue;}
-        if(object==gMarioObject||smb_host_inhale_protected(object)||r_grip_frozen(object))continue;
+        if(object==gMarioObject||smb_host_inhale_protected(object))continue;
+        if(r_grip_frozen(object)){
+            if(royale.state==R_BOSS&&object==smb_bowser.object&&smb_attack_clock>=smb_bowser.next_hit&&smb_bowser_remaining(object)){
+                for(unsigned n=0;n<8;n++)if(r_grip[n].obj==object){
+                    for(unsigned k=0;k<snapshot.hit_count;k++){
+                        SmbHit* hit=&snapshot.hit[k];
+                        if(hit->owner>=8||hit->owner==n||!smb_bowser_apply_hit(object,hit,hit->owner))continue;
+                        smb_bowser.push=0;
+                        if(object->oAction==SMB_BOSS_DEAD||object->oAction==SMB_BOSS_SHELL){
+                            object->oHeldState=HELD_FREE;object->oIntangibleTimer=0;
+                            memset(&r_grip[n],0,sizeof r_grip[n]);
+                        }
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
         if(r_course_strike(object))continue;
         if(object->behavior==segmented_to_virtual(bhvEyerokHand)){smb_eyerok_receive_hits(object,i);continue;}
+        if(embedded_item_hit&&(!royale.state||royale.state==R_BOSS)&&
+           ((object->oInteractType&INTERACT_FLAME)||(object->behavior==segmented_to_virtual(bhvBowser)&&
+             object->oVelY< -4))&&object->hitboxRadius>0&&object->hitboxHeight>0){
+            int flame=!!(object->oInteractType&INTERACT_FLAME);
+            SmbHit item_hit=smb_npc_environment_hit(flame?12:20,flame,48,40);
+            item_hit.start[0]=item_hit.end[0]=object->oPosX*.1f;
+            item_hit.start[2]=item_hit.end[2]=object->oPosZ*.1f;
+            item_hit.start[1]=(object->oPosY-object->hitboxDownOffset)*.1f;
+            item_hit.end[1]=item_hit.start[1]+object->hitboxHeight*.1f;
+            item_hit.radius=object->hitboxRadius*.1f;
+            embedded_item_hit(&item_hit);
+        }
+        if(object->behavior==segmented_to_virtual(bhvNormalCap)){
+            object->header.gfx.node.flags|=GRAPH_RENDER_INVISIBLE;
+            object->oInteractType=0;object->oIntangibleTimer=-1;continue;
+        }
         if(object->behavior==segmented_to_virtual(bhvBowser)){if(!royale.state||royale.state==R_BOSS)smb_bowser_combat(object);continue;}
         if(object->behavior==segmented_to_virtual(bhvBowserBomb)){if(!royale.state||royale.state==R_BOSS)smb_bowser_attack_mine(object);continue;}
         if(object->oInteractStatus&INT_STATUS_WAS_ATTACKED)continue;
@@ -547,8 +699,14 @@ static void smb_host_apply_hits(void) {
         if(object->oInteractionSubtype&INT_SUBTYPE_HOLDABLE_NPC)continue;
         for(unsigned h=0;h<snapshot.hit_count;h++) {
             const SmbHit* hit=&snapshot.hit[h];if((hit->flags&16)||hit->damage<=0||hit->radius<=0||!isfinite(hit->radius))continue;
+            if((hit->source>>24)==0x73&&(pound||(type&(INTERACT_DOOR|INTERACT_WARP_DOOR))))continue;
             if(!pound&&!(type&target)&&!(hit->flags&1))continue;
-            int already=0;for(int v=0;v<8;v++)if(smb_victims[i][v]==hit->source)already=1;
+            int already=0,slot=-1;
+            for(int v=0;v<8;v++)if(smb_victims[i][v]==hit->source){
+                slot=v;
+                already=!(hit->flags&1)||!hit->rehit||smb_attack_clock-smb_item_contact_tick[i][v]<hit->rehit;
+                break;
+            }
             struct Object bounds;
             const struct Object* volume=object;
             if(pound&&(object->behavior==segmented_to_virtual(bhvWoodenPost)||object->hitboxRadius<=0||object->hitboxHeight<=0)) {
@@ -566,7 +724,8 @@ static void smb_host_apply_hits(void) {
             }
             if(pound&&object->behavior==segmented_to_virtual(bhvWoodenPost)&&getenv("SMB_SMOKE")&&getenv("SMB_POST_TRACE"))fprintf(stderr,"SMB POST CAPSULE source=%u offset=%.1f start=%.1f,%.1f,%.1f end=%.1f,%.1f,%.1f radius=%.1f bounds=%.1f,%.1f touch=%d used=%d\n",hit->source,object->oWoodenPostOffsetY,hit->start[0]*10,hit->start[1]*10,hit->start[2]*10,hit->end[0]*10,hit->end[1]*10,hit->end[2]*10,hit->radius*10,volume->oPosY,volume->hitboxHeight,smb_touch(hit,volume),already);
             if(already||!(slab?smb_whomp_touch(hit,object):smb_touch(hit,volume)))continue;
-            smb_victims[i][smb_victim_cursor[i]++%8]=hit->source;
+            if(slot<0)slot=smb_victim_cursor[i]++%8;
+            smb_victims[i][slot]=hit->source;smb_item_contact_tick[i][slot]=smb_attack_clock;
             if(pound){smb_pound_until[i]=smb_attack_clock+3;fprintf(stderr,"SMB POUND HIT source=%u object=%u projectile=%d\n",hit->source,i,!!(hit->flags&1));}
             if(slab){
                 /* Feed a single hit through the native shake, coins, dialogue
@@ -612,7 +771,7 @@ static void smb_host_apply_hits(void) {
                     object->oVelY=fminf(18,4+.6f*hit->damage);
                 }
                 else object->oMoveAngleYaw=atan2s(hit->end[2]-hit->start[2],hit->end[0]-hit->start[0]);
-                if(embedded_impact) {
+                if(embedded_impact&&(hit->source>>24)!=0x73) {
                     float point[3]={object->oPosX*.1f,(object->oPosY+object->hitboxHeight*.5f)*.1f,object->oPosZ*.1f};
                     embedded_impact(hit->source,hit->index,point);
                 }

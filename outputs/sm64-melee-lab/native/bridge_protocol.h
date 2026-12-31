@@ -26,6 +26,8 @@ static inline int smb_slide_locomotion(unsigned motion) {
 #define SMB_SWIM_UP 0x10000u
 #define SMB_SWIM_DOWN 0x20000u
 #define SMB_PAD_BUTTONS 0xffffu
+#define SMB_JUMPS_SPENT 4u
+#define SMB_RENDER_DOOR (1u<<14)
 #define SMB_DOWN_ATTACK 1u
 #define SMB_WALL_KICK 2u
 #define SMB_INHALE_ACTIVE 16u
@@ -178,6 +180,7 @@ typedef struct {
 typedef struct {
     float vertices[9],normal[3];uint32_t type,flags;
 } SmbSurface;
+typedef struct {float x,y,z;int16_t yaw;uint16_t valid;} SmbDeckPose;
 /* Royale's outline samples up to five pixels beyond each tile. */
 #define SMB_RENDER_ROYALE_RIM (1u<<13)
 #define SMB_ROYALE_GUTTER 6u

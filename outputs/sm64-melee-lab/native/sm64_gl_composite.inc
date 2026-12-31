@@ -1,6 +1,16 @@
 #include "sm64_record_capture.inc"
 #include "bridge_protocol.h"
 #include "sm64_royale.h"
+/* Match the damage tick and stop immediately on re-entry or stock loss. */
+static float smb_ring_pulse(unsigned seat) {
+    const RoyaleFighter* f=&royale.p[seat];
+    unsigned age=royale.tick-f->storm_flash;
+    if(royale.state!=R_FIGHT||royale.reward||!(royale.alive&(1u<<seat))||
+       (royale.platforms&(1u<<seat))||f->respawn||f->hp<=0||!f->storm_flash||age>=10||
+       hypotf(f->xyz[0]-royale.center[0],f->xyz[2]-royale.center[2])<=royale.radius)return 0;
+    return 1-age*.1f;
+}
+
 /* The boundary belongs to the scenery. Test it against the stage, then
  * composite every fighter over it without putting the wall in the depth buffer. */
 void smb_gl_stage_marks(const SmbRender* request,const float (*shadow)[6],int count) {
@@ -74,29 +84,29 @@ void smb_gl_stage_marks(const SmbRender* request,const float (*shadow)[6],int co
         }
         glEnd();
     }
-    // Faint reference marks keep the boundary visible across stacked floors.
-    int count_ticks=royale.radius>200?40:royale.radius>70?20:10;
-    int tiers=royale.mode==R_COURSE?10:0;
-    glBegin(GL_QUADS);
-    for(int j=0;j<segments;j+=segments/count_ticks){
-        float x=edge[j][0],z=edge[j][1];
-        float dx=(z-royale.center[2])*.65f/fmaxf(1,royale.radius);
-        float dz=(royale.center[0]-x)*.65f/fmaxf(1,royale.radius);
-        for(int h=-tiers;h<=tiers;h++){
-            float y=plane+36*h;
-            glColor4f(.48f,.18f,1,.04f);glVertex3f(x-dx,y-8,z-dz);glVertex3f(x+dx,y-8,z+dz);
-            glColor4f(.88f,.62f,1,h?.20f:.65f);glVertex3f(x+dx,y+7,z+dz);glVertex3f(x-dx,y+7,z-dz);
+    // A continuous, feathered inner rim stays legible at steep angles.
+    // The luminous outer edge remains at the exact damage threshold.
+    if(royale.mode==R_ARENA){
+        float inset=fminf(5.f,royale.radius*.05f)/fmaxf(1.f,royale.radius);
+        glBegin(GL_TRIANGLE_STRIP);
+        for(int i=0;i<=segments;i++){
+            const float* p=edge[i%segments];
+            glColor4f(.82f,.60f,1,.66f);
+            glVertex3f(p[0],plane+.55f,p[1]);
+            glColor4f(.45f,.12f,1,0);
+            glVertex3f(p[0]+(royale.center[0]-p[0])*inset,plane+.55f,
+                       p[1]+(royale.center[2]-p[1])*inset);
         }
+        glEnd();
     }
-    glEnd();
 
     /* A brief violet pulse at the fighter's feet marks each damage tick.
      * Render it with the stage marks so terrain can occlude it. */
     for(unsigned seat=0;seat<8;seat++){
         const RoyaleFighter* fighter=&royale.p[seat];
-        unsigned elapsed=royale.tick-fighter->storm_flash;
-        if(!(royale.alive&(1u<<seat))||!fighter->storm_flash||elapsed>=10)continue;
-        float progress=elapsed*.1f;
+        float pulse=smb_ring_pulse(seat);
+        if(pulse<=0)continue;
+        float progress=1-pulse;
         float radius=4+progress*8;
         float opacity=.48f*(1-progress);
         const float* p=fighter->xyz;
@@ -147,7 +157,7 @@ retry_shader:;
             "#define result gl_FragColor\nvec4 transmit;\n";
         const char* vertex="varying vec2 uv;void main(){gl_Position=gl_Vertex;uv=gl_MultiTexCoord0.xy;}";
         const char* fragment="uniform sampler2D rgbaTex;uniform sampler2D depthTex;uniform sampler2D transmissionTex;uniform sampler2D backgroundTex;uniform int refractionReady;uniform vec4 texelBounds;uniform int layer;varying vec2 uv;"
-            "uniform vec3 tint[8];uniform vec2 edgeStep;"
+            "uniform float ringPulse[8];uniform vec3 tint[8];uniform vec2 edgeStep;"
             "float solid(vec2 p){vec3 t=texture2D(transmissionTex,p).rgb;"
             " return max(t.r,max(t.g,t.b))<0.001?texture2D(depthTex,p).r:0.0;}"
             "void main(){vec2 st=clamp(uv,texelBounds.xy,texelBounds.zw);"
@@ -162,9 +172,13 @@ retry_shader:;
             " float z=texture2D(depthTex,q).r;if(z>0.00001)hits+=1.0;if(z>d){d=z;owner=id;}}"
             " if(owner==0||d<0.00001)discard;"
             " gl_FragDepth=max(0.0,1.0-d-min(0.00012,d*0.003));result=vec4(tint[owner-1],0.86*smoothstep(0.0,3.0,hits));return;}"
-            "vec3 t=texture2D(transmissionTex,st).rgb;"
+            "vec4 pixel=texture2D(transmissionTex,st);vec3 t=pixel.rgb;"
             "if(layer==3&&max(max(t.r,t.g),t.b)>0.001)discard;"
-            "vec4 c=texture2D(rgbaTex,st);if(c.a< -0.01){if(layer==3||refractionReady==0)discard;float coverage=clamp(-c.a,0.0,1.0);vec2 refr=c.rg/coverage;t=mix(vec3(1.0),t,0.58);coverage*=0.58;c=vec4(texture2D(backgroundTex,clamp(vec2(refr.x,1.0-refr.y),vec2(0.0),vec2(1.0))).rgb*coverage,0.0);}if(max(max(abs(c.r),abs(c.g)),abs(c.b))<0.00001&&min(min(t.r,t.g),t.b)>0.99999)discard;gl_FragDepth=1.0-texture2D(depthTex,st).r;if(layer==5){result=vec4(max(c.rgb,vec3(0.0)),0.0);transmit=vec4(t,1.0);return;}result=layer==0?vec4(t,1.0):layer==1?vec4(max(-c.rgb,vec3(0.0)),0.0):vec4(max(c.rgb,vec3(0.0)),0.0);}";
+            "vec4 c=texture2D(rgbaTex,st);if(c.a< -0.01){if(layer==3||refractionReady==0)discard;float coverage=clamp(-c.a,0.0,1.0);vec2 refr=c.rg/coverage;t=mix(vec3(1.0),t,0.58);coverage*=0.58;c=vec4(texture2D(backgroundTex,clamp(vec2(refr.x,1.0-refr.y),vec2(0.0),vec2(1.0))).rgb*coverage,0.0);}if(max(max(abs(c.r),abs(c.g)),abs(c.b))<0.00001&&min(min(t.r,t.g),t.b)>0.99999)discard;float fxZ=texture2D(depthTex,st).r;gl_FragDepth=max(0.0,1.0-fxZ-((layer!=3&&c.a>=0.0)?smoothstep(0.0,0.18,max(t.r,max(t.g,t.b)))*min(0.0004,fxZ*0.06):0.0));"
+            "int seat=int(pixel.a*255.0+0.5);"
+            "if(seat>=1&&seat<=8&&max(t.r,max(t.g,t.b))<0.001)"
+            " c.rgb=mix(c.rgb,vec3(1.0,0.035,0.025),0.62*ringPulse[seat-1]);"
+            "if(layer==5){result=vec4(max(c.rgb,vec3(0.0)),0.0);transmit=vec4(t,1.0);return;}result=layer==0?vec4(t,1.0):layer==1?vec4(max(-c.rgb,vec3(0.0)),0.0):vec4(max(c.rgb,vec3(0.0)),0.0);}";
         GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
         const char* vsrc[]={version,vertex},*fsrc[]={version,outputs,fragment};
         glShaderSource(vs,2,vsrc,NULL);glCompileShader(vs);glShaderSource(fs,3,fsrc,NULL);glCompileShader(fs);
@@ -267,6 +281,10 @@ retry_shader:;
     unsigned surface_w=region?region->surface_width:w,surface_h=region?region->surface_height:h;
     int outline=!overlay&&(royale.state==R_INTRO||royale.state==R_FIGHT||royale.state==R_BOSS);
     int rim_left=surface_w,rim_right=0,rim_bottom=surface_h,rim_top=0;
+    GLfloat pulses[8]={0};
+    if(outline&&royale.state==R_FIGHT)
+        for(unsigned i=0;i<8;i++)pulses[i]=smb_ring_pulse(i);
+    glUniform1fv(glGetUniformLocation(program,"ringPulse[0]"),8,pulses);
     if(outline){
         static const GLfloat palette[8][3]={
             {1,.18f,.23f},{.19f,.52f,1},{1,.76f,.12f},{.12f,.95f,.43f},
@@ -304,7 +322,7 @@ retry_shader:;
     /* Place the rim on the depth-tested backdrop. The transmission pass
      * then attenuates it by the smoke opacity before adding the effect's
      * own color. Drawing the rim last painted it over foreground particles. */
-    int draw_rim=outline&&rim_right>rim_left&&rim_top>rim_bottom;
+    int draw_rim=outline&&royale.mode!=R_ARENA&&rim_right>rim_left&&rim_top>rim_bottom;
     /* Dual-source blend gives color + transmission * scene in one pass.
      * Keep the ordered passes for subtractive effects and legacy drivers. */
     int positive=region&&region->tile_count&&(region->tiles[0].padding&0x80000000u);
@@ -387,6 +405,20 @@ void smb_gl_composite_cached(unsigned w,unsigned h,int overlay) {
 void smb_host_render_hud(void);
 unsigned smb_host_title_frames(void);
 void smb_gl_capture_frame(void) {
+    if(getenv("SMB_SMOKE")&&getenv("SMB_END_REPLAY")){
+        extern int smb_end_record(void);
+        static FILE* movie;static unsigned count;
+        if(smb_end_record()){
+            GLint vp[4];glGetIntegerv(GL_VIEWPORT,vp);
+            if(!movie){movie=fopen(getenv("SMB_END_REPLAY"),"wb");fprintf(stderr,"ENDING capture=%dx%d\n",vp[2],vp[3]);}
+            if(movie){
+                static unsigned char pixels[960*540*4];
+                glReadPixels(0,0,960,540,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+                fwrite(pixels,1,sizeof pixels,movie);
+                if(++count%300==0)fprintf(stderr,"ENDING frame=%u\n",count);
+            }
+        }
+    }
     unsigned title_limit=60;
     if(getenv("SMB_SMOKE")&&getenv("SMB_TITLE_PREVIEW_FRAMES")){unsigned n=(unsigned)atoi(getenv("SMB_TITLE_PREVIEW_FRAMES"));if(n>=60&&n<=1200)title_limit=n;}
     if(getenv("SMB_SMOKE")&&getenv("SMB_TITLE_CLOSE_TEST")&&smb_host_title_frames()>=60){
@@ -423,6 +455,7 @@ void smb_gl_capture_frame(void) {
     if(getenv("SMB_SMOKE")&&getenv("SMB_SCENARIO")&&(!strcmp(getenv("SMB_SCENARIO"),"powerups")||getenv("SMB_CLOTH_TRACE"))&&getenv("SMB_SCENE_CAPTURE")) {
         extern unsigned smb_host_game_frames(void);unsigned frame=smb_host_game_frames();
         static unsigned captured;unsigned bit=frame==30?1:frame==60?2:frame==100?4:frame==140?8:frame==180?16:0;
+        if(getenv("SMB_RIDE_VIEW"))bit=frame>=10&&frame<=135&&frame%5==0?1u<<(frame/5):0;
         if(bit&&!(captured&bit)) {
             captured|=bit;GLint viewport[4];glGetIntegerv(GL_VIEWPORT,viewport);unsigned w=viewport[2],h=viewport[3];
             unsigned char* pixels=malloc((size_t)w*h*4);glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels);

@@ -1,4 +1,4 @@
-SUPER MELEE 64 COMMUNITY — 0.8.0-beta.1
+SUPER MELEE 64 COMMUNITY — 0.8.0-beta.2
 
 This source-only beta builds the game locally from your own game files. It
 includes the installer, original integration source and project artwork. No

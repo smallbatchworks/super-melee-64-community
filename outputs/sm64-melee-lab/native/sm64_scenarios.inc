@@ -75,6 +75,87 @@ static void smb_npc_follow_test(struct MarioState* m,SmbInput* cmd) {
 /* Scripted integration checks only; never enabled by the normal launcher. */
 static void smb_scenario(struct MarioState* m,SmbInput* cmd) {
     const char* test=getenv("SMB_SCENARIO");if(!test)return;
+    if(!strcmp(test,"loot-doors")&&getenv("SMB_SMOKE")){
+        extern void initiate_warp(s16,s16,s16,s32);
+        static int step,t;
+        static const int path[][3]={{LEVEL_CASTLE_GROUNDS,1,4},{LEVEL_CASTLE,1,0},
+            {LEVEL_CASTLE,2,0},{LEVEL_CASTLE,1,3},{LEVEL_CASTLE,3,0},{LEVEL_CASTLE,1,5},
+            {LEVEL_CASTLE_COURTYARD,1,1},{LEVEL_BOB,1,10}};
+        if(gCurrLevelNum!=path[step][0]||gCurrentArea->index!=path[step][1])return;
+        if(++t<(step?40:105))return;
+        fprintf(stderr,"DOOR step=%d level=%d area=%d count=%u id=%u owner=%u\n",step,gCurrLevelNum,gCurrentArea->index,snapshot.item_count,snapshot.item[0].id,snapshot.item[0].owner);
+        if(step==7){setenv("SMB_SMOKE_FRAMES","1",1);return;}
+        t=0;step++;initiate_warp(path[step][0],path[step][1],path[step][2],0);active=0;return;
+    }
+    if(!strcmp(test,"loot-tour")&&getenv("SMB_SMOKE")){
+        static int route=-1,limit,age,waiting;
+        if(route<0){route=atoi(getenv("SMB_TOUR_FIRST")?:"0");limit=atoi(getenv("SMB_TOUR_LAST")?:"26");}
+        if(route<0||route>26)return;
+        const SmbStageStart* dest=stage_starts+route;
+        if(gCurrLevelNum!=dest->level){
+            if(!waiting){extern void initiate_warp(s16,s16,s16,s32);initiate_warp(dest->level,dest->area,dest->node,0);active=0;waiting=1;}
+            return;
+        }
+        waiting=0;
+        if(gCurrLevelNum==LEVEL_RR&&getenv("SMB_RIDE_VIEW")){
+            cmd->stick_x=cmd->stick_y=0;cmd->buttons=0;
+            if(age==5||age==36||age==68){
+                float x=age==5?-5850:age==36?-5050:-5200;
+                float z=age<68?-50:-6110;
+                struct Surface* floor=NULL;
+                float y=find_floor(x,age==5?-990:age==36?810:3190,z,&floor);
+                fprintf(stderr,"RIDE start=%u y=%.1f\n",frames,y);
+                if(floor){m->pos[0]=x;m->pos[1]=y+12;m->pos[2]=z;active=0;cmd->flags=4;}
+            }
+            if(getenv("SMB_RIDE_HANG")&&age<68){
+                cmd->camera_yaw=3.14159f;
+                if(age==5||age==36){
+                    m->pos[0]=age==5?-5603:-4886;
+                    m->pos[1]=age==5?-1186:656;
+                    m->pos[2]=0;active=0;cmd->flags=4;
+                }
+                if(age%10==0)fprintf(stderr,"RIDE hang=%d motion=%u\n",age,snapshot.motion);
+            }
+            if(age>=68&&age<80){cmd->camera_yaw=0;cmd->stick_x=.45f;}
+            if(age==80||age==116)cmd->buttons=0x200;
+            if(age<138){age++;return;}
+        }
+        if(gCurrLevelNum==LEVEL_BITS&&getenv("SMB_RAMP_TEST")){
+            cmd->stick_x=.85f;cmd->stick_y=0;cmd->camera_yaw=0;cmd->buttons=0;
+            if(age==5||age==35){
+                m->pos[0]=age==5?-2500:2310;m->pos[1]=age==5?-4050:-3890;m->pos[2]=0;
+                active=0;cmd->flags|=4;
+            }
+            if(age==33)for(int i=0;i<OBJECT_POOL_CAPACITY;i++){
+                struct Object* box=&gObjectPool[i];
+                if((box->activeFlags&ACTIVE_FLAG_ACTIVE)&&box->behavior==segmented_to_virtual(bhvPushableMetalBox))
+                    fprintf(stderr,"RAMP box=%.1f\n",box->oPosX);
+            }
+        }
+        if(age==20&&(route==23||route==11||route==26)){
+            if(route==11){m->pos[0]=-4200;m->pos[2]=1450;}
+            if(route==23){m->pos[0]=420;m->pos[2]=850;set_mario_action(m,ACT_FREEFALL,0);}
+            struct Surface* base=NULL;
+            float ground=find_floor(m->pos[0],m->pos[1]+50,m->pos[2],&base);
+            fprintf(stderr,"TOUR dive floor=%.1f type=%d\n",ground,base?base->type:-1);
+            if(base){m->pos[1]=ground+200;m->vel[1]=0;active=0;cmd->flags|=4;}
+        }
+        if(++age==1)fprintf(stderr,"TOUR stage=%d level=%d\n",route,gCurrLevelNum);
+        if(age%15==0){
+            fprintf(stderr,"TOUR check=%d age=%d grounded=%u swim=%d count=%u pos=%.1f,%.1f,%.1f\n",route,age,snapshot.grounded,water_active,snapshot.item_count,snapshot.x,snapshot.y,snapshot.z);
+            for(unsigned j=0;j<snapshot.item_count;j++){
+                float* v=snapshot.item[j].position;
+                struct Surface* floor=NULL;
+                float y=find_floor(v[0]*10,v[1]*10+70,v[2]*10,&floor);
+                fprintf(stderr,"TOUR item=%u gap=%.1f vy=%.2f distance=%.1f\n",snapshot.item[j].kind,v[1]*10-y,snapshot.item[j].velocity[1],hypotf(v[0]-snapshot.x,v[2]-snapshot.z));
+            }
+        }
+        if(getenv("SMB_RAMP_TEST")?age>=165:(age>=120||(age>=90&&snapshot.item_count))){
+            if(route>=limit){fprintf(stderr,"TOUR COMPLETE\n");setenv("SMB_SMOKE_FRAMES","1",1);return;}
+            route++;age=0;
+        }
+        return;
+    }
     static int door_started,painting_started,last_level=-1;
     if(last_level!=gCurrLevelNum){last_level=gCurrLevelNum;fprintf(stderr,"SMB SCENARIO LEVEL name=%s level=%d frames=%u\n",test,gCurrLevelNum,frames);}
     if(!strcmp(test,"controls")||!strcmp(test,"controller"))return;
@@ -396,6 +477,7 @@ static void smb_scenario(struct MarioState* m,SmbInput* cmd) {
         if(!strcmp(test,"star")&&gCurrLevelNum==LEVEL_CASTLE&&m->numStars>0&&frames%30==0)fprintf(stderr,"SMB SCENARIO SAVE stars=%d flags=%x\n",m->numStars,save_file_get_star_flags(gCurrSaveFileNum-1,COURSE_BOB-1));
         if(gCurrLevelNum==LEVEL_CASTLE_GROUNDS) {
             static s16 yaw;
+            if(getenv("SMB_SMOKE")&&getenv("SMB_R_HELD_TEST")&&frames<110)return;
             if(!door_started)for(unsigned i=0;i<OBJECT_POOL_CAPACITY;i++) {
                 struct Object* o=&gObjectPool[i];
                 if(!(o->activeFlags&ACTIVE_FLAG_ACTIVE)||!(o->oInteractType&INTERACT_WARP_DOOR)||o->oPosY<0)continue;
@@ -488,6 +570,17 @@ static void smb_scenario(struct MarioState* m,SmbInput* cmd) {
             platform=spawn_object_abs_with_rot(gMarioObject,0,MODEL_NONE,smb_platform_behavior,(s16)m->pos[0],(s16)m->pos[1]+450,(s16)m->pos[2],0,0,0);platform->parentObj=platform;
         }
         if(frames==2) {m->pos[0]=platform->oPosX;m->pos[1]=platform->oPosY+21;m->pos[2]=platform->oPosZ;active=0;cmd->flags=4;}
+        if(getenv("SMB_PLATFORM_LOOT")&&getenv("SMB_SMOKE")&&embedded_royale){
+            if(frames==7){
+                SmbRoyaleFrame loot={0};loot.tick=frames+1;loot.drop=12;
+                loot.drop_pos[0]=platform->oPosX*.1f+14;loot.drop_pos[1]=platform->oPosY*.1f+2;
+                loot.drop_pos[2]=platform->oPosZ*.1f;embedded_royale(&loot);
+            }
+            if(frames%10==0&&snapshot.item_count){
+                float* p=snapshot.item[0].position;
+                fprintf(stderr,"DECK t=%u radius=%.2f y=%.2f\n",frames,hypotf(p[0]*10-platform->oPosX+platform->oVelX,p[2]*10-platform->oPosZ+platform->oVelZ),p[1]*10-platform->oPosY+platform->oVelY);
+            }
+        }
         if(frames==45) {
             s16 yaw=platform->oFaceAngleYaw;
             m->pos[0]=platform->oPosX+coss(yaw)*300;m->pos[2]=platform->oPosZ-sins(yaw)*300;m->pos[1]=platform->oPosY+20-70;

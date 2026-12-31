@@ -174,6 +174,14 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     }
     CloseHandle(output);CloseHandle(input);
     CloseHandle(process.hThread);
+    if(!check && !GetEnvironmentVariableW(L"SMB_DISABLE_UPDATE_CHECK",nullptr,0)){
+        std::wstring python=root+L"/work/update-runtime/python.exe";
+        std::wstring args=quote(python)+L" -I "+quote(root+L"/outputs/sm64-melee-lab/release/community_update.py")+L" "+std::to_wstring(process.dwProcessId);
+        STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION child{};
+        if(CreateProcessW(python.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&child)){
+            CloseHandle(child.hThread);CloseHandle(child.hProcess);
+        }
+    }
     WaitForSingleObject(process.hProcess,INFINITE);
     DWORD result=1;GetExitCodeProcess(process.hProcess,&result);CloseHandle(process.hProcess);return int(result);
 }

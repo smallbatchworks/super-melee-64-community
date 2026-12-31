@@ -67,6 +67,8 @@ static void smb_host_actor_water(struct MarioState* m,const SmbInput* command) {
             wet=!!(command->flags&SMB_ENV_WATER);water=command->water_level*10;
             flags=SMB_ENV_CAP_MANAGED|((m->flags&MARIO_METAL_CAP)?SMB_ENV_METAL:0);
         } else if(!seat)flags=SMB_ENV_CAP_MANAGED|((m->flags&MARIO_METAL_CAP)?SMB_ENV_METAL:0);
+        smb_course_wind(seat,sub,&actor,!wet&&active&&!royale.state&&!character_menu_open&&
+                        !(command->flags&(1|SMB_ENV_HOSTED))&&!smb_attached()&&m->health>=0x100);
         sample->wet=wet;
         if(wet)flags|=SMB_ENV_WATER;
         embedded_actor_environment(seat,sub,flags,water> -10000?water*.1f:0);

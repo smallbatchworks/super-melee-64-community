@@ -1,6 +1,6 @@
 # Apple Silicon playtest · Community 0.8.0 beta 1
 
-**[Get the Mac preview](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.8.0-beta.1)** · [Install guide](https://github.com/smallbatchworks/super-melee-64-community#install-the-macos-preview) · [Share results](https://github.com/smallbatchworks/super-melee-64-community/discussions/1)
+**[Get the Mac preview](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.8.0-beta.2)** · [Install guide](https://github.com/smallbatchworks/super-melee-64-community#install-the-macos-preview) · [Share results](https://github.com/smallbatchworks/super-melee-64-community/discussions/1)
 
 Use macOS 15 or later on an Apple Silicon Mac. Start with the installed **Super Melee 64 Community** app. Use your own US SM64 ROM and USA Rev 2 Melee disc image during setup. Back up saves before updating. No developer access is needed to play.
 

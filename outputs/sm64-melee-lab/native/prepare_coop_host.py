@@ -132,6 +132,7 @@ def gameplay_hooks():
     save('src/game/mario_misc.c',castle_mirror_source(original('src/game/mario_misc.c'),coop=True))
     # Each hook is restricted to the owning local fighter. Remote Mario
     # bookkeeping remains Coop Deluxe's authoritative network presentation.
+    save('src/game/save_file.c',fighter_cap_flags(original('src/game/save_file.c')))
     source=original('src/game/interaction.c')
     source='int smb_host_owns_collision(void);\nint smb_host_shielded(void);\nint smb_host_shell_mount(void);\nfloat smb_host_death_clearance(void);\nstruct MarioState;\nvoid smb_host_coin(struct MarioState*,int);\n'+source
     source=replace(source,'u32 take_damage_and_knock_back(struct MarioState *m, struct Object *o) {','u32 take_damage_and_knock_back(struct MarioState *m, struct Object *o) {\n    if(m&&m->playerIndex==0&&smb_host_shielded())return FALSE;')
@@ -239,7 +240,20 @@ def bowser_fire_source(source):
             'int smb_host_fire_contact(struct MarioState*, struct Object*);\n'+source)
 
 
+def fighter_cap_flags(source):
+    if 'smb_fighter_has_fixed_cap' in source:
+        return source
+    pos=source.index('return gSaveBuffer.files',source.index('u32 save_file_get_flags(void)'))
+    end=source.index(';',pos)
+    return ('int smb_fighter_has_fixed_cap(void);\n'+source[:end]+
+            ' & (smb_fighter_has_fixed_cap() ? ~(SAVE_FLAG_CAP_ON_GROUND | SAVE_FLAG_CAP_ON_KLEPTO | SAVE_FLAG_CAP_ON_UKIKI | SAVE_FLAG_CAP_ON_MR_BLIZZARD) : ~0u)'+source[end:])
+
 def cap_pickup_source(source):
+    if 'smb_fighter_has_fixed_cap' not in source:
+        source='int smb_fighter_has_fixed_cap(void);\n'+source
+        for signature,result in [('void mario_blow_off_cap(',''),('u32 mario_lose_cap_to_enemy(',' 0'),('void mario_retrieve_cap(','')]:
+            start=source.index('{',source.index(signature))+1
+            source=source[:start]+'\n    if(smb_fighter_has_fixed_cap())return'+result+';'+source[start:]
     if 'smb_host_pickup_metal' in source:
         return source.replace('smb_host_pickup_metal','smb_host_pickup_cap')
     if 'smb_host_pickup_cap' in source:
@@ -362,6 +376,9 @@ int smb_djui_playerlist_probe(int action) {
     return (gDjuiPlayerList&&gDjuiPlayerList->base.visible?1:0)|(gAttemptingToOpenPlayerlist?2:0);
 }
 '''
+    # The local Royale HUD has no chat recipient. Don't focus the hidden chat input.
+    source='int smb_royale_owns_caps(void);\n'+source.replace(
+        'if (pressChat && !gDjuiConsoleFocus)', 'if (pressChat && !gDjuiConsoleFocus && !smb_royale_owns_caps())')
     save('src/pc/djui/djui_interactable.c',source)
     source=original('src/pc/djui/djui.c')
     source='void smb_djui_playerlist_gate(void);\n'+source
@@ -571,7 +588,7 @@ void controller_mouse_read_window(void) {''')
                  * this frame's graph traversal returns. */
                 static struct GraphNodeShadow shadow={.shadowScale=100,.shadowSolidity=0xB4,.shadowType=SHADOW_CIRCLE_FIGHTER};
                 struct GraphNodeObject* previous=gCurGraphNodeObject;u8 animation=gCurAnimEnabled;
-                gCurGraphNodeObject=(struct GraphNodeObject*)node;gCurAnimEnabled=0;geo_process_shadow(&shadow);
+                gCurGraphNodeObject=(struct GraphNodeObject*)node;gCurAnimEnabled=0;extern int smb_show_proxy_shadow(void);if(smb_show_proxy_shadow())geo_process_shadow(&shadow);
                 gCurGraphNodeObject=previous;gCurAnimEnabled=animation;
             } else if (!smb_coop_hidden(node)&&node->header.gfx.sharedChild != NULL) {''')
     source=source.replace('Gfx* smb_host_display_list(void);','''Gfx* smb_host_display_list(void);

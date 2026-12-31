@@ -7,7 +7,17 @@ def fighter_shadow_sources(read):
     files[header]=text
     name='src/game/shadow.c'
     text=read(name)
+    def guard_void(src):
+        # Retain a little more tolerance for the interpolated moving floor.
+        src=src.replace('smb_fighter_shadow ? 73.0f','smb_fighter_shadow ? 48.0f').replace('smb_fighter_shadow ? 63.0f','smb_fighter_shadow ? 48.0f')
+        src=src.replace('yPosVtx = expected + 3.0f;', 'yPosVtx = expected + 5.0f;')
+        needle='    if (pfloor != NULL) {'
+        guard='    if (smb_fighter_shadow && (!pfloor || pfloor->type == SURFACE_DEATH_PLANE)) return NULL;'
+        if guard in src:return src
+        i=src.index(needle,src.index('create_shadow_below_xyz_internal'))
+        return src[:i]+guard+'\n'+src[i:]
     if 'smb_fighter_shadow' in text:
+        text=guard_void(text)
         files[name]=text
         return files
     init='s8 init_shadow(struct Shadow *s,'
@@ -57,7 +67,7 @@ Gfx *create_shadow_below_xyz(f32 xPos, f32 yPos, f32 zPos, s16 shadowScale,
     return shadow;
 }
 '''
-    files[name]=text
+    files[name]=guard_void(text)
     return files
 
 

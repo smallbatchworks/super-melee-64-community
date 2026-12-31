@@ -50,7 +50,13 @@ int smb_embed_npc(unsigned slot,const float* position,SmbNpc* state) {
         if(!sub&&Player_GetPlayerSlotType(slot)==Gm_PKind_Cpu)fighter->cpu.kind=4;
         if(smb_battle.active){
             fighter->stamina_dead=fighter->x2224_b3=false;
+            // The stamina KO tint lives in x408, independent of damage.
+            ftCo_800C0074(fighter);
+            fighter->invisible=false;fighter->x221E_b5=false;
             fighter->dmg.x1830_percent=0;
+            fighter->dmg.x1838_percentTemp=0;
+            fighter->dmg.kb_applied=0;
+            fighter->xF4_ground_attacker_shield_kb_vel=0;
             fighter->dmg.x1868_source=NULL;
         }
         m3d_ExitLocal(fighter);fighter->cur_pos=(Vec3){position[0]+sub*4,position[1],position[2]};
@@ -61,6 +67,10 @@ int smb_embed_npc(unsigned slot,const float* position,SmbNpc* state) {
         fighter->coll_data.floor.index=-1;fighter->coll_data.env_flags=0;
         ftCommon_8007D5D4(fighter);ftCo_Fall_Enter(entity);fighter->self_vel.y=-.1f;
         m3d_SetLane(fighter,1,0);HSD_JObjSetTranslate(entity->hsd_obj,&fighter->cur_pos);
+        if(smb_battle.active&&getenv("SMB_SMOKE")&&getenv("SMB_R_STOCKS"))
+            fprintf(stderr,"SMB STOCK RESET seat=%u sub=%u percent=%.1f kb=%.2f velocity=%.2f tint=%d\n",
+                    slot,sub,fighter->dmg.x1830_percent,fighter->dmg.kb_applied,
+                    hypotf(fighter->x8c_kb_vel.x,fighter->x8c_kb_vel.y),fighter->x408.x28_colanim.i);
         fprintf(stderr,"SMB NPC SPAWN slot=%u sub=%u kind=%d level=%d x=%.2f y=%.2f z=%.2f\n",slot,sub,fighter->kind,fighter->cpu.level,position[0],position[1],position[2]);
     }
     memset(state,0,sizeof *state);state->kind=fp->kind;state->motion=fp->motion_id;state->level=fp->cpu.level;
@@ -259,6 +269,22 @@ void smb_royale_drive(Fighter* fp){
     }
     int special=jump&&press[i].special;
     if(!m3d_CpuTravelPad(fp,&goal,jump&&!special,true))return;
+    /* TravelPad bases its sign on the current lane. Near a right-angle
+     * corner the native combat aim can cross zero every frame, repeatedly
+     * dashing past the same waypoint. Align only accepted travel commands. */
+    if(!swim&&fp->ground_or_air==GA_Ground&&!jump&&!(cmd->flags&SMB_CPU_COURSE_STRIKE)){
+        float dx=goal.x-fp->cur_pos.x,dz=goal.z-fp->cur_pos.z,d=hypotf(dx,dz);
+        float lx,lz;
+        if(d>1&&m3d_GetLane(fp,&lx,&lz)){
+            float sign=dx*lx+dz*lz<0?-1.f:1.f;
+            float a=atan2f(sign*(dz*lx-dx*lz),sign*(dx*lx+dz*lz));
+            float turn=fminf(.24f,fmaxf(-.24f,a));
+            m3d_SetLane(fp,lx*cosf(turn)-lz*sinf(turn),lz*cosf(turn)+lx*sinf(turn));
+            float power=fminf(1.f,fmaxf(0,(d-3.f)/13.f));
+            if(fabsf(a)>1.f)power*=.42f;
+            fp->cpu.lstick.x=(int)(sign*127*power);
+        }
+    }
     if(swim&&(cmd->flags&SMB_CPU_COURSE_STRIKE)){
         float range=hypotf(goal.x-fp->cur_pos.x,goal.z-fp->cur_pos.z);
         if(range<13)fp->cpu.lstick.x/=3;
@@ -350,14 +376,14 @@ static void smb_battle_caps(unsigned seat,unsigned metal,unsigned vanish,int cle
 /* The donor's VS random item table is disabled. Queue the contents on
  * the actual release frame, then spawn outside the item callback. */
 static struct {Vec3 pos;float scatter;unsigned left,expiry,phase;} smb_boxes[16];
-int smb_box_enabled(void){return smb_battle.active&&smb_battle.container_mask!=0;}
+int smb_box_enabled(void){return smb_battle.container_mask!=0;}
 void smb_box_open(void* object){
     Item* item=((HSD_GObj*)object)->user_data;
     if(!item||smb_battle.results)return;
     for(int i=0;i<16;i++)if(!smb_boxes[i].left){
         smb_boxes[i].pos=item->pos;
         smb_boxes[i].scatter=item->kind==It_Kind_Kusudama?fminf(1,fmaxf(0,item->xC9C*.01f)):1;
-        smb_boxes[i].left=item->kind==It_Kind_Kusudama?4:2;
+        smb_boxes[i].left=item->kind==It_Kind_Capsule?1:item->kind==It_Kind_Kusudama?4:2;
         smb_boxes[i].expiry=smb_battle.tick+90;
         smb_boxes[i].phase=smb_battle.tick%19;
         if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB OPEN kind=%d count=%u pos=%.1f,%.1f,%.1f\n",
@@ -398,11 +424,12 @@ static void smb_battle_drop(SmbRoyaleFrame* f){
     if(id<0||id>=35||m3d_ItemDropKind(id)<0)return;
     SpawnItem spawn={0};
     spawn.kind=id;
-    spawn.pos=spawn.prev_pos=(Vec3){f->drop_pos[0],f->drop_pos[1]+18,f->drop_pos[2]};
+    spawn.pos=spawn.prev_pos=(Vec3){f->drop_pos[0],f->drop_pos[1]+(f->active?18:12),f->drop_pos[2]};
     spawn.facing_dir=1;
     spawn.x44_flag.x0.b0=1;
     HSD_GObj* g=Item_80268B18(&spawn);
     if(g){
+        if(!f->active)((Item*)g->user_data)->x40_vel=(Vec3){0};
         m3d_ItemDropped(g,id);
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_CARRY")&&(id==1||id==4)){
             extern void ftCo_80096D9C(Fighter_GObj*);
@@ -433,9 +460,10 @@ static void smb_battle_drop(SmbRoyaleFrame* f){
             if(actor&&(f->alive&(1u<<(f->tick%8))))ftpickupitem_8009447C(actor,g);
         }
         const char* held_test=getenv("SMB_SMOKE")?getenv("SMB_R_HELD_TEST"):NULL;
-        if(held_test&&f->tick==214&&id==atoi(held_test)){
+        if(held_test&&(f->active?f->tick==214:1)&&id==atoi(held_test)){
             HSD_GObj* actor=Player_GetEntity(0);
-            if(actor&&!((Fighter*)actor->user_data)->item_gobj)
+            if(actor&&!f->active&&id==It_Kind_RabbitC){ftpickupitem_800948A8(actor,g);ftCommon_8007FA58(actor,g);}
+            else if(actor&&!((Fighter*)actor->user_data)->item_gobj)
                 ftpickupitem_800948A8(actor,g);
         }
         if(getenv("SMB_SMOKE")&&getenv("SMB_R_BAT")&&id==11&&f->tick>=215&&f->tick<219)
@@ -541,8 +569,12 @@ static void smb_red_deck(const SmbRoyaleFrame* f){
         pos.y=core?fmaxf(pos.y+14,plane+10):pos.y+14;
         if(!m3d_DelfinoFloor(&pos,&floor))continue;
         if(core&&fabsf(floor.y-plane)>10)continue;
-        float dy=floor.y-fp->cur_pos.y;
+        float dy=floor.y-(fp->cur_pos.y+fp->coll_data.ecb.bottom.y);
         if(dy>14&&!core)continue;
+        if(fp->ground_or_air==GA_Air){
+            if(dy<=.25f)continue;
+            dy+=.5f; /* Enter the next landing sweep above the tilted deck. */
+        }
         if(dy>14&&getenv("SMB_SMOKE"))
             fprintf(stderr,"SMB RED DECK catch seat=%d sub=%d dy=%.2f tick=%u\n",i,sub,dy,f->tick);
         if(dy< -9||(dy<=0&&fp->ground_or_air!=GA_Ground)||fabsf(dy)<.02f)continue;
@@ -573,11 +605,28 @@ static void smb_red_deck(const SmbRoyaleFrame* f){
 }
 int smb_embed_royale(SmbRoyaleFrame* f) {
     static unsigned retire[SMB_ROYALE_SEATS];
+    /* Inactive frames with a clock deliver Adventure loot only.
+     * Never switch on Royale combat, teams or HUD for these frames. */
+    if(f&&!f->active&&f->tick&&!smb_battle.active){
+        if(!f->container_mask)memset(smb_boxes,0,sizeof smb_boxes);
+        smb_box_release(f);
+        smb_battle.tick=f->tick;
+        smb_battle.container_mask=f->container_mask;
+        if(f->drop)smb_battle_drop(f);
+        return 0;
+    }
     if(f)smb_royale_platform_update(f);
     if(!f)return -1;
     smb_beam_voices(f);
     if(!f->active||f->results||f->freeze)__atomic_store_n(&smb_clap_request,-1,__ATOMIC_RELAXED);
     int new_tick=f->tick!=smb_battle.tick;
+    if(new_tick&&f->active&&f->tick==205&&getenv("SMB_SMOKE")&&getenv("SMB_R_STAR_CHECK")){
+        extern void ftColl_8007B7FC(Fighter*,int);
+        for(unsigned seat=0;seat<8;seat++)if(f->alive&(1u<<seat)){
+            HSD_GObj* g=Player_GetEntityAtIndex(seat,0);
+            if(g)ftColl_8007B7FC(g->user_data,200);
+        }
+    }
     if(new_tick&&f->active&&f->arena_mode==2&&!f->freeze&&!f->results)smb_red_deck(f);
     unsigned prior_hidden=smb_arena_hidden;
     smb_arena_hidden=0;
@@ -611,6 +660,7 @@ int smb_embed_royale(SmbRoyaleFrame* f) {
         return 0;
     }
     if(!smb_battle.active) {
+        memset(smb_boxes,0,sizeof smb_boxes);
         for(int i=4;i<SMB_ROYALE_SEATS;i++)if(Player_GetEntity(i))return -2;
         smb_embed_encounter(0,NULL);
     }
@@ -674,7 +724,7 @@ int smb_embed_royale(SmbRoyaleFrame* f) {
                     if(prev->id==s->id&&prev->kind==SMB_BURST)old=1;
                 }
                 if(!old){
-                    Vec3 p={s->to[0],s->to[1],s->to[2]};
+                    Vec3 p={s->to[0],s->to[1]+3,s->to[2]};
                     efSync_Spawn(0x42d,NULL,&p);
                     efSync_Spawn(0x407,NULL,&p);
                     lbAudioAx_800237A8(117,110,64);
@@ -691,15 +741,20 @@ int smb_embed_royale(SmbRoyaleFrame* f) {
          * simulation runs twice per host frame. */
         if(f->tick!=smb_battle.tick&&f->hand_fx[i]){
             unsigned sound=f->hand_fx[i]&0xfffff,fx=f->hand_fx[i]>>20;
-            int clap=!i&&f->hand_clip[i]==8&&fx==0x22f;
-            int played=sound?lbAudioAx_800237A8(sound,clap?62:110,clap?64:i?82:46):-1;
+            int clap=!i&&sound==225&&fx==0x22f;
+            int played=sound?lbAudioAx_800237A8(sound,clap?98:110,clap?64:i?82:46):-1;
             if(clap&&!f->freeze&&!f->results){
                 __atomic_store_n(&smb_clap_request,1,__ATOMIC_RELAXED);
                 if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB CLAP tick=%u voice=%d\n",f->tick,played);
             }
             if(fx){
                 const SmbArenaHand* hand=&f->hands[i];
-                Vec3 p={hand->pos[0],hand->floor+1,hand->pos[2]};
+                Vec3 p={hand->pos[0],hand->floor+2,hand->pos[2]};
+                if(fx==0x42d||fx==0x233||clap)p.y=hand->pos[1];
+                if(fx==0x3f8){
+                    float side=((unsigned)f->hand_phase[i]/24)%2?4.f:-4.f;
+                    p.x+=side*cosf(hand->yaw);p.z-=side*sinf(hand->yaw);
+                }
                 if((f->hand_clip[i]==30&&fx==0x40c)||(f->hand_clip[i]==1&&fx==0x219)){
                     float dx=p.x-smb_battle.hands[i].pos[0],dz=p.z-smb_battle.hands[i].pos[2];
                     float len=hypotf(dx,dz);
@@ -941,7 +996,8 @@ int smb_embed_royale(SmbRoyaleFrame* f) {
         int voice=lbAudioAx_800237A8(0xC355,127,64);
         fprintf(stderr,"SMB ROYALE winner phrase=%d\n",voice);
     } else if(f->cue>=40&&f->cue<44){
-        lbAudioAx_80023870(0x7C859+f->cue-40,117,64,0x19);
+        int voice=lbAudioAx_80023870(0x7C859+f->cue-40,117,64,0x19);
+        if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB PLAYER CALL number=%u voice=%d\n",f->cue-39,voice);
     } else if(f->cue>=20&&f->cue<28){
         unsigned name=Player_GetPlayerCharacter(f->cue-20);
         int sound=name<27?smb_fighter_calls[name]:SMB_BONUS_CALL;

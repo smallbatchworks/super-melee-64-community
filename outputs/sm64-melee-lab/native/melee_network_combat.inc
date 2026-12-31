@@ -117,7 +117,7 @@ int smb_embed_net_hits(unsigned peer,const SmbHit* hits,unsigned count) {
         if(seat>3&&!smb_native_grab_borrowed(seat,sub))continue;
         if(peer>15&&seat>0&&seat<4)continue; /* Same-team campaign CPUs do not fight. */
         HSD_GObj* object=Player_GetEntityAtIndex(seat,sub);if(!object)continue;
-        Fighter* fp=object->user_data;if(fp->is_sleeping||smb_native_remote_controlled(fp)||fp->stamina_dead||fp->x1988||fp->x198C)continue;
+        Fighter* fp=object->user_data;if(fp->is_sleeping||smb_native_remote_controlled(fp)||fp->stamina_dead||fp->x221D_b6||fp->x1988||fp->x198C)continue;
         const SmbHit* best=NULL;Fighter* best_attacker=attacker;
         for(unsigned h=0;h<count;h++) {
             const SmbHit* hit=&hits[h];if(!smb_net_hit_valid(hit)||smb_net_seen(peer,seat,sub,hit,0)||!smb_net_touches(fp,hit))continue;

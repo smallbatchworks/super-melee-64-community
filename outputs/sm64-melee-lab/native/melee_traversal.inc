@@ -187,8 +187,15 @@ static struct {
     float rate,bonus;
     int frames,held;
 } bat_charge[SMB_ROYALE_SEATS][2];
+#include <melee/ft/kinds/ftCaptain/forward.h>
+/* Falcon can chain into a second bat animation while holding A.
+ * Only his family uses this index for a bat. Keep one charge per swing. */
+static int smb_bat_smash(Fighter* fp){
+    return fp->motion_id==ftCo_MS_BatSwing4||
+        ((fp->kind==Ft_Kind_Captain||fp->kind==Ft_Kind_Ganon)&&fp->motion_id==ftCa_MS_BatSwing4);
+}
 float smb_turbo_contact(Fighter* fp,Fighter* victim,float amount,int shield){
-    if(smb_battle.active&&fp&&fp->player_idx<SMB_ROYALE_SEATS&&fp->motion_id==ftCo_MS_BatSwing4){
+    if(smb_battle.active&&fp&&fp->player_idx<SMB_ROYALE_SEATS&&smb_bat_smash(fp)){
         typeof(bat_charge[0][0])* c=&bat_charge[fp->player_idx][!!fp->is_sub_fighter];
         if(c->owner==fp&&c->spawn==fp->x8_spawnNum)amount*=1.f+c->bonus;
     }
@@ -258,7 +265,7 @@ static int smb_bat_input(Fighter* fp){
     if(!smb_battle.active||n>=SMB_ROYALE_SEATS)return 0;
     typeof(bat_charge[0][0])* c=&bat_charge[n][!!fp->is_sub_fighter];
     int m=fp->motion_id;
-    if(c->owner!=fp||c->spawn!=fp->x8_spawnNum||m!=ftCo_MS_BatSwing4){
+    if(c->owner!=fp||c->spawn!=fp->x8_spawnNum||!smb_bat_smash(fp)){
         c->owner=fp;c->spawn=fp->x8_spawnNum;c->frames=c->held=0;c->bonus=0;
     }
     if(!(smb_battle.human&(1u<<n))||!(smb_battle.alive&(1u<<n))||smb_battle.freeze||
@@ -267,7 +274,7 @@ static int smb_bat_input(Fighter* fp){
     const SmbInput* pad=&smb_battle.pad[n];
     if(getenv("SMB_SMOKE")&&getenv("SMB_R_BAT")&&smb_battle.tick%3==0)
         fprintf(stderr,"SMB BAT t=%u seat=%u motion=%d frame=%.2f speed=%.2f btn=%x charge=%d\n",smb_battle.tick,n,m,fp->cur_anim_frame,fp->frame_speed_mul,pad->buttons,c->frames);
-    if(m==ftCo_MS_BatSwing4){
+    if(smb_bat_smash(fp)){
         if(fp->cur_anim_frame>=10&&fp->cur_anim_frame<14&&c->frames>=0){
             if((pad->buttons&HSD_PAD_A)&&c->frames<60){
                 if(!c->held){
@@ -281,6 +288,10 @@ static int smb_bat_input(Fighter* fp){
             }
             if(c->held){
                 c->bonus=.4f*c->frames/60.f;
+                if(c->frames==60){
+                    fp->mv.co.swing.x0=0; /* no held-A follow-up after auto-release */
+                    if(getenv("SMB_SMOKE"))fprintf(stderr,"BAT FULL kind=%d motion=%d bonus=%.2f\n",fp->kind,m,c->bonus);
+                }
                 ftAnim_SetAnimRate(fp->gobj,c->rate);
             }
             c->frames=-1;c->held=0;
@@ -306,6 +317,16 @@ int smb_native_water_before_input(Fighter* fp) {
         const struct ftCo_DatAttrs* base=DP(struct ftCo_DatAttrs,fp->ft_data->x0);
         fp->co_attrs.jump_v_initial_velocity=fminf(fp->co_attrs.jump_v_initial_velocity,1.08f*base->jump_v_initial_velocity);
         fp->co_attrs.hop_v_initial_velocity=fminf(fp->co_attrs.hop_v_initial_velocity,1.08f*base->hop_v_initial_velocity);
+    }
+    if(fp->motion_id>=ftCo_MS_ItemScopeStart&&fp->motion_id<=ftCo_MS_ItemScopeAirEndEmpty&&
+       fp->item_gobj&&!fp->input_disabled&&!fp->dmg.x195c_hitlag_frames){
+        Vec3 aim={0};
+        if(smb_battle.active&&fp->player_idx<SMB_ROYALE_SEATS){
+            const SmbInput* pad=&smb_battle.pad[fp->player_idx];
+            aim.x=pad->stick_x;aim.z=-pad->stick_y;
+        }else if(!fp->player_idx)aim=smb_native_swim_intent();
+        float len=hypotf(aim.x,aim.z);
+        if(len>.28f)m3d_SetLane(fp,fp->facing_dir*aim.x/len,fp->facing_dir*aim.z/len);
     }
     if(smb_bat_input(fp))return 1;
     if(smb_turbo_input(fp))return 1;
@@ -398,7 +419,7 @@ static void smb_native_actor_environments(void) {
         if(!smb_battle.active&&actor_environment[seat][sub].object==object&&(actor_environment[seat][sub].flags&SMB_ENV_CAP_MANAGED)) {
             int metal=(actor_environment[seat][sub].flags&SMB_ENV_METAL)!=0;
             if(metal)ftCo_800C8348(object,4,1000000);
-            else if(fp->is_metal)ftCo_800C8540(object);
+            else if(fp->is_metal&&!fp->is_always_metal&&fp->metal_timer<=4)ftCo_800C8540(object);
         }
         float level,along;int depth;
         if(!smb_native_swim_prepare(fp,&level))continue;
@@ -454,7 +475,9 @@ static void smb_native_stomp_physics(Fighter* fp) {
  * No terminal-speed clamp is applied to specials: their launch stays useful. */
 extern float smb_native_vertical_wind(Fighter*);
 extern int smb_native_water_blaster(Fighter*);
+extern void smb_native_boss_steer(Fighter*);
 void smb_native_water_physics(Fighter* fp) {
+    smb_native_boss_steer(fp);
     smb_native_stomp_physics(fp);
     float gust=smb_native_vertical_wind(fp);
     if(gust>0&&fp->self_vel.y<gust) {

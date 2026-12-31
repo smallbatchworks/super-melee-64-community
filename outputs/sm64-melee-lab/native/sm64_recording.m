@@ -209,3 +209,85 @@ void smb_record_menu_update(void){
     else if(savedAt&&now_ns()-savedAt<6000000000ull)title=@"Super Melee 64 — Recording saved";
     if(![window.title isEqualToString:title])window.title=title;
 }
+
+// The Classic child synthesizes native sequences. Only level readings cross the pipe.
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <crt_externs.h>
+typedef struct { uint64_t due; float bands[14]; } SMBReading;
+static SMBReading smbHistory[24];
+static int smbNext, smbReader=-1;
+static pid_t smbChild;
+static struct SMBFilter {float gain,c1,c2,z1[2],z2[2];} smbFilters[14];
+static pthread_mutex_t smbLevelsLock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t smbMillis(void){return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000000;}
+void smb_meter_reset(void){
+    pthread_mutex_lock(&smbLevelsLock);
+    memset(smbHistory,0,sizeof smbHistory);
+    for(int i=0;i<14;i++){
+        double w=6.283185307*65*pow(1.49,i)/32000, a=sin(w)/4.4;
+        smbFilters[i]=(struct SMBFilter){a/(1+a),2*cos(w)/(1+a),(a-1)/(1+a),{0},{0}};
+    }
+    pthread_mutex_unlock(&smbLevelsLock);
+}
+void smb_meter_feed(const short *data,int frames,int native,unsigned delay){
+    if(frames<=0)return;
+    pthread_mutex_lock(&smbLevelsLock);
+    SMBReading r={smbMillis()+delay,{0}};
+    for(int i=0;i<14;i++){
+        struct SMBFilter *b=&smbFilters[i];float sum=0;
+        for(int j=0;j<frames*2;j++){
+            int c=j&1;float x=data[j]*b->gain,y=x+b->z1[c];
+            b->z1[c]=b->z2[c]+b->c1*y;b->z2[c]=b->c2*y-x;sum+=y*y;
+        }
+        r.bands[i]=fminf(1,log1pf(sqrtf(sum/(2*frames))*(.0025f+i*.00032f))*.39f);
+    }
+    if(native){ssize_t sent=write(9,&r,sizeof r);(void)sent;}
+    else smbHistory[smbNext++%24]=r;
+    pthread_mutex_unlock(&smbLevelsLock);
+}
+void smb_meter_read(float *levels){
+    pthread_mutex_lock(&smbLevelsLock);
+    SMBReading r;
+    while(smbReader>=0&&read(smbReader,&r,sizeof r)==sizeof r)smbHistory[smbNext++%24]=r;
+    uint64_t now=smbMillis();
+    for(int j=0;j<24;j++){
+        r=smbHistory[j];uint64_t age=now-r.due;
+        if(age>=230)continue;
+        float fade=age<35?1:(230-age)/195.f;
+        for(int i=0;i<14;i++)levels[i]=fmaxf(levels[i],r.bands[i]*fade*fade);
+    }
+    pthread_mutex_unlock(&smbLevelsLock);
+}
+int smb_preview_wait(void){
+    static int ready;
+    if(!ready){smb_meter_reset();ready=1;}
+    usleep(2000);
+    return getppid()!=1;
+}
+int smb_preview64(int id){
+    if(smbChild>0){
+        if(waitpid(smbChild,NULL,WNOHANG)==0){kill(smbChild,SIGKILL);waitpid(smbChild,NULL,0);}
+        smbChild=0;
+    }
+    if(smbReader>=0){close(smbReader);smbReader=-1;}
+    if(!id)return 1;
+    NSString *path=[NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"SuperMelee64"];
+    int fd[2];if(pipe(fd))return 0;
+    fcntl(fd[0],F_SETFL,O_NONBLOCK);fcntl(fd[1],F_SETFL,O_NONBLOCK);
+    posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addclose(&actions,fd[0]);
+    posix_spawn_file_actions_adddup2(&actions,fd[1],9);
+    posix_spawnattr_t attr;posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for(int i=0;i<3;i++)posix_spawn_file_actions_addinherit_np(&actions,i);
+    char *args[]={(char*)path.fileSystemRepresentation,"--classic",NULL};
+    char value[32];snprintf(value,sizeof value,"%d",id);setenv("SMB_PREVIEW64",value,1);
+    pid_t pid=0;int error=posix_spawn(&pid,args[0],&actions,&attr,args,*_NSGetEnviron());
+    unsetenv("SMB_PREVIEW64");posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attr);
+    close(fd[1]);if(error){close(fd[0]);return 0;}
+    smbReader=fd[0];smbChild=pid;return 1;
+}

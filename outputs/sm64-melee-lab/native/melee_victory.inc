@@ -131,6 +131,9 @@ static void smb_native_interaction_pose(int mode,const float* position) {
         if(mode==19)motion=ftCo_MS_Furafura;
         if(mode==24)motion=ftCo_MS_Fall;
         if(mode==26)motion=ftCo_MS_DamageFlyHi;
+        if(mode==27)motion=ftCo_MS_AppealSR;
+        if(mode==28)motion=ftCo_MS_Run;
+        if(mode==29)motion=ftCo_MS_JumpAerialF;
         if(mode==25)motion=position[3]>.1f?ftCo_MS_CliffClimbSlow:ftCo_MS_CliffWait;
         if(mode==20||mode==21)motion=ftCo_MS_CliffWait;
         if(mode==22||mode==23)motion=ftCo_MS_DownWaitU;
@@ -184,6 +187,7 @@ static void smb_native_interaction_pose(int mode,const float* position) {
             ftAnim_8006EBA4(object);
             smb_present_root(fp,position,sub);
             smb_present_dynamics(object);
+
         }
         if(fp->kind==39&&(mode==2||mode==4||mode==13||mode==14||mode==24)&&fp->x5AC.model_num>2) {
             /* The scripted jump uses a special tail display group. Use the
@@ -220,6 +224,10 @@ int smb_native_victory_item_hidden(HSD_GObj* owner) {
         (!smb_victory_active||(owner!=smb_victory[0]&&owner!=smb_victory[1]));
 }
 HSD_GObj* smb_native_celebrant(unsigned n) {return smb_victory_active&&n<16?smb_victory[n]:NULL;}
+void smb_tail_render_pose(Fighter* fp,int apply){
+    if(!apply)smb_yoshi_arm_restore(fp);
+    else smb_yoshi_arm_apply(fp,fp->kind==Ft_Kind_Yoshi?2:3);
+}
 static int smb_result_pair(unsigned seat,unsigned copy,HSD_GObj** pair){
         HSD_GObj* live=Player_GetEntity(seat);if(!live)return -2;
         Fighter* game=live->user_data;
@@ -298,9 +306,15 @@ int smb_embed_celebrate(int enabled,const float* position) {
     unsigned seat=enabled>=100&&enabled<100+SMB_ROYALE_SEATS?enabled-100:0;
     HSD_GObj* live=Player_GetEntity(seat);if(!live)return -1;
     Fighter* game=live->user_data;
-    if(enabled>=2&&enabled<=26&&position) {
+    if(enabled>=2&&enabled<=29&&position) {
         if(enabled>14&&enabled<18&&game->kind!=Ft_Kind_Yoshi)return -1;
         if(smb_victory_active)smb_embed_celebrate(0,NULL);
+        static int taunt_finished;
+        if(enabled!=27||smb_interaction_kind!=game->kind||!smb_interaction_pose)taunt_finished=0;
+        if(enabled==27){
+            if(smb_interaction_pose==27&&!ftAnim_IsFramesRemaining(live))taunt_finished=1;
+            if(taunt_finished)enabled=2;
+        }
         smb_native_interaction_pose(enabled,position);return 0;
     }
     for(unsigned sub=0;sub<2;sub++){HSD_GObj* actor=Player_GetEntityAtIndex(0,sub);if(actor){smb_carry_restore(actor->user_data);smb_yoshi_hand_pose(actor->user_data,0);}}
@@ -356,6 +370,13 @@ int smb_embed_celebrate(int enabled,const float* position) {
         /* Demo fighters have no collision process to drain timed effects. */
         if(enabled>=100&&fp->x60C)efAsync_QueueFlush(object,&fp->x60C);
         smb_present_dynamics(object);
+        if(fp->kind==39&&i/2>smb_front_count&&fp->parts[47].joint){
+            HSD_JObj* tail=fp->parts[47].joint;
+            float t=smb_battle.tick*.13f;
+            HSD_JObjSetRotationY(tail,.32f*sinf(t));
+            HSD_JObjSetRotationZ(tail,.15f+.18f*sinf(t*1.6f));
+            smb_dirty_tails(fp);
+        }
       }
       if(enabled>=100){
           /* Fighter_procAnim executes the demo's sound and effect script.

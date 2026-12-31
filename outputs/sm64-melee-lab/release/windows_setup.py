@@ -210,6 +210,7 @@ def install(args):
                     (data / 'setup-error.txt').write_text(format_diagnostic(json.loads(error.read_text(encoding='utf-8'))),encoding='utf-8')
                 return code
             check_cancel()
+            shutil.copytree(package/'Python',workspace/'work/update-runtime',dirs_exist_ok=True)
             launcher = workspace / 'Super Melee 64.exe'
             if not launcher.is_file():
                 raise RuntimeError('Setup completed without creating the Windows game launcher.')

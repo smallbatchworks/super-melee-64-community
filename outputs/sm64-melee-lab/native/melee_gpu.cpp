@@ -72,6 +72,9 @@ extern "C" int smb_gpu_region_frame(SmbRegionFrame* frame) {
  reinterpret_cast<const float*>(data+uint64_t(region_color_pitch)*region_height),data+uint64_t(region_color_pitch+region_plane_pitch)*region_height,width,height,region_x,region_y,region_tile_size,(uint32_t)region_tiles.size(),region_tile_columns,region_tiles.data()};return 0;
 }
 namespace aurora::gfx {void smb_transmittance_target(wgpu::TextureView);}
+// Keep region mode selection in the renderer that implements it. Linking
+// an older renderer must fail rather than copy a full frame into placeholders.
+extern "C" void smb_gpu_begin_region_output(int rim){half_output=rim?4:3;}
 extern "C" int smb_gpu_begin(unsigned w,unsigned h) {
  bool synchronized=webgpu::g_device&&webgpu::g_smbDeviceSynchronizationRequested;
  static bool checked=false;if(!checked){

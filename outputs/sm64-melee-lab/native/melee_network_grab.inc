@@ -120,6 +120,19 @@ void smb_native_grab_interrupt(Fighter* damaged) {
         if(victim&&victim!=damaged)ftCo_Fall_Enter(victim->gobj);
         fprintf(stderr,"SMB NET GRAB INTERRUPT id=%u damaged=%u/%u victim_hit=%d\n",lease->id,damaged->player_idx,damaged->is_sub_fighter,damaged==victim);
     }
+    /* World hits bypass Melee's normal third-party grab interruption.
+     * Release both sides before damage replaces either motion. */
+    if(!damaged->victim_gobj)return;
+    Fighter* peer=damaged->victim_gobj->user_data;
+    if(!peer||peer==damaged||peer->victim_gobj!=damaged->gobj)return;
+    Fighter* owner=(damaged->motion_id>=ftCo_MS_CatchPull&&damaged->motion_id<=ftCo_MS_CatchAttack)?damaged:peer;
+    Fighter* held=owner==damaged?peer:damaged;
+    if(owner->motion_id<ftCo_MS_CatchPull||owner->motion_id>ftCo_MS_CatchAttack||
+       held->motion_id<ftCo_MS_CapturePulledHi||held->motion_id>ftCo_MS_CaptureDamageLw)return;
+    m3d_ExitLocal(owner);m3d_ExitLocal(held);
+    ftCo_800DA698(owner->gobj,true);
+    if(getenv("SMB_SMOKE"))fprintf(stderr,"SMB LOCAL GRAB CUT hit=%u links=%d motions=%d/%d\n",
+        damaged->player_idx,!!(owner->victim_gobj||held->victim_gobj||owner->x1A5C||held->x1A5C),owner->motion_id,held->motion_id);
 }
 int smb_native_grab_pair(Fighter* attacker,Fighter* victim) {
     if(!attacker||!victim)return 0;

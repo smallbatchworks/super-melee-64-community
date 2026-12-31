@@ -563,8 +563,23 @@ typedef struct {
     const Sint16* call;Uint32 call_frames,call_pos;int skip_call;float call_gain;
     int sound,closing,owned_audio,silent;float fade,fade_step;Uint32 last_sound;unsigned starts[6],wraps;
 } SmbSelectAudio;
+#if defined(_WIN32) || defined(__APPLE__)
+extern void smb_meter_reset(void);
+extern void smb_meter_feed(const short*,int,int,unsigned);
+extern void smb_meter_read(float*);
+#else
+static void smb_meter_reset(void){}
+static void smb_meter_feed(const short* data,int frames,int native,unsigned delay){}
+static void smb_meter_read(float* levels){}
+#endif
+static int sound_room,preview_override;
+static short* preview_pcm;
+static unsigned preview_count,preview_at,preview_loop=~0u;
+static SDL_atomic_t preview_finished;
+static int audio_preview_complete(void){return SDL_AtomicGet(&preview_finished);}
 static void smb_select_audio_mix(void* userdata,Uint8* bytes,int length) {
     SmbSelectAudio* a=userdata;Sint16* out=(Sint16*)bytes;memset(bytes,0,length);
+    Sint16 meter[1024];
     for(int frame=0;frame<length/4;frame++){
         a->fade=fmaxf(0,fminf(1,a->fade+(a->closing?-a->fade_step:1.f/(32000*.18f))));
         if(a->music_pos>=a->frames[0]){a->music_pos=a->loop;a->wraps++;}
@@ -575,10 +590,18 @@ static void smb_select_audio_mix(void* userdata,Uint8* bytes,int length) {
         }
         for(int channel=0;channel<2;channel++){
             float sample=voice+(a->clip[0]?a->clip[0][a->music_pos*2+channel]*music:0);
+            if(preview_override){
+                sample=preview_at<preview_count?preview_pcm[preview_at++]*.42f:0;
+                if(preview_at==preview_count&&preview_loop<preview_count)preview_at=preview_loop;
+            }
+            // Tap the selected program before adding navigation sounds.
+            meter[(frame%512)*2+channel]=a->silent?0:(Sint16)fmaxf(-32768,fminf(32767,sample*a->fade));
             if(a->sound>0&&a->sound_pos<a->frames[a->sound])sample+=a->clip[a->sound][a->sound_pos*2+channel]*(a->sound==5?.34f:.27f);
             sample*=a->fade;if(a->silent)sample=0;
             out[frame*2+channel]=(Sint16)fmaxf(-32768,fminf(32767,sample));
         }
+        if(frame%512==511||frame+1==length/4)smb_meter_feed(meter,frame%512+1,0,0);
+        if(preview_override&&preview_pcm&&preview_at==preview_count){SDL_AtomicSet(&preview_finished,1);preview_at++;}
         if(a->frames[0])a->music_pos++;
         if(a->sound>0&&++a->sound_pos>=a->frames[a->sound]){a->sound=0;a->sound_pos=0;}
     }
@@ -600,6 +623,7 @@ static void smb_select_audio_start(SmbSelectAudio* a) {
     a->owned_audio=!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO);
     if(a->owned_audio&&SDL_InitSubSystem(SDL_INIT_AUDIO)){a->owned_audio=0;return;}
     SDL_AudioSpec want;SDL_zero(want);want.freq=32000;want.format=AUDIO_S16SYS;want.channels=2;want.samples=512;want.callback=smb_select_audio_mix;want.userdata=a;
+    smb_meter_reset();
     a->device=SDL_OpenAudioDevice(NULL,0,&want,NULL,0);
     if(a->device){SDL_PauseAudioDevice(a->device,0);fprintf(stderr,"SMB MENU AUDIO start track=menu02.hps frames=%u loop=%u music_gain=0.42 token_sfx_gain=0.27 confirm_gain=0.34 announcer=0\n",a->frames[0],a->loop);}
     else fprintf(stderr,"SMB MENU AUDIO unavailable error=%s\n",SDL_GetError());
@@ -609,15 +633,15 @@ static void smb_select_audio_play(SmbSelectAudio* a,int sound) {
     Uint32 now=SDL_GetTicks();if(sound==1&&now-a->last_sound<80)return;
     SDL_LockAudioDevice(a->device);a->sound=sound;a->sound_pos=0;a->last_sound=now;a->starts[sound]++;SDL_UnlockAudioDevice(a->device);
 }
-static void smb_title_voice(SmbSelectAudio* a){
-    static const Sint16 pcm[]={
+static const Sint16 smb_title_pcm[]={
 #include "sm64_title_call.inc"
-    };
-    const Uint32 frames=sizeof pcm/sizeof pcm[0];
+};
+static void smb_title_voice(SmbSelectAudio* a){
+    const Uint32 frames=sizeof smb_title_pcm/sizeof smb_title_pcm[0];
     fprintf(stderr,"SMB TITLE announcer frames=%u enabled=%d\n",frames,!!a->device);
     if(!a->device)return;
     SDL_LockAudioDevice(a->device);
-    a->call=pcm;a->call_frames=frames;a->call_pos=0;
+    a->call=smb_title_pcm;a->call_frames=frames;a->call_pos=0;
     a->call_gain=SMB_TITLE_CALL_GAIN;a->skip_call=0;
     SDL_UnlockAudioDevice(a->device);
 }
@@ -967,6 +991,9 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     glUseProgram(0);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     int battle_room=start_royale||(!in_game&&automated&&getenv("SMB_SMOKE")&&getenv("SMB_ROYALE_TEST")&&!getenv("SMB_R_CASTLE"));
     int have_battle_font=r_font();
+    if(!runtime)adventure_item_settings(0);
+    int item_open=0,item_cell=R_PRESET,item_pointer=0;
+    float item_x=0,item_y=0;
     int party_ui=!runtime&&course&&have_battle_font&&royale_local_available();
     SmbLocalBoard board={0};RoyaleFighter guests[4]={0};
     if(party_ui){
@@ -983,7 +1010,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
     }
     int menu_quit=!getenv("SMB_MENU_QUIT")||atoi(getenv("SMB_MENU_QUIT"));Uint64 quit_hold=0;int b_cancel_on_release=0;
     CareerView stats={0};
-    float stage_hold=0,stage_repeat=.38f;int held_dir=0;
+    MenuHold adventure_hold={0};
     int keys=!pad,trigger_latch[2]={0};unsigned ticks=0;int done=0,cancel=0,quit=0,last_token_hover=-1;fprintf(stderr,"SMB SELECT OPEN native_portraits=32 forms=33 window=sm64 editable_slots=4\n");
     int title_key=0,show_title=!in_game&&have_battle_font&&(!automated||(getenv("SMB_SMOKE")&&getenv("SMB_TITLE_TEST")));
     fprintf(stderr,"SMB SELECT CONTEXT runtime=%d costume=%d\n",runtime,costume);
@@ -994,7 +1021,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
 #endif
         if(show_title){
             show_title=0;quit_hold=0;b_cancel_on_release=0;title_key=0;
-            int route=smb_title(window,bg,&menu_audio,automated,battle_room);
+            int route=smb_title(window,bg,atlas,&menu_audio,automated,battle_room,cells);
             if(!route){quit=1;goto cleanup;}
             battle_room=route==2;
             if(!puck->placed){
@@ -1040,17 +1067,46 @@ static void smb_host_select(SDL_Window* window,int runtime) {
             pad=SDL_GameControllerOpen(i);if(pad){pointer=1;pad_blocked=0;for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(pad,b))pad_blocked|=1u<<b;fprintf(stderr,"SMB SELECT CONTROLLER connected=%s\n",SDL_GameControllerName(pad));}
         }
         float dt=smb_cursor_elapsed(&cursor_clock);
-        if(!runtime&&have_battle_font)career_poll(&stats,career_held(pad),cursor_x,cursor_y);
+        if(item_open){
+            if(pad&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)){
+                float x=item_x,y=item_y;
+                smb_cursor_stick(&item_x,&item_y,pad,dt,ex,ey);
+                if(x!=item_x||y!=item_y){
+                    item_pointer=1;keys=0;
+                    int hit=r_switch_cell(item_x,item_y);
+                    if(hit>=0&&hit!=item_cell){item_cell=hit;smb_select_audio_play(&menu_audio,1);}
+                }
+            }
+        }
+        if(!item_open&&!runtime&&have_battle_font)career_poll(&stats,career_held(pad),cursor_x,cursor_y);
         if(stats.open){quit_hold=0;b_cancel_on_release=0;}
         if(party_ui){
             if(pad&&!royale_controller(0))royale_port(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)),1);
-            if(!stats.open)local_step(&board,dt,ex,ey,!automated&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS));
+            if(!item_open&&!stats.open)local_step(&board,dt,ex,ey,!automated&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS));
         }
         if((!title_key&&!pad)||!(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)){title_key=0;quit_hold=0;b_cancel_on_release=0;}
-        if(!automated&&pad&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS))
+        if(!item_open&&!automated&&pad&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS))
             smb_cursor_stick(stats.open?&stats.x:&cursor_x,stats.open?&stats.y:&cursor_y,pad,dt,ex,ey);
-        SDL_Event e;while(!done&&SDL_PollEvent(&e)) {
+        int check_items=automated&&getenv("SMB_SMOKE")&&getenv("SMB_ADVENTURE_SWITCH_TEST")&&getenv("SMB_R_PATH");
+        if(check_items&&ticks>=3&&ticks<=9){
+            static const SDL_Scancode script[]={SDL_SCANCODE_I,SDL_SCANCODE_RETURN,SDL_SCANCODE_RETURN,
+                SDL_SCANCODE_RIGHT,SDL_SCANCODE_RETURN,SDL_SCANCODE_RIGHT,SDL_SCANCODE_RETURN};
+            SDL_Event key={0};key.type=SDL_KEYDOWN;key.key.keysym.scancode=script[ticks-3];SDL_PushEvent(&key);
+        }
+        SDL_Event e;while(!done&&menu_event(&adventure_hold,&e,automated||runtime||stats.open?0:item_open?6:2,
+                item_open&&(item_cell==R_PRESET||item_cell==R_FREQUENCY),NULL)) {
+            if(adventure_hold.again&&e.type==SDL_CONTROLLERAXISMOTION)
+                trigger_latch[e.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT]=0;
             if(e.type==SDL_QUIT){quit=1;done=1;break;}
+            if(item_open){
+                if(smb_css_focus(window,&e,&item_x,&item_y,scale,ex,ey))continue;
+                if(e.type==SDL_CONTROLLERBUTTONUP)pad_blocked&=~(1u<<e.cbutton.button);
+                if(e.type==SDL_CONTROLLERBUTTONDOWN)keys=0;
+                if(e.type==SDL_KEYDOWN||e.type==SDL_MOUSEMOTION)keys=1;
+                r_switch_event(e,&menu_audio,scale,ex,ey,&item_open,&item_cell,&item_pointer,&item_x,&item_y,1);
+                if(!item_open)adventure_item_settings(1);
+                continue;
+            }
             if(!automated&&smb_css_focus(window,&e,stats.open?&stats.x:&cursor_x,stats.open?&stats.y:&cursor_y,scale,ex,ey))continue;
             if(!automated&&!runtime&&have_battle_font){
                 if(stats.open&&e.type==SDL_MOUSEMOTION)smb_cursor_mouse(&stats.x,&stats.y,&e.motion,scale,ex,ey);
@@ -1063,7 +1119,7 @@ static void smb_host_select(SDL_Window* window,int runtime) {
                     quit_hold=0;b_cancel_on_release=0;continue;
                 }
             }
-            if(automated)continue; /* Deterministic smoke choice, independent of a live controller. */
+            if(automated&&!(check_items&&e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_I))continue; /* Deterministic smoke choice, independent of a live controller. */
             if(party_ui){
                 int who=local_event(&board,&e);
                 if(who==-2)continue;
@@ -1115,9 +1171,11 @@ static void smb_host_select(SDL_Window* window,int runtime) {
                 (activate&&smb_mode_hit(cursor_x,cursor_y,ex)))){
                 if(!party_ui||local_ready(&board))battle_room=1;break;
             }
-            if(!runtime&&have_battle_font&&((e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_I)||
+            if(!runtime&&have_battle_font&&((e.type==SDL_KEYDOWN&&!e.key.repeat&&e.key.keysym.scancode==SDL_SCANCODE_I)||
                (activate&&cursor_x>=18&&cursor_x<131&&cursor_y>=81&&cursor_y<114))){
-                royale_adventure_items=!royale_adventure_items;continue;
+                item_open=1;item_cell=R_PRESET;item_pointer=0;
+                r_item_center(item_cell,&item_x,&item_y);
+                quit_hold=0;b_cancel_on_release=0;smb_select_audio_play(&menu_audio,3);continue;
             }
             int wheel=e.type==SDL_MOUSEWHEEL&&e.wheel.y!=0;
             if(activate||wheel){
@@ -1200,20 +1258,8 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         if(show_title){smb_select_audio_play(&menu_audio,4);continue;}
         if(!runtime&&record!=prior_record)smb_record_set_wanted(record);
         if(battle_room)continue;
-        if(form_up(pad,0)&&!stats.open&&!automated&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)&&pick[slot]==SMB_ZELDA_CELL)
+        if(!item_open&&form_up(pad,0)&&!stats.open&&!automated&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)&&pick[slot]==SMB_ZELDA_CELL)
             sheik[slot]=!sheik[slot];
-        /* A tap moves one stage. Holding accelerates after the first repeat. */
-        int dir=0;
-        if(!stats.open&&!done&&!runtime&&course&&!automated&&pad&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)){
-            int l=SDL_CONTROLLER_BUTTON_DPAD_LEFT,r=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
-            dir=(!(pad_blocked&(1u<<r))&&SDL_GameControllerGetButton(pad,r))-
-                (!(pad_blocked&(1u<<l))&&SDL_GameControllerGetButton(pad,l));
-        }
-        if(dir!=held_dir){stage_hold=0;stage_repeat=.38f;held_dir=dir;}
-        if(dir&&(stage_hold+=dt)>=stage_repeat){
-            smb_select_stage_step(&route,&save_mode,dir);
-            stage_repeat+=stage_hold<1.2f?.15f:.085f;
-        }
         /* The pinch is five sprite pixels left and seven below the hand hotspot. */
         if(!stats.open)smb_select_token_step(puck,cursor_x-5*SMB_SELECT_HAND_SCALE,
                               cursor_y+7*SMB_SELECT_HAND_SCALE,dt);
@@ -1406,6 +1452,11 @@ static void smb_host_select(SDL_Window* window,int runtime) {
         if((in_game||getenv("SMB_PICKER_CAPTURE"))&&ticks==10&&getenv("SMB_MENU_CAPTURE")) {
             unsigned dims[2]={(unsigned)w,(unsigned)h};unsigned char* pixels=malloc((size_t)w*h*4);
             if(pixels){glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels);FILE* capture=fopen(getenv("SMB_MENU_CAPTURE"),"wb");if(capture){fwrite(dims,4,2,capture);fwrite(pixels,4,(size_t)w*h,capture);fclose(capture);}free(pixels);}
+        }
+        if(item_open){
+            r_item_panel_mode(item_pointer?r_switch_cell(item_x,item_y):item_cell,ex,ey,1);
+            if(check_items&&ticks==7)r_snapshot("adventure-items",w,h);
+            if(item_pointer&&!smb_css_away)smb_select_hand(atlas,item_x,item_y,1,-1);
         }
         smb_css_reveal(ex,ey);
         SDL_GL_SwapWindow(window);ticks++;

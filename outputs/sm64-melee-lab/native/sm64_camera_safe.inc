@@ -63,12 +63,12 @@ static int smb_camera_safe_step(SmbCameraSafe* state,unsigned level,unsigned fra
     float tested[3];memcpy(tested,eye,12);float wanted=smb_cam_distance(focus,eye);
     float clear=smb_cam_probe(focus,tested,cast);
     float player_clear=smb_cam_probe(player,tested,cast);
-    int blocked=clear<220||player_clear<220||smb_cam_distance(tested,eye)>2;
+    int blocked=clear<380||player_clear<380||smb_cam_distance(tested,eye)>2;
     state->clear_frames=blocked?0:state->clear_frames<5?state->clear_frames+1:5;
     int retain=usable_history&&!manual&&(blocked||(state->blocked&&state->clear_frames<5));
     if(blocked||retain) {
         float direction[3];for(unsigned k=0;k<3;k++)direction[k]=eye[k]-focus[k];
-        float radius=fmaxf(400,fminf(1400,wanted));
+        float radius=fmaxf(660,fminf(1400,wanted));
         float flat=hypotf(direction[0],direction[2]);
         float yaw=flat>.01f?(float)atan2((double)direction[0],(double)direction[2]):0;
         float pitch=fmaxf(-.35f,fminf(.95f,(float)atan2((double)direction[1],(double)fmaxf(flat,.01f))));
@@ -76,18 +76,19 @@ static int smb_camera_safe_step(SmbCameraSafe* state,unsigned level,unsigned fra
         if(retain) {
             for(unsigned k=0;k<3;k++)best[k]=player[k]+state->eye[k]-state->anchor[k];
             best_distance=smb_cam_probe(player,best,cast);
-            if(best_distance>=220){best_score=1e6f;}
+            if(best_distance>=420){best_score=1e6f;}
         }
         if(best_score<0) {
             static const float turns[]={0,.392699f,-.392699f,.785398f,-.785398f,1.570796f,-1.570796f,2.356194f,-2.356194f,3.141593f};
             const float elevations[]={pitch,.22f,.65f,0.f,-.18f,-.36f};
             for(unsigned p=0;p<sizeof elevations/sizeof *elevations;p++)for(unsigned t=0;t<10;t++) {
-                if((p>=4&&elevated)||(p>=3&&best_distance>=220.f))break;
+                if((p>=4&&elevated)||(p>=3&&best_distance>=420.f))break;
                 float elevation=elevations[p],angle=yaw+turns[t];
                 float candidate[3]={player[0]+sinf(angle)*cosf(elevation)*radius,player[1]+sinf(elevation)*radius,player[2]+cosf(angle)*cosf(elevation)*radius};
                 float distance=smb_cam_probe(player,candidate,cast);
                 float score=distance/radius-.16f*fabsf(turns[t])-.04f*p;
-                if(distance>=220)score+=10;
+                if(distance>=420)score+=10;
+                else if(distance>=280)score+=3;
                 if(score>best_score){best_score=score;best_distance=distance;memcpy(best,candidate,12);}
             }
         }

@@ -204,7 +204,7 @@ def embedded_charizard_smoke_source(source):
     if (!generator || !generator->appsrt || !gobj || !ftLib_IsFighter(gobj)) return;
     Fighter* fighter = GET_FIGHTER(gobj);
     float lane_x, lane_z;
-    if (fighter->kind != 35 || !m3d_FighterIs3D(fighter) ||
+    if ((fighter->kind != 35 && fighter->kind != Ft_Kind_Koopa) || !m3d_FighterIs3D(fighter) ||
         !m3d_GetLane(fighter, &lane_x, &lane_z)) return;
     Vec3 origin = generator->appsrt->translate;
     float yaw;
@@ -870,7 +870,54 @@ static float smb_warp_top(Fighter* fp){
         fp->self_vel=(Vec3){0,-1,0};
     }else fp->cur_pos.y = smb_warp_top(fp);""")
 
+def embedded_item_throw_source(source):
+    helper = '''#include <pc/m3d_room.h>
+#include <sysdolphin/baselib/controller.h>
+#include <melee/it/types.h>
+extern int smb_royale_warp_arena(void);
+/* Read the world stick before the 2D throw selector can turn camera-forward
+ * into vertical. Keep explicit vertical modifiers and C-stick throws. */
+static int smb_forward_throw(Fighter* fp,int motion){
+    if(!fp->item_gobj || !m3d_FighterIs3D(fp))return motion;
+    if(!smb_royale_warp_arena() && ((Item*)fp->item_gobj->user_data)->kind!=It_Kind_Capsule)return motion;
+    HSD_PadStatus* pad=&HSD_PadGameStatus[fp->pad_port];
+    float x=pad->nml_stickX,y=pad->nml_stickY;
+    if(y<.25f || y<fabsf(x) || (pad->button&(HSD_PAD_DPADUP|HSD_PAD_L)) ||
+       pad->nml_analogL>.3f || fabsf(fp->input.cstick[0].y)>.5f ||
+       fabsf(fp->input.cstick[0].x)>.5f)return motion;
+    int forward;
+    switch(motion){
+    case ftCo_MS_LightThrowHi:case ftCo_MS_LightThrowF:forward=ftCo_MS_LightThrowF;break;
+    case ftCo_MS_LightThrowHi4:case ftCo_MS_LightThrowF4:forward=ftCo_MS_LightThrowF4;break;
+    case ftCo_MS_LightThrowAirHi:case ftCo_MS_LightThrowAirF:forward=ftCo_MS_LightThrowAirF;break;
+    case ftCo_MS_LightThrowAirHi4:case ftCo_MS_LightThrowAirF4:forward=ftCo_MS_LightThrowAirF4;break;
+    case ftCo_MS_HeavyThrowHi:case ftCo_MS_HeavyThrowF:forward=ftCo_MS_HeavyThrowF;break;
+    case ftCo_MS_HeavyThrowHi4:case ftCo_MS_HeavyThrowF4:forward=ftCo_MS_HeavyThrowF4;break;
+    default:return motion;
+    }
+    float yaw=m3d_RoomInputYaw(fp->player_idx,m3d_CameraGetYaw());
+    float dx=x*cosf(yaw)-y*sinf(yaw),dz=-x*sinf(yaw)-y*cosf(yaw);
+    m3d_SetLane(fp,fp->facing_dir*dx,fp->facing_dir*dz);
+    return forward;
+}
+'''
+    anchor='void ftCo_800957F4(Fighter_GObj* gobj, int msid)\n{'
+    source=source.replace(anchor,helper+anchor,1)
+    for signature in (anchor,'void ftCo_800958FC(HSD_GObj* gobj, FtMotionId msid)\n{'):
+        at=source.index('    fp->cmd_vars[0] = 0;', source.index(signature))
+        source=source[:at]+'    msid=smb_forward_throw(fp,msid);\n'+source[at:]
+    return source
+
 def embedded_container_source(source,kind):
+    if kind=='itcapsule':
+        anchor='    sp18.x = sp18.y = sp18.z = 0.0F;'
+        assert anchor in source
+        return 'extern int smb_box_enabled(void);\nextern void smb_box_open(void*);\n'+source.replace(anchor,'''    if(smb_box_enabled()){
+        if(!it->xDD4_itemVar.capsule.x0)smb_box_open(gobj);
+        it->xDD4_itemVar.capsule.x0=true;
+        return;
+    }
+'''+anchor,1)
     """Use Royale's loot pool in the existing open animation callbacks."""
     roll,release={'itbox':('it_80286340','it_80286248'),
                   'itkusudama':('it_8028A114','it_80289BE8')}[kind]
@@ -1323,6 +1370,17 @@ HSD_GObj* smb_native_pause_overlay(int show)
     return show ? lbl_804D6704 : NULL;
 }
 
+void smb_native_pause_labels(int custom){
+    if(!lbl_804D6704)return;
+    if(custom){
+        HSD_JObjSetFlagsAll(lbl_80479B10.lras,JOBJ_HIDDEN);
+        HSD_JObjSetFlagsAll(lbl_80479B10.z,JOBJ_HIDDEN);
+    }else{
+        HSD_JObjClearFlagsAll(lbl_80479B10.lras,JOBJ_HIDDEN);
+        HSD_JObjClearFlagsAll(lbl_80479B10.z,JOBJ_HIDDEN);
+    }
+}
+
 void smb_native_pause_stick(float x, float y)
 {
     if (lbl_804D6704) {
@@ -1336,12 +1394,12 @@ void smb_native_pause_stick(float x, float y)
 
 def embedded_mirror_particles(source):
     source = source.replace('pp->appsrt->frameNum != psFrameNum',
-                            'smb_native_mirror_scene || pp->appsrt->frameNum != psFrameNum')
+                            'smb_native_effect_depth || smb_native_mirror_scene || pp->appsrt->frameNum != psFrameNum')
     source = source.replace('GXSetCullMode(GX_CULL_BACK);',
-                            'GXSetCullMode(smb_native_mirror_rendering ? GX_CULL_NONE : GX_CULL_BACK);')
+                            'GXSetCullMode(GX_CULL_NONE);')
     source = source.replace('                    psSetupTev(pp);',
-        '                    if (smb_native_mirror_scene && smb_native_effect_depth)\n'
-        '                        GXSetAlphaCompare(GX_GREATER, 12, GX_AOP_AND, GX_ALWAYS, 0);\n\n'
+        '                    if (smb_native_effect_depth)\n'
+        '                        GXSetAlphaCompare(GX_GREATER, smb_native_mirror_scene ? 12 : 2, GX_AOP_AND, GX_ALWAYS, 0);\n\n'
         '                    psSetupTev(pp);')
     return 'extern int smb_native_mirror_rendering, smb_native_mirror_scene;\n'+source
 
@@ -1492,6 +1550,22 @@ static void smb_walk_change(HSD_GObj* object,uint32_t target)
         const struct M3dNativeCall walk_change={0x800dfec8,(void(*)(void))smb_walk_change,M3D_VOID,2,
             {M3D_OBJECT,M3D_U32},{-1,-1},{1,0}};
         m3d_native_register(&walk_change);""")
+
+def embedded_staryu_source(source):
+    # Preserve the bridge's 3D approach velocity when the fighter target is absent.
+    start=source.index('if (--ip->xDD4_itemVar.hitodeman.x84')
+    physics=source.index('void it_802D472C(Item_GObj* gobj)\n{',start)
+    test='if (ip->xDD4_itemVar.hitodeman.x90 != NULL) {'
+    prefix='extern int smb_summon_target(Item*, Vec3*); Vec3 boss_goal;\n'
+    aim=source[start:physics].replace(test,prefix+'        int boss=smb_summon_target(ip,&boss_goal);\n        if (boss || ip->xDD4_itemVar.hitodeman.x90 != NULL) {',1)
+    aim=aim.replace('ftLib_GetPos(', 'if (boss) target_pos=boss_goal; else ftLib_GetPos(',1)
+    move=source[physics:].replace(test,prefix+'    if (smb_summon_target(ip,&boss_goal)) return;\n    '+test,1)
+    return source[:start]+aim+move
+
+def embedded_floor_shadow_source(source):
+    call='HSD_ShadowSetSize(shadow, 0x100, 0x100);'
+    if source.count(call)!=1:raise RuntimeError('fighter shadow allocation changed')
+    return source.replace(call,'/* Host supplies shadows. Keep camera and object references intact. */')
 
 def embedded_sonic_roll_source(source):
     if 'SMB_SONIC_ROLL_STEERING' in source:return source
@@ -1699,8 +1773,16 @@ def build():
         subprocess.run(plan['game_compiler']+['-I',str(OUT/'abi'/Path(relative).parent),'-I',str(HERE),*extra,'-c',str(path),'-o',str(obj)],check=True)
         subprocess.run([plan.get('archiver','ar'),'r',str(OUT/'libmelee_game.a'),str(obj)],check=True)
     relative='src/melee/ft/kinds/ftCommon/ftCo_WarpStar.c'
+    # The host draws floor marks. Never allocate unused retail shadow
+    # framebuffers with disc-format pointers for these fighters.
+    shadow='src/melee/lb/lbshadow.c'
+    compile_game(shadow,embedded_floor_shadow_source((OUT/'abi'/shadow).read_text()))
     compile_game(relative,embedded_warp_star_source((OUT/'abi'/relative).read_text()))
-    for name in ('itbox','itkusudama'):
+    relative='src/melee/ft/kinds/ftCommon/ftCo_ItemThrow.c'
+    compile_game(relative,embedded_item_throw_source((OUT/'abi'/relative).read_text()))
+    star='src/melee/it/kinds/ithitodeman.c'
+    compile_game(star,embedded_staryu_source((OUT/'abi'/star).read_text()))
+    for name in ('itbox','itkusudama','itcapsule'):
         relative='src/melee/it/kinds/'+name+'.c'
         compile_game(relative,embedded_container_source((OUT/'abi'/relative).read_text(),name))
     relative='src/sysdolphin/baselib/particle.c'
@@ -2037,7 +2119,7 @@ def build():
     source=source.replace(boundary,boundary+'\n    smb_native_damage_reset(fp);')
     boundary='        fp->dmg.x1830_percent += damage_amount;'
     if source.count(boundary)!=1:raise RuntimeError('Missing actual native damage boundary')
-    source=source.replace(boundary,'        smb_native_damage_applied(fp,damage_amount);\n'+boundary)
+    source=source.replace(boundary,'        if(fp->x221D_b6 && damage_amount>0)return;\n        smb_native_damage_applied(fp,damage_amount);\n'+boundary)
     source='#include <melee/ft/types.h>\nextern void smb_native_slide_velocity(Fighter*);\nextern int smb_native_travel_physics(Fighter*);\nextern void smb_native_water_physics(Fighter*);\nextern int smb_native_remote_controlled(Fighter*);\n'+source
     source=source.replace('        if (fp->phys_cb) {','        if (!smb_native_travel_physics(fp) && fp->phys_cb) {')
     source='#include <melee/ft/types.h>\nextern int smb_native_water_before_input(Fighter*);\n'+source
@@ -2091,7 +2173,7 @@ def build():
     relative='src/melee/lb/lb_00F9.c'
     compile_game(relative,embedded_cape_solver_source((OUT/'abi'/relative).read_text()))
     if not os.environ.get('SMB_SKIP_GPU_BUILD'):subprocess.run([sys.executable,str(HERE/'build_compositor.py')],check=True)
-    exports=['init','step','shutdown','render','world','contact','impact','health','actor_state','actor_environment','actor_world_hit','actor_world_ko','actor_damage','ledge','wall','support','stair','camera','celebrate','hold','npc','npc_wait','encounter','npc_ko','npc_configure','npc_add','remote','remote_articles','campaign_snapshot','campaign_remote','campaign_release','net_snapshot','net_hits','net_event','sounds','remote_sounds','audio_enabled','grab_begin','grab_present','grab_snapshot','grab_mash','grab_input','grab_end','grab_cancel_all','audio_sink','switch','costumes','powerups']
+    exports=['init','step','shutdown','render','world','contact','impact','health','actor_state','actor_environment','actor_wind','actor_deck','actor_stars','podium_positions','homing','item_hit','actor_world_hit','actor_world_ko','actor_damage','ledge','wall','support','stair','camera','celebrate','hold','npc','npc_wait','encounter','npc_ko','npc_configure','npc_add','remote','remote_articles','campaign_snapshot','campaign_remote','campaign_release','net_snapshot','net_hits','net_event','sounds','remote_sounds','audio_enabled','grab_begin','grab_present','grab_snapshot','grab_mash','grab_input','grab_end','grab_cancel_all','audio_sink','switch','costumes','powerups']
     exports+=['presentation_heading','crush','slide_profile','scenery_impact','recovery_heart','pause_audio','mirror_supported']
     (OUT/'exports.txt').write_text(''.join('_smb_embed_'+name+'\n' for name in exports))
     subprocess.run([sys.executable,str(HERE/'relink_embedded.py')],check=True)

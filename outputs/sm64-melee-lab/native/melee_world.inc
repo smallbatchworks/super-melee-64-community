@@ -239,7 +239,10 @@ int smb_native_world(const SmbSurface* surfaces,unsigned count,unsigned revision
 
     int rebuild=!host_world||count!=triangle_count||revision!=host_revision;
 
-    if(host_world&&revision!=host_revision){extern void smb_native_reset_world_items(void);smb_native_reset_world_items();}
+    if(host_world&&revision!=host_revision){
+        extern void smb_native_change_room(unsigned,unsigned);
+        smb_native_change_room(host_revision,revision);
+    }
     host_world=1;host_revision=revision;host_geometry_hash=hash;
     if(rebuild) {
         free(tris);free(nodes);free(order);free(tri_lo);free(tri_hi);
@@ -249,7 +252,13 @@ int smb_native_world(const SmbSurface* surfaces,unsigned count,unsigned revision
         map_lines=original_lines=NULL;map_points=NULL;saved=previous=NULL;saved_flags=NULL;triangle_for_line=NULL;lines_for_triangle=NULL;
         for(unsigned i=0;i<DL_SLICE_CACHE;i++){free(slice_cache[i].segments);free(slice_cache[i].next_line);memset(&slice_cache[i],0,sizeof slice_cache[i]);}
     }
+    if(!rebuild){
+        extern void smb_move_riders(const SmbSurface*,const SmbSurface*,unsigned,const int*,unsigned);
+        smb_move_riders((const SmbSurface*)tris,surfaces,count,triangle_for_line,collision_data.line_count);
+    }
     memcpy(tris,surfaces,count*sizeof(*tris));host_bounds();active=true;
+    /* Deep courses extend below the original item removal plane. */
+    if(rebuild)stage_info.blast_zone.bottom=fminf(-900.f,map_min.y-300.f)-stage_info.cam_info.cam_y_offset;
     if(getenv("SMB_SMOKE")&&getenv("SMB_FLOOR_COVERAGE_CHECK")){
         unsigned checked=0;for(unsigned i=0;i<count;i++)if(!(surfaces[i].flags&3)&&surfaces[i].normal[1]>.05f){checked++;if(memcmp(tris[i].p,surfaces[i].vertices,9*sizeof(float))){fprintf(stderr,"SMB HOST FAIL altered host floor polygon id=%u\n",i);abort();}}
         static unsigned logged;if(logged++<3)fprintf(stderr,"SMB FLOOR COVERAGE original_polygons=%u exact=1\n",checked);

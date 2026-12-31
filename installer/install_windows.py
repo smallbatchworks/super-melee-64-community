@@ -13,7 +13,7 @@ from urllib.request import urlopen
 import zipfile
 
 
-VERSION = '0.8.0-beta.1'
+VERSION = '0.8.0-beta.2'
 ROOT = Path(__file__).resolve().parent
 LAB = Path('outputs/sm64-melee-lab')
 MANIFEST = 'PUBLIC-SOURCE-MANIFEST.json'

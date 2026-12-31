@@ -248,24 +248,24 @@ static void smb_native_carry_walk(Fighter* fp,const float* position,int moving) 
  * authored pickup clips; never import their hips, torso, neck or mouth. */
 static SmbCarryWalk smb_yoshi_arms[19][2];
 static void smb_yoshi_arm_restore(Fighter* fp) {
-    if(fp->kind!=Ft_Kind_Yoshi||fp->player_idx>=19)return;
+    if(fp->player_idx>=19)return;
     SmbCarryWalk* c=&smb_yoshi_arms[fp->player_idx][fp->is_sub_fighter?1:0];
     if(c->applied&&c->object==fp->gobj&&c->spawn==fp->x8_spawnNum)
         for(unsigned i=0;i<SMB_CARRY_PARTS;i++)if(c->sample[i]&&fp->parts[i].joint)HSD_JObjSetRotation(fp->parts[i].joint,&c->base_rotation[i]);
     c->applied=0;
 }
 static void smb_yoshi_arm_clear(Fighter* fp) {
-    if(fp->kind==Ft_Kind_Yoshi&&fp->player_idx<19)smb_carry_clear(&smb_yoshi_arms[fp->player_idx][fp->is_sub_fighter?1:0]);
+    if(fp->player_idx<19)smb_carry_clear(&smb_yoshi_arms[fp->player_idx][fp->is_sub_fighter?1:0]);
 }
 static void smb_yoshi_arm_apply(Fighter* fp,int style) {
-    if(fp->kind!=Ft_Kind_Yoshi||fp->player_idx>=19||!style)return;
+    if((style!=3&&fp->kind!=Ft_Kind_Yoshi)||fp->player_idx>=19||!style)return;
     SmbCarryWalk* c=&smb_yoshi_arms[fp->player_idx][fp->is_sub_fighter?1:0];
     if(c->object&&(c->object!=fp->gobj||c->spawn!=fp->x8_spawnNum||c->costume!=fp->costume_id||c->phase!=style))smb_carry_clear(c);
     if(!c->object) {
         c->object=fp->gobj;c->spawn=fp->x8_spawnNum;c->kind=fp->kind;c->costume=fp->costume_id;c->phase=style;c->hip=c->waist=-1;
         static const Fighter_Part arms[]={FtPart_LShoulderJA,FtPart_LShoulderJ,FtPart_LArmJ,FtPart_LHandN,FtPart_RShoulderJA,FtPart_RShoulderJ,FtPart_RArmJ,FtPart_RHandN};
         for(unsigned k=style==1?4:0;k<8;k++){int i=smb_carry_part(fp,arms[k]);if(i>=0)c->wanted[i]=1;}
-        if(!smb_carry_clip_load(c,fp,style==2?ftCo_MS_HeavyGet:ftCo_MS_LightGet)){fprintf(stderr,"SMB YOSHI ARMS FAIL source\n");if(getenv("SMB_SMOKE"))exit(2);smb_carry_clear(c);return;}
+        if(!smb_carry_clip_load(c,fp,style==3?ftCo_MS_CatchWait:style==2?ftCo_MS_HeavyGet:ftCo_MS_LightGet)){fprintf(stderr,"SMB YOSHI ARMS FAIL source\n");if(style!=3&&getenv("SMB_SMOKE"))exit(2);smb_carry_clear(c);return;}
         if(style==2)for(unsigned side=0;side<2;side++) {
             int i=smb_carry_part(fp,side?FtPart_RShoulderJ:FtPart_LShoulderJ);
             if(i>=0&&!c->sample[i]){HSD_JObj* source=fp->parts[i].joint;HSD_JObj* sample=c->sample[i]=HSD_JObjAlloc();
@@ -278,7 +278,7 @@ static void smb_yoshi_arm_apply(Fighter* fp,int style) {
     for(unsigned i=0;i<SMB_CARRY_PARTS;i++)if(fp->parts[i].joint){HSD_JObj* j=fp->parts[i].joint;rotations[i]=c->base_rotation[i]=j->rotate;translations[i]=j->translate;scales[i]=j->scale;}
     unsigned changed=0;int intact=1;
     for(unsigned i=0;i<SMB_CARRY_PARTS;i++)if(c->sample[i]) {
-        HSD_JObj* j=fp->parts[i].joint;HSD_JObj* sample=c->sample[i];HSD_JObjReqAnim(sample,c->tree->frames-1);HSD_JObjAnim(sample);
+        HSD_JObj* j=fp->parts[i].joint;HSD_JObj* sample=c->sample[i];HSD_JObjReqAnim(sample,style==3?fmodf(smb_battle.tick*2.f,c->tree->frames):c->tree->frames-1);HSD_JObjAnim(sample);
         Quaternion q=sample->rotate;
         if(j->flags&JOBJ_USE_QUATERNION){Quaternion converted;EulerToQuat((Vec3*)&q,&converted);q=converted;}
         if(!isfinite(q.x)||!isfinite(q.y)||!isfinite(q.z)||((j->flags&JOBJ_USE_QUATERNION)&&!isfinite(q.w))){intact=0;continue;}

@@ -192,10 +192,19 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         attemptHeader("Opened installer")
         append("Your original US SM64 and Melee USA Rev 2 files stay on this Mac. Setup downloads official patches and builds the game locally.\nAllow at least 12 GiB free; 20 GiB is recommended. Cancel keeps verified downloads for Resume.\n")
         if CommandLine.arguments.count>1 {accept(CommandLine.arguments.dropFirst().filter{!$0.hasPrefix("--")}.map{URL(fileURLWithPath:$0)})}
+        accept([])
         _ = refreshInstalledApp()
     }
     func application(_ sender:NSApplication,openFiles filenames:[String]) {accept(filenames.map{URL(fileURLWithPath:$0)});sender.reply(toOpenOrPrint:.success)}
     func accept(_ files:[URL]) {
+        for root in [destination,FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".super-melee64"),URL(fileURLWithPath:"/Applications/Super Melee 64.app/Contents/Resources/game")] {
+            for path in ["work/sm64ex-source/baserom.us.z64","work/sm64coopdx-melee/baserom.us.z64","Mario64.z64","work/game-inputs/Melee.iso","Melee.iso"] {
+                let url=root.appendingPathComponent(path)
+                guard FileManager.default.isReadableFile(atPath:url.path) else {continue}
+                if rom == nil && identifyGame(url)=="sm64" {rom=url}
+                if melee == nil && identifyGame(url)=="melee" {melee=url}
+            }
+        }
         for url in files {
             if identifyGame(url)=="melee" {melee=url} else if identifyGame(url)=="sm64" {rom=url}
             else {append("Unrecognized game file: \(url.lastPathComponent)\n")}

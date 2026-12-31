@@ -94,7 +94,7 @@ class Archive:
                                 value=d[at];at+=1;alpha=(value>>4)*17;intensity=(value&15)*17
                             if bx+x<w and by+y<h:pixels[(by+y)*w+bx+x]=(intensity,intensity,intensity,alpha)
             result=Image.new('RGBA',(w,h));result.putdata(pixels);return result
-        if fmt!=9:raise ValueError('Expected native CI8 CSS portrait')
+        if fmt not in (8,9):raise ValueError('Expected indexed portrait')
         pal,kind=struct.unpack_from('>II',d,tl);n=struct.unpack_from('>H',d,tl+12)[0]
         colors=[]
         for k in range(n):
@@ -104,11 +104,15 @@ class Archive:
             else:c=(v&255,)*3+(v>>8,)
             colors.append(c)
         pixels=[(0,0,0,0)]*(w*h)
-        for by in range(0,h,4):
+        # GX CI4 packs two palette indices per byte in 8x8 tiles.
+        height=8 if fmt==8 else 4
+        for by in range(0,h,height):
             for bx in range(0,w,8):
-                for y in range(4):
+                for y in range(height):
                     for x in range(8):
-                        if bx+x<w and by+y<h:pixels[(by+y)*w+bx+x]=colors[d[at+y*8+x]]
+                        if bx+x>=w or by+y>=h:continue
+                        index=(d[at+y*4+x//2]>>(0 if x&1 else 4))&15 if fmt==8 else d[at+y*8+x]
+                        pixels[(by+y)*w+bx+x]=colors[index]
                 at+=32
         result=Image.new('RGBA',(w,h));result.putdata(pixels);return result
 
@@ -525,7 +529,41 @@ def sheik_view(archive,costume,angle,pitch,size,cx,top,scale):
     return raster_mesh(sheik_mesh(archive),project,size,costume.data,textures)
 
 
-def raster_mesh(mesh,project,size,data,textures):
+def shade_wire_pair(pix,depth,w,h,scale):
+    # The trophy is unlit and has no vertex normals. Estimate the visible
+    # surface slope from the depth buffer without crossing a silhouette.
+    step=max(1,w//96)
+    def slope(i,offset):
+        a=(depth[i+offset]-depth[i])*scale/step
+        b=(depth[i]-depth[i-offset])*scale/step
+        if abs(a-b)<2:return (a+b)*.5
+        return min(4,max(-4,a if abs(a)<abs(b) else b))
+    for i,z in enumerate(depth):
+        if z==-math.inf:continue
+        y,x=divmod(i,w)
+        dx=slope(i,step)
+        dy=slope(i,step*w)
+        length=math.hypot(dx,dy,1)
+        key=max(0,(.54*dx+.68*dy+.48)/length)
+        gloss=max(0,(.31*dx+.40*dy+.86)/length)**12
+        rim=max(0,(-.91*dx-.33*dy+.15)/length)**4
+        # Short-range occlusion separates the two bodies and darkens seams.
+        occlusion=0
+        for off in (-step,step,-step*w,step*w):
+            if (depth[i+off]-z)*scale>step*3:occlusion+=.24
+            if (depth[i+off*2]-z)*scale>step*5:occlusion+=.10
+        light=max(.1,1-occlusion)
+        r,g,b,alpha=pix[x,y]
+        if alpha<128:
+            rgb=(21+101*key,6+29*key,51+163*key)
+        elif r==g==b==255:
+            rgb=(96+146*key,40+151*key,167+88*key)
+        else:
+            rgb=(255,15+50*key,42+34*key)
+        pix[x,y]=tuple(round(light*(c+gloss*154+rim*k)) for c,k in zip(rgb,(74,114,180)))+(255,)
+
+
+def raster_mesh(mesh,project,size,data,textures,wire_scale=0,solid_cuff=False):
     w,h=size
     depth=[-float('inf')]*(w*h)
     result=Image.new('RGBA',size)
@@ -547,10 +585,14 @@ def raster_mesh(mesh,project,size,data,textures):
                 u=p*a[4]+q*b[4]+r*c[4]
                 v=p*a[5]+q*b[5]+r*c[5]
                 red,green,blue,alpha=sheik_sample(data,textures[tex],u,v)
-                if alpha<128:continue
-                level=.67+.63*light
-                pix[x,y]=(round(red*level),round(green*level),round(blue*level),255)
+                if wire_scale:
+                    pix[x,y]=(red,green,blue,alpha)
+                else:
+                    if not solid_cuff and alpha<128:continue
+                    level=.67+.63*light
+                    pix[x,y]=(round(red*level),round(green*level),round(blue*level),255)
                 depth[w*y+x]=z
+    if wire_scale:shade_wire_pair(pix,depth,w,h,wire_scale)
     return result
 
 
@@ -558,7 +600,7 @@ def sheik_sample(d,tex,s,t):
     start,w,h,fmt,wrap_s,wrap_t=tex
     x=math.floor(s*w)%w if wrap_s else max(0,min(w-1,int(s*w)))
     y=math.floor(t*h)%h if wrap_t else max(0,min(h-1,int(t*h)))
-    if fmt==9:return start[x,y]
+    if fmt in (8,9):return start[x,y]
     if fmt==6:  # GX RGBA8 tiles store AR and GB in separate 32-byte planes.
         at=start+64*((y//4)*((w+3)//4)+x//4)+2*((y%4)*4+x%4)
         return d[at+1],d[at+32],d[at+33],d[at]
@@ -619,7 +661,7 @@ CONTAINERS=(('Cupsul',-22,12,34),('Box',32,-23,0),('Baritm',-23,-21,-10),
             ('Egg',12,-12,13),('Kusuda',0,5,0))
 
 
-def container_icon(archive,yaw,pitch,roll):
+def container_icon(archive,yaw,pitch,roll,size=64,hand=False,wire=False):
     u,d=archive.u32,archive.data
     textures=[]
     mesh=[]
@@ -640,9 +682,15 @@ def container_icon(archive,yaw,pitch,roll):
     for obj in objects(next(v for k,v in archive.public.items() if k.endswith('_joint'))):
         material=u(obj+8)
         tex=u(material+8)
+        # Hands have overlapping inner/outer cuff meshes. The recessed
+        # lining is back-facing in both portrait poses and would z-fight.
+        if hand and tex and u(tex+64)==0x230010:continue
+        # Some trophy materials lead with a reflection map. Use the diffuse UV layer.
+        while size>64 and tex and u(tex+4) and (u(tex+64)&0x1000000):
+            tex=u(tex+4)
         if tex:
             start,w,h,fmt=struct.unpack_from('>IHHI',d,u(tex+76))
-            if fmt==9:start=archive.image(tex).load()
+            if fmt in (8,9):start=archive.image(tex).load()
             textures.append((start,w,h,fmt,u(tex+52),u(tex+56)))
         else:
             mat=u(material+12)
@@ -660,6 +708,7 @@ def container_icon(archive,yaw,pitch,roll):
             vertex=struct.Struct(indices)
             def point(at):
                 uv=(0,0)
+                normal=(0,0,1)  # Unlit Wire Frame meshes omit normals.
                 for (field,kind,shift,stride,base),index in zip(fields,vertex.unpack_from(d,at)):
                     off=base+stride*index
                     if field==9:pos=rotate(*struct.unpack_from('>3h',d,off))
@@ -683,12 +732,129 @@ def container_icon(archive,yaw,pitch,roll):
                     if step==4:mesh.append((len(textures)-1,[verts[i],verts[i+2],verts[i+3]]))
             poly=u(poly+4)
     xs,ys=zip(*[v[:2] for _,tri in mesh for v in tri])
-    scale=182/max(max(xs)-min(xs),max(ys)-min(ys))
+    resolution=max(192,size*(3 if wire else 2))
+    # Pad both sides for the two-step depth samples in shade_wire_pair.
+    margin=2*max(1,resolution//96)+2 if wire else 5
+    scale=(resolution-2*margin)/max(max(xs)-min(xs),max(ys)-min(ys))
     cx,cy=(max(xs)+min(xs))/2,(max(ys)+min(ys))/2
     def project(v):
-        return 95.5+(v[0]-cx)*scale,95.5-(v[1]-cy)*scale,*v[2:]
-    return raster_mesh(mesh,project,(192,192),d,textures).resize((64,64),Image.Resampling.LANCZOS)
+        mid=(resolution-1)*.5
+        return mid+(v[0]-cx)*scale,mid-(v[1]-cy)*scale,*v[2:]
+    return raster_mesh(mesh,project,(resolution,resolution),d,textures,scale if wire else 0,hand).resize((size,size),Image.Resampling.LANCZOS)
 
+
+SOUND_TROPHIES=('TyGKoopa.dat','TyZkPair.dat','TyMhandR.dat','TyMHandL.dat')
+
+# ACE's stage-select texture animations have separate portrait and title
+# indices. The first two portrait entries are blank and random.
+def build_item_sleeves(actors,cache):
+    """Render native display-list geometry in a fixed orthographic studio view."""
+    import re
+    import math
+    def sprite(name):
+        return Image.open(actors/name).convert('RGBA')
+    def render(name,yaw,pitch):
+        source=(actors/name/'model.inc.c').read_text()
+        if name=='koopa_shell':source=source[source.index('static const Vtx koopa_shell_seg8_vertex_080284A0'):]
+        groups={}
+        for key,body in re.findall(r'Vtx (\w+)\[\]\s*=\s*\{(.*?)\};',source,re.S):
+            vs=[]
+            for line in body.splitlines():
+                if '{{{' not in line:continue
+                v=[int(x,0) for x in re.findall(r'0x[\da-fA-F]+|-?\d+',line)]
+                vs.append(v[:3]+[x/32 for x in v[4:6]]+[((x+128)%256-128)/127 for x in v[6:9]])
+            groups[key]=vs
+        a,b=map(math.radians,(yaw,pitch));c,s=math.cos(a),math.sin(a);d,h=math.cos(b),math.sin(b)
+        def rot(x,y,z):return (c*x+s*z,h*s*x-d*y-h*c*z,-d*s*x-h*y+d*c*z)
+        axes=list(zip(*(rot(*v[:3]) for vs in groups.values() for v in vs)))
+        mid=[(min(axis)+max(axis))/2 for axis in axes]
+        N=512;scale=484/max(max(axis)-min(axis) for axis in axes[:2])
+        out=Image.new('RGBA',(N,N));depth=[-math.inf]*(N*N)
+        for cmd,args in re.findall(r'gsSP(Vertex|2Triangles|1Triangle)\((.*?)\)',source,re.S):
+            if cmd=='Vertex':
+                key=args.split(',')[0].strip();vs=groups[key].copy()
+                vs=[[ (x-m)*scale+N/2 for x,m in zip(rot(*v[:3]),mid)]+v[3:5]+list(rot(*v[5:])) for v in vs]
+                tex=None;color=[255,180,12]
+                if name=='star':
+                    color=[255,209,13]
+                    if key.endswith('B920'):tex='star/star_eye.rgba16.png'
+                if name=='koopa_shell':
+                    color=[245,241,211]
+                    if key.endswith('284A0'):tex='koopa_shell/koopa_shell_back.rgba16.png'
+                    if key.endswith('28540'):tex='koopa_shell/koopa_shell_front.rgba16.png'
+                if name=='capswitch':
+                    color=[231,36,28]
+                    if key.endswith('2CC8'):tex='capswitch/cap_switch_head.ia16.png'
+                    if key.endswith(('2E60','2F60')):tex='capswitch/cap_switch_base.rgba16.png'
+                if tex:tex=sprite(tex)
+                continue
+            ids=[int(x,0) for x in args.split(',') if x.strip()]
+            for off in range(0,len(ids),4):
+                p,q,r=[vs[i] for i in ids[off:off+3]]
+                u,v=q[0]-p[0],q[1]-p[1];w,t=r[0]-p[0],r[1]-p[1];det=u*t-v*w
+                if abs(det)<1e-7:continue
+                for y in range(int(min(p[1],q[1],r[1])),int(max(p[1],q[1],r[1]))+1):
+                    for x in range(int(min(p[0],q[0],r[0])),int(max(p[0],q[0],r[0]))+1):
+                        dx,dy=x-p[0],y-p[1];a=(dx*t-dy*w)/det;b=(dy*u-dx*v)/det
+                        if a<0 or b<0 or a+b>1:continue
+                        z,i,j,l,m,n=[P0+(Q-P0)*a+(S-P0)*b for P0,Q,S in zip(p[2:],q[2:],r[2:])]
+                        if key.endswith('2CC8'):z+=2
+                        if z<=depth[y*N+x]:continue
+                        rgb=color
+                        if tex:
+                            pixel=tex.getpixel((round(i)%tex.width,round(j)%tex.height))
+                            if pixel[3]<=90:continue
+                            rgb=pixel[:3]
+                        light=max(0,-.39*l-.59*m+.71*n)
+                        out.putpixel((x,y),tuple(min(255,int(channel*(.54+.61*light)+38*light**9)) for channel in rgb)+(255,))
+                        depth[y*N+x]=z
+        return out.resize((192,192),Image.Resampling.LANCZOS)
+    atlas=Image.new('RGBA',(192,192*7))
+    coin=sprite('coin/coin_front.ia16.png')
+    icons=[Image.new('RGBA',coin.size,c) for c in ['#ffdc16','#ff3330']]
+    from PIL import ImageChops
+    icons=[ImageChops.multiply(icon,coin) for icon in icons]
+    icons.append(sprite('mushroom_1up/1-up_mushroom.rgba16.png').resize((192,192),Image.Resampling.LANCZOS))
+    for name,yaw,pitch in [('star',-16,5),('capswitch',-18,-22),('bowser_key',-17,-14),('koopa_shell',-35,-30)]:
+        icons.append(render(name,yaw,pitch))
+    for i,im in enumerate(icons):
+        atlas.paste(ImageOps.pad(im,(192,192),method=Image.Resampling.LANCZOS),(0,192*i))
+    (cache/'sound-items.bin').write_bytes(atlas.tobytes())
+
+def build_sound_stages(assets,cache):
+    path=assets/'MnSlMap.usd'
+    if not path.exists():return
+    a=Archive(path)
+    if a.public.get('mexMapData')!=0x11a584:return
+    u=a.u32
+    sheet=Image.new('RGBA',(288,56*63))
+    for j in list(range(29))+[30,32,34,36,38,40,42,48,*range(52,60),61]:
+        i=j+(2 if j<29 else 1)
+        icon=a.image_desc(u(0x11a9ac+4*i),u(0x11b090+4*i))
+        desc=u(0x11e0ac+4*j)
+        if icon.size==(48,48):icon=ImageOps.pad(icon,(64,56),color=(0,0,0,0))
+        if icon.size!=(64,56) or struct.unpack_from('>HHI',a.data,desc+4)!=(224,56,0):continue
+        sheet.paste(icon,(0,56*j))
+        # GX I4 title masks, two pixels per byte in 8x8 tiles.
+        start=u(desc)
+        for y in range(56):
+            for x in range(224):
+                v=a.data[start+32*(y//8*28+x//8)+4*(y%8)+x%8//2]
+                split=17 if j in (12,13,27) else 18
+                color=(255,209,12) if y<split else (255,255,255)
+                sheet.putpixel((64+x,j*56+y),(*color,17*(v&15 if x%2 else v>>4)))
+    (cache/'sound-stages.bin').write_bytes(sheet.tobytes())
+
+def build_sound_portraits(assets,cache):
+    # The announcer also calls fighters without selectable character slots.
+    if not all((assets/name).is_file() for name in SOUND_TROPHIES):return
+    sheet=bytearray()
+    for name in SOUND_TROPHIES:
+        wire=name==SOUND_TROPHIES[1]
+        angles=(73,14,43.5) if wire else (0,0,0)
+        icon=container_icon(Archive(assets/name),*angles,size=384,hand=name in SOUND_TROPHIES[2:],wire=wire)
+        sheet.extend(icon.tobytes())
+    (cache/'sound-portraits.bin').write_bytes(sheet)
 
 def build_royale_icons(assets,cache):
     """Read the native item switch artwork from the local menu archive."""
@@ -737,9 +903,15 @@ def build(course_enemies=False):
     sources.extend(sheik_files)
     if (assets/'MnMaAll.usd').is_file():sources.append(assets/'MnMaAll.usd')
     sources.extend(p for name,*_ in CONTAINERS if (p:=assets/('Ty'+name+'.dat')).is_file())
+    sources.extend(assets/name for name in SOUND_TROPHIES if (assets/name).is_file())
+    if (assets/'MnSlMap.usd').exists():sources.append(assets/'MnSlMap.usd')
     digest=hashlib.sha256(bytes([course_enemies])+json.dumps(counts,sort_keys=True).encode()+b''.join(p.read_bytes() for p in sources)).hexdigest()
     manifest=cache/'art.json';output=cache/'selection.bin'
     cached=manifest.exists() and output.exists() and json.loads(manifest.read_text()).get('sha256')==digest
+    actors=ROOT/'work/sm64ex-source/actors'
+    if (actors/"coin/coin_front.ia16.png").exists() and not (cache/'sound-items.bin').exists():build_item_sleeves(actors,cache)
+    if not cached or not (cache/'sound-stages.bin').exists():build_sound_stages(assets,cache)
+    if not cached or not (cache/'sound-portraits.bin').exists():build_sound_portraits(assets,cache)
     if course_enemies:
         from royale_previews import install_stage_photos
         install_stage_photos(HERE.parent/'branding',cache)

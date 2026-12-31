@@ -49,6 +49,14 @@ function Get-VerifiedDownload([string]$Url, [string]$Name, [string]$Digest) {
 }
 
 try {
+    foreach ($root in @("$InstallFolder\Workspace","$env:LOCALAPPDATA\Memelees\SuperMelee64\Workspace","$HOME\.super-melee64","$HOME\.super-melee64-community")) {
+        foreach ($dir in 'sm64ex-source','sm64coopdx-melee') {
+            $candidate = "$root\work\$dir\baserom.us.z64"
+            if (!$Rom -and (Test-Path -LiteralPath $candidate -PathType Leaf) -and (Get-FileHash -LiteralPath $candidate -Algorithm SHA1).Hash -eq '9bef1128717f958171a4afac3ed78ee2bb4e86ce') { $Rom = $candidate }
+        }
+        $candidate = "$root\work\game-inputs\Melee.iso"
+        if (!$Melee -and (Test-Path -LiteralPath $candidate -PathType Leaf) -and (Get-FileHash -LiteralPath $candidate -Algorithm MD5).Hash -eq '0e63d4223b01d9aba596259dc155a174') { $Melee = $candidate }
+    }
     if (!$Rom) {
         Write-Host 'Choose your original US Super Mario 64 ROM.'
         $Rom = Select-GameFile 'Choose the original US Super Mario 64 ROM' 'Super Mario 64 ROM (*.z64)|*.z64'

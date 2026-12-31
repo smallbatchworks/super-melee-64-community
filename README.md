@@ -1,16 +1,18 @@
 # Super Melee 64 · Community Edition
 
-**0.8.0 beta 1** brings **Melee Royale** to Super Mario 64. Race the closing ring across Bob-omb Battlefield, face both Hands above the clouds, or grab Bowser by the tail while a rival team closes in. Prefer to explore? Choose **Adventure** and tackle all 120 Power Stars with up to four local players.
+**0.8.0 beta 2** adds **Sound Test** to the title screen. Browse music and effects, or build a different soundtrack for each stage in Adventure and Royale.
+
+In **Melee Royale**, race the closing ring across Bob-omb Battlefield, face both Hands above the clouds, or grab Bowser by the tail while a rival team closes in. Prefer to explore? Choose **Adventure** and tackle all 120 Power Stars with up to four local players.
 
 ![The full roster frames the new Super Melee 64 logo above the Adventure and Royale choices](media/royale-080/title.png)
 
 <p align="center">
-  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.1/SuperMelee64-0.8.0-beta.1-Windows-Standalone-Setup.zip"><img src="media/windows.svg" width="47%" alt="Download Windows x64 standalone setup"></a>
+  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.2/SuperMelee64-0.8.0-beta.2-Windows-Standalone-Setup.zip"><img src="media/windows.svg" width="47%" alt="Download Windows x64 standalone setup"></a>
   &nbsp;
-  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.1/SuperMelee64-0.8.0-beta.1-mac-source-kit.zip"><img src="media/mac.svg" width="47%" alt="Download the Apple Silicon Mac preview for macOS 15 or newer"></a>
+  <a href="https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.2/SuperMelee64-0.8.0-beta.2-mac-source-kit.zip"><img src="media/mac.svg" width="47%" alt="Download the Apple Silicon Mac preview for macOS 15 or newer"></a>
 </p>
 
-**[Windows setup](#install-on-windows) · [Mac setup](#install-the-macos-preview) · [Release and checksums](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.8.0-beta.1) · [Royale controls](docs/MELEE-ROYALE.md) · [Changes since 0.7.0 beta 2](docs/COMMUNITY-RELEASE-NOTES.md)**
+**[Windows setup](#install-on-windows) · [Mac setup](#install-the-macos-preview) · [Release and checksums](https://github.com/smallbatchworks/super-melee-64-community/releases/tag/v0.8.0-beta.2) · [Royale controls](docs/MELEE-ROYALE.md) · [Changes since 0.8.0 beta 1](docs/COMMUNITY-RELEASE-NOTES.md)**
 
 Both installers build locally from your own **US Super Mario 64** ROM (big-endian `.z64`) and **USA Rev 2 Melee** disc image (`.iso` or `.gcm`). You’ll need an internet connection and about 20 GiB of free space. Back up existing saves before updating.
 
@@ -101,7 +103,7 @@ Classic targets 30 FPS. Smooth offers 30, 60 and 120 FPS with interpolation. Dis
 
 ## Install on Windows
 
-1. Download and extract the [Standalone Windows Setup ZIP](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.1/SuperMelee64-0.8.0-beta.1-Windows-Standalone-Setup.zip).
+1. Download and extract the [Standalone Windows Setup ZIP](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.2/SuperMelee64-0.8.0-beta.2-Windows-Standalone-Setup.zip).
 2. Open **Install Community Patch.cmd**. Choose your own US Super Mario 64 `.z64` ROM and USA Rev 2 Melee `.iso` or `.gcm` disc image when prompted. Keep the window open while setup builds the game. An internet connection is required, and 20 GiB of free space is recommended.
 3. Open **Super Melee 64 Community** from the Windows Start menu. The Community Edition stores saves, settings and recordings separately from the original project.
 
@@ -115,7 +117,7 @@ To open Display Settings, press **Windows + R**, paste the following line, and p
 
 ## Install the macOS preview
 
-1. On an Apple Silicon Mac with macOS 15 or later, download and extract the [Mac source kit](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.1/SuperMelee64-0.8.0-beta.1-mac-source-kit.zip).
+1. On an Apple Silicon Mac with macOS 15 or later, download and extract the [Mac source kit](https://github.com/smallbatchworks/super-melee-64-community/releases/download/v0.8.0-beta.2/SuperMelee64-0.8.0-beta.2-mac-source-kit.zip).
 2. Open **Install Super Melee 64.app** from the extracted preview kit. Select your US Super Mario 64 ROM and USA Rev 2 Melee disc image, then choose **Build / Resume**. Setup guides you through any missing Apple or Homebrew prerequisites. Allow 20 GiB of free space. Setup builds both renderers locally and checks that each starts before installing the app.
 3. Open **Super Melee 64 Community** in Applications. Hold **Option** while opening it to choose Classic or Smooth mode, display resolution and fullscreen. Classic and Smooth keep separate saves.
 

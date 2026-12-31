@@ -410,7 +410,7 @@ static int smb_followup_test(struct MarioState* m,const char* test) {
 }
 static int smb_interaction_test(void) {
     const char* s=getenv("SMB_SCENARIO");
-    if(s&&getenv("SMB_SMOKE")&&(!strcmp(s,"mirror-room-stairs")||!strcmp(s,"castle-reflection")||!strcmp(s,"snowman-gust")||!strcmp(s,"snowman-pond")))return 1;
+    if(s&&getenv("SMB_SMOKE")&&(!strcmp(s,"mirror-room-stairs")||!strcmp(s,"castle-reflection")||!strcmp(s,"snowman-gust")||!strcmp(s,"island-wind")||!strcmp(s,"snowman-igloo")||!strcmp(s,"snowman-pond")))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"snowman-movement"))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"pichu-audio"))return 1;
     if(s&&getenv("SMB_SMOKE")&&!strcmp(s,"haunt-elevator"))return 1;
@@ -437,6 +437,38 @@ static int smb_interaction_test(void) {
 static void smb_world_interaction_test(struct MarioState* m) {
     if(!smb_interaction_test())return;
     const char* test=getenv("SMB_SCENARIO");int bowser=!strcmp(test,"bowser");
+    if(!strcmp(test,"island-wind")){
+        if(gCurrLevelNum!=LEVEL_THI||frames<25)return;
+        static const float zones[][4]={{7300,-1535,-4000,1},{7480,-2559,1100,-1},{5200,-1643,-5480,1}};
+        unsigned phase=(frames-25)/26,tick=(frames-25)%26;
+        if(phase>=3)return;
+        const float* zone=zones[phase];
+        if(!tick){
+            struct Surface* floor=NULL;
+            float y=find_floor(zone[0],zone[1]+120,zone[2],&floor);
+            if(!floor||floor->type!=SURFACE_HORIZONTAL_WIND){fprintf(stderr,"SMB HOST FAIL wind zone %u floor %.1f\n",phase,y);exit(2);}
+            vec3f_set(m->pos,zone[0],y+2,zone[2]);memset(m->vel,0,sizeof m->vel);
+            set_mario_action(m,ACT_FREEFALL,0);active=0;
+        }else if(tick==20){
+            float dx=m->pos[0]-zone[0],dz=m->pos[2]-zone[2];
+            fprintf(stderr,"SMB ISLAND WIND zone=%u dx=%.1f dz=%.1f\n",phase,dx,dz);
+            if(dz*zone[3]<30||(phase==2&&dx>-30)){fprintf(stderr,"SMB HOST FAIL wind displacement\n");exit(2);}
+        }
+        return;
+    }
+    if(!strcmp(test,"snowman-igloo")){
+        if(gCurrLevelNum!=LEVEL_SL||frames<25||!m->area)return;
+        if(m->area->index==2){
+            if(interaction_placed)fprintf(stderr,"SMB IGLOO entered kind=%u frame=%u\n",snapshot.kind,frames);
+            interaction_placed=0;
+        }else if(!interaction_placed){
+            vec3f_set(m->pos,257,2152,1399);
+            memset(m->vel,0,sizeof m->vel);
+            set_mario_action(m,ACT_FREEFALL,0);
+            active=0;interaction_placed=frames;
+        }
+        return;
+    }
     if(!strcmp(test,"snowman-pond")){
         if(gCurrLevelNum!=LEVEL_SL||frames<25)return;
         if(!interaction_placed){
@@ -1314,6 +1346,13 @@ static void smb_world_interaction_test(struct MarioState* m) {
 static int smb_interaction_input(struct MarioState* m,SmbInput* cmd) {
     if(!smb_interaction_test())return 0;
     const char* test=getenv("SMB_SCENARIO");
+    if(!strcmp(test,"island-wind")){cmd->buttons=0;cmd->stick_x=cmd->stick_y=0;return 1;}
+    if(!strcmp(test,"snowman-igloo")){
+        cmd->buttons=0;cmd->camera_yaw=0;
+        cmd->stick_x=m->area&&m->area->index==1&&frames>=36?.8f:0;
+        cmd->stick_y=cmd->stick_x*.17f;
+        return 1;
+    }
     if(!strcmp(test,"cannon-land")||!strcmp(test,"shell-whomp")) {
         cmd->buttons=0;cmd->stick_x=cmd->stick_y=0;
         return 1;

@@ -40,11 +40,16 @@ function Get-Sha256([string]$Path) {
 }
 
 function Get-VerifiedDownload([string]$Url, [string]$Name, [string]$Digest) {
+    $cache = Join-Path $InstallFolder 'Downloads'
+    [void][IO.Directory]::CreateDirectory($cache)
+    $saved = Join-Path $cache $Name
+    if ((Test-Path -LiteralPath $saved -PathType Leaf) -and (Get-Sha256 $saved) -ieq $Digest) { return $saved }
     $destination = Join-Path $scratch $Name
     Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $destination -TimeoutSec 180
     if ((Get-Sha256 $destination) -ine $Digest) {
         throw "Checksum mismatch for $Name. Download a fresh copy and try again."
     }
+    Copy-Item -LiteralPath $destination -Destination $saved -Force
     return $destination
 }
 

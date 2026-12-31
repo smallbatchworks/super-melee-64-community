@@ -90,6 +90,9 @@ jobs:
           cat > "$RUNNER_TEMP/meter.m" <<'EOF'
           #include <assert.h>
           #import "sm64_recording.m"
+          int smb_host_launch_coop(const char *address){return 0;}
+          int smb_host_option(unsigned key,int value){return 0;}
+          void smb_host_spawn_menu_request(void){}
           int main(void) {
               short pcm[1024];float levels[14]={0};
               smb_meter_reset();

@@ -8,6 +8,42 @@ from prepare_pause import pause_sources
 HERE=Path(__file__).resolve().parent
 ROOT=project_root(__file__)
 SOURCE=Path(os.environ.get('SMB_HOST_SOURCE_DIR',str(ROOT/'work/sm64ex-source')))
+def prepare_from_stock():
+    """Apply the patch chain once to clean sources, including on interrupted upgrades."""
+    import hashlib, subprocess, sys, tempfile, zipfile
+    with tempfile.TemporaryDirectory(prefix='sm64-prepare-') as temp:
+        scratch=Path(temp)/'host'
+        archive=Path(temp)/'stock.zip'
+        subprocess.run(['git','archive','--format=zip','-o',str(archive),'HEAD','Makefile','src','actors','include','levels'],cwd=SOURCE,check=True)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(scratch)
+            subprocess.run([sys.executable,str(Path(__file__).resolve())],check=True,
+                           env=dict(os.environ,SMB_HOST_SOURCE_DIR=str(scratch),PYTHONUTF8='1'))
+            original=set(z.namelist())
+            for path in scratch.rglob('*'):
+                if not path.is_file():continue
+                name=path.relative_to(scratch).as_posix()
+                data=path.read_bytes()
+                stock=z.read(name) if name in original else None
+                if data==stock:continue
+                dest=SOURCE/name
+                if dest.is_file():
+                    old=dest.read_bytes()
+                    if old==data:continue
+                    if old!=stock:
+                        # Keep distinct previous versions of generated source only.
+                        backup=SOURCE/'.smb-previous'/hashlib.sha256(old).hexdigest()/dest.name
+                        backup.parent.mkdir(parents=True,exist_ok=True)
+                        if not backup.exists():backup.write_bytes(old)
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                staged=dest.with_name(dest.name+'.smb-new')
+                staged.write_bytes(data)
+                staged.replace(dest)
+
+if __name__=='__main__' and (SOURCE/'.git').exists():
+    prepare_from_stock()
+    raise SystemExit(0)
+
 def controller_adventure_stick(source):
     declaration='void smb_host_controller_move(int,int);'
     if declaration in source:return source
@@ -357,10 +393,12 @@ part=s[a:b].replace('m->healCounter += 4 * o->oDamageOrCoinValue;', 'm->healCoun
 from prepare_coop_host import bowser_fire_source,cap_pickup_source,metal_switch_sources,castle_mirror_source,fighter_cap_flags
 save_source=SOURCE/'src/game/save_file.c'
 save_source.write_text(fighter_cap_flags(save_source.read_text()))
-p=SOURCE/'src/game/mario_misc.c'
-p.write_text(castle_mirror_source(p.read_text(),coop=False))
 s=s[:a]+part+s[b:]
-p.write_text(bowser_fire_source(cap_pickup_source(s)))
+interaction=bowser_fire_source(cap_pickup_source(s))
+p.write_text(interaction)
+mirror_path=SOURCE/'src/game/mario_misc.c'
+mirror=mirror_path.read_text()
+mirror_path.write_text(castle_mirror_source(mirror,coop=False))
 for name,source in metal_switch_sources(lambda name:(SOURCE/name).read_text(),coop=False).items():
     (SOURCE/name).write_text(source)
 

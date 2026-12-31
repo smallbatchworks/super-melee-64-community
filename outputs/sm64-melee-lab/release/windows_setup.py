@@ -209,7 +209,11 @@ def install(args):
             library = alias / 'work/windows-ffi'
             if not library.exists():
                 shutil.copytree(tools / 'ffi', library)
-            env = environment(private, tools, package / 'Python/python.exe')
+            # Ninja hashes the Python launcher path. Keep it stable across setup
+            # sessions instead of recompiling the entire engine for a new temp path.
+            runtime = workspace / 'work/update-runtime'
+            shutil.copytree(package / 'Python', runtime, dirs_exist_ok=True)
+            env = environment(private, tools, runtime / 'python.exe')
             env.update(SMB_WINDOWS_BUILD_ROOT=str(alias), SMB_WINDOWS_FFI=str(library),
                        SMB_SETUP_PACKAGE=str(package), SMB_SETUP_CANCEL=str(cancel), SMB_KEEP_LINEUP='1', PYTHONUTF8='1', PYTHONUNBUFFERED='1')
             # Every tool is private to this build; nothing is installed globally.
@@ -243,7 +247,6 @@ def install(args):
                     (data / 'setup-error.txt').write_text(format_diagnostic(json.loads(error.read_text(encoding='utf-8'))),encoding='utf-8')
                 return code
             check_cancel()
-            shutil.copytree(package/'Python',workspace/'work/update-runtime',dirs_exist_ok=True)
             launcher = workspace / 'Super Melee 64.exe'
             if not launcher.is_file():
                 raise RuntimeError('Setup completed without creating the Windows game launcher.')

@@ -10,7 +10,7 @@
     ".github/ISSUE_TEMPLATE/bug_report.md": "ba0e39673e391f42372fe9b02b329b2195795c3450b8df0c1ae9a935130a6403",
     ".github/ISSUE_TEMPLATE/mac_playtest.md": "ae3e73a1d3173706ce3a4c4649f3f60666be98d0f7eda748a261db39a19292ae",
     ".github/workflows/import-source.yml": "66c7016bb45a4277493bacb5132a1fe3ba9be6af4062e51dd96def17b0885054",
-    ".github/workflows/source-checks.yml": "0f1f068fcbdbb2add4d4d2e2b2f658989c38a0b9a8706fe5e9d3a6a936684b56",
+    ".github/workflows/source-checks.yml": "838524f5775c76d74f5d311c50c334ccea87f75e7540e6becfd1e3c16142bebb",
     ".github/workflows/update-download-buttons.yml": "47486bac9750c585626f456476dc4635c7a78f6c07c3f2911c74fc24b79a9ee6",
     ".gitignore": "5ae5dab860647176104bc3e1a32efbf6cb582dfec2930cd9e5c569037fa0184f",
     "CONTRIBUTING.md": "fe17bc1f667a4ab98c783c062695bffd02606762faab70dbf5162aa800a63ef5",
